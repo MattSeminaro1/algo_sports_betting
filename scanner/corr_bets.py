@@ -1,0 +1,346 @@
+"""Correlation-aware PrizePicks entry recommender.
+
+Mixes two signals into concrete slips:
+  * mispricing -- each leg's no-vig sportsbook probability (standard tier,
+    line-matched only; the sharpest number we have)
+  * correlation -- measured same-game joint hit rates from season game logs
+    (MLB only; other leagues are treated as independent legs)
+
+Entry types produced:
+  A. 2-pick, same game, cross-team (legal: 2 teams; correlated via game
+     environment / pitcher-vs-hitter channel)
+  B. 3-pick: same-team correlated pair + best independent leg elsewhere
+  C. 2-pick, cross-game, pure mispricing (independence baseline)
+
+PrizePicks reduces payouts for same-game lineups by a hidden amount, so for
+every entry we print the BREAKEVEN multiplier: if the app displays a payout
+>= breakeven, the entry is +EV at our probabilities; if below, pass. That
+turns their hidden adjustment from a wall into a checkable number.
+
+Correlation estimates are shrunk toward independence (k=30 pseudo-games) to
+resist small-sample flukes, and capped at min(pA, pB).
+"""
+
+from __future__ import annotations
+
+import json
+import statistics
+from dataclasses import asdict, dataclass, field
+from itertools import combinations
+from pathlib import Path
+
+from scanner.lineups import Lineups, fetch_lineups
+from scanner.mlb_stats import MLBStats, stat_group
+from scanner.payouts import DEFAULT_PAYOUTS
+
+ROOT = Path(__file__).resolve().parent.parent
+MATCHED_JSONL = ROOT / "data" / "matched_latest.jsonl"
+
+MIN_LEG_PROB = 0.50     # pair members may be fair coin flips: correlation is
+                        # the edge for stacks, mispricing for singles
+MIN_SHARED_GAMES = 20   # per-pair history floor (same-team pairs)
+SHRINK_K = 30           # pseudo-games of independence blended into joints
+TEAM_ALIASES = {"WSH": "WSN", "CWS": "CHW", "AZ": "ARI", "OAK": "ATH"}
+
+
+@dataclass
+class Leg:
+    league: str
+    player: str
+    team: str
+    stat: str
+    line: float
+    side: str
+    prob: float      # book no-vig probability of the chosen side
+    n_books: int
+
+
+@dataclass
+class Slip:
+    kind: str                  # "same_game_2", "team_stack_3", "cross_game_2"
+    joint_prob: float          # P(all legs hit), correlation-adjusted
+    indep_prob: float          # P(all hit) under independence
+    lift: float                # joint / indep
+    ev_full_mult: float        # EV if the standard multiplier is paid
+    breakeven_mult: float      # payout multiplier needed for EV = 0
+    note: str
+    legs: list[dict] = field(default_factory=list)
+
+
+def _norm_team(t: str) -> str:
+    t = (t or "").upper()
+    return TEAM_ALIASES.get(t, t)
+
+
+def load_legs() -> list[Leg]:
+    legs: list[Leg] = []
+    with MATCHED_JSONL.open(encoding="utf-8") as f:
+        for line in f:
+            m = json.loads(line)
+            if not m.get("line_match") or (m.get("pp_tier") or "standard") != "standard":
+                continue
+            po, pu = m.get("fair_prob_over"), m.get("fair_prob_under")
+            if po is None:
+                continue
+            side, prob = ("over", po) if po >= pu else ("under", pu)
+            if prob < MIN_LEG_PROB:
+                continue
+            legs.append(Leg(
+                league=m.get("league", ""), player=m.get("player", ""),
+                team=_norm_team(m.get("player_team", "")), stat=m.get("pp_stat", ""),
+                line=float(m.get("pp_line")), side=side, prob=round(prob, 4),
+                n_books=m.get("n_books", 0),
+            ))
+    return legs
+
+
+def _hit(v: float, line: float, side: str) -> bool:
+    return v > line if side == "over" else v < line
+
+
+def pair_joint(api: MLBStats, a: Leg, b: Leg,
+               min_shared: int = MIN_SHARED_GAMES) -> tuple[float, int] | None:
+    """Shrunk joint-hit lift for two MLB legs measured on shared games.
+
+    Teammates share most of a season (~80 games); opponents share only
+    head-to-head series (~6-12), so cross-team pairs pass a lower floor and
+    rely on the shrinkage to keep thin samples honest -- with k=30 pseudo-games
+    of independence, a 9-game sample can only move the lift about a quarter of
+    the way from 1.0 to its empirical value.
+
+    Returns (lift, n_shared) or None if history is too thin.
+    """
+    sa = api.gamepk_stat_series(a.player, a.stat)
+    sb = api.gamepk_stat_series(b.player, b.stat)
+    if not sa or not sb:
+        return None
+    shared = sorted(set(sa) & set(sb))
+    n = len(shared)
+    if n < min_shared:
+        return None
+    hits_a = sum(1 for g in shared if _hit(sa[g], a.line, a.side))
+    hits_b = sum(1 for g in shared if _hit(sb[g], b.line, b.side))
+    joint = sum(1 for g in shared
+                if _hit(sa[g], a.line, a.side) and _hit(sb[g], b.line, b.side))
+    pa_e, pb_e = hits_a / n, hits_b / n
+    indep_e = pa_e * pb_e
+    if indep_e <= 0:
+        return None
+    joint_e = joint / n
+    # shrink joint toward independence by SHRINK_K pseudo-games
+    joint_shrunk = (joint * 1.0 + SHRINK_K * indep_e) / (n + SHRINK_K)
+    return joint_shrunk / indep_e, n
+
+
+# Standard lines used when pooling generic pairs (not today's exact lines).
+_POOL_LINES = {"hits": 0.5, "total bases": 1.5, "hits+runs+rbis": 1.5,
+               "runs": 0.5, "rbis": 0.5, "home runs": 0.5,
+               "pitcher strikeouts": 5.5}
+_pooled_cache: dict[tuple, tuple[float, int]] = {}
+
+
+def pooled_cross_team_lift(api: MLBStats, stat_a: str, side_a: str,
+                           stat_b: str, side_b: str) -> tuple[float, int]:
+    """Average same-game lift for OPPOSING players' outcomes, pooled across
+    every cached player pair on different teams (their shared gamePks are
+    exactly head-to-head games). Individual opposing pairs share too few games
+    to measure, but pooling thousands of pair-games recovers the average
+    environmental/pitcher-channel correlation for a (stat, side) combo.
+
+    Returns (lift, pooled_n). Falls back to (1.0, 0) when data is too thin.
+    """
+    key = tuple(sorted([(stat_a.lower(), side_a), (stat_b.lower(), side_b)]))
+    if key in _pooled_cache:
+        return _pooled_cache[key]
+
+    line_a = _POOL_LINES.get(stat_a.lower())
+    line_b = _POOL_LINES.get(stat_b.lower())
+    if line_a is None or line_b is None:
+        return (1.0, 0)
+
+    directory = api.directory()
+    by_id = {v["id"]: v for v in directory.values() if v.get("id")}
+    # players with a cached game log for the right stat group
+    import glob as _glob
+    import os as _os
+    group_a = stat_group(stat_a) or "hitting"
+    group_b = stat_group(stat_b) or "hitting"
+
+    def cached_players(group: str) -> list[dict]:
+        out = []
+        for f in _glob.glob(str(ROOT / "data" / "mlb_cache" / f"gamelog_*_{group}_*.json")):
+            pid = int(_os.path.basename(f).split("_")[1])
+            p = by_id.get(pid)
+            if p and p.get("team_id"):
+                out.append(p)
+        return out
+
+    pa_players = cached_players(group_a)
+    pb_players = cached_players(group_b)
+
+    series_a = {p["id"]: api.gamepk_stat_series(p["fullName"], stat_a) or {}
+                for p in pa_players}
+    series_b = {p["id"]: api.gamepk_stat_series(p["fullName"], stat_b) or {}
+                for p in pb_players}
+
+    tot_joint = 0.0
+    tot_expected = 0.0
+    tot_n = 0
+    for pa in pa_players:
+        sa = series_a.get(pa["id"], {})
+        if not sa:
+            continue
+        for pb in pb_players:
+            if pb["id"] == pa["id"] or pb.get("team_id") == pa.get("team_id"):
+                continue
+            sb = series_b.get(pb["id"], {})
+            shared = set(sa) & set(sb)
+            n = len(shared)
+            if n < 3:
+                continue
+            ha = sum(1 for g in shared if _hit(sa[g], line_a, side_a))
+            hb = sum(1 for g in shared if _hit(sb[g], line_b, side_b))
+            if ha == 0 or hb == 0:
+                continue
+            joint = sum(1 for g in shared
+                        if _hit(sa[g], line_a, side_a) and _hit(sb[g], line_b, side_b))
+            tot_joint += joint
+            tot_expected += (ha / n) * (hb / n) * n
+            tot_n += n
+    if tot_expected <= 0 or tot_n < 200:
+        result = (1.0, tot_n)
+    else:
+        result = (tot_joint / tot_expected, tot_n)
+    _pooled_cache[key] = result
+    return result
+
+
+def _mk_slip(kind: str, legs: list[Leg], lift: float, mult: float, note: str) -> Slip:
+    indep = 1.0
+    for l in legs:
+        indep *= l.prob
+    joint = min(indep * lift, min(l.prob for l in legs))
+    return Slip(
+        kind=kind,
+        joint_prob=round(joint, 4),
+        indep_prob=round(indep, 4),
+        lift=round(joint / indep, 3) if indep > 0 else 1.0,
+        ev_full_mult=round(joint * mult - 1.0, 4),
+        breakeven_mult=round(1.0 / joint, 2) if joint > 0 else 99.0,
+        note=note,
+        legs=[asdict(l) for l in legs],
+    )
+
+
+def recommend(date: str | None = None, top: int = 5) -> list[Slip]:
+    legs = load_legs()
+    print(f"Usable legs (standard, line-matched, book>={MIN_LEG_PROB}): {len(legs)}")
+    by_league: dict[str, list[Leg]] = {}
+    for l in legs:
+        by_league.setdefault(l.league, []).append(l)
+    for lg, ls in by_league.items():
+        print(f"  {lg}: {len(ls)}")
+
+    api = MLBStats()
+    # matched legs span tonight AND tomorrow's games; merge both matchup maps
+    import datetime as _dt
+
+    today = date or _dt.date.today().isoformat()
+    tomorrow = (_dt.date.fromisoformat(today) + _dt.timedelta(days=1)).isoformat()
+    lu = fetch_lineups(today)
+    lu_t = fetch_lineups(tomorrow)
+    lu.matchups = list({*lu.matchups, *lu_t.matchups})
+    print(f"matchups (today+tomorrow): {len(lu.matchups)}")
+    mult2 = DEFAULT_PAYOUTS.power[2]
+    mult3 = DEFAULT_PAYOUTS.power[3]
+    slips: list[Slip] = []
+
+    mlb = [l for l in by_league.get("MLB", []) if l.team]
+    # --- A: same-game cross-team 2-picks (measured pair lift) ---
+    for a, b in combinations(mlb, 2):
+        if a.player == b.player or a.team == b.team:
+            continue
+        if lu.opponent_of(a.team) != b.team:
+            continue  # not facing each other today
+        # opposing pairs share too few h2h games to measure directly; use the
+        # league-pooled same-game lift for this (stat, side) combination
+        lift, n = pooled_cross_team_lift(api, a.stat, a.side, b.stat, b.side)
+        slips.append(_mk_slip(
+            "same_game_2", [a, b], lift, mult2,
+            f"same game today; pooled cross-team lift {lift:.3f}x ({n} pair-games)"))
+
+    # --- B: same-team pair + independent third leg (3-pick) ---
+    third_pool = sorted(legs, key=lambda l: l.prob, reverse=True)
+    for a, b in combinations(mlb, 2):
+        if a.player == b.player or a.team != b.team:
+            continue
+        pj = pair_joint(api, a, b)
+        if pj is None or pj[0] <= 1.02:
+            continue  # only stack pairs with measured positive lift
+        lift, n = pj
+        third = next((t for t in third_pool
+                      if t.team != a.team and t.player not in (a.player, b.player)), None)
+        if not third:
+            continue
+        pair_slip_lift = lift  # third leg independent
+        slips.append(_mk_slip(
+            "team_stack_3", [a, b, third], pair_slip_lift, mult3,
+            f"team stack (lift {lift:.2f}x on {n} games) + independent third"))
+
+    # --- C: cross-game 2-picks, pure mispricing (baseline) ---
+    best = sorted(legs, key=lambda l: l.prob, reverse=True)[:8]
+    for a, b in combinations(best, 2):
+        if a.player == b.player or a.team == b.team:
+            continue
+        if a.league == b.league == "MLB" and lu.opponent_of(a.team) == b.team:
+            continue  # same game -> belongs to bucket A
+        slips.append(_mk_slip("cross_game_2", [a, b], 1.0, mult2,
+                              "independent legs, full multiplier expected"))
+
+    # rank and de-duplicate WITHIN each kind -- the kinds answer different
+    # questions and 3-pick EVs are not comparable to 2-pick EVs
+    out: list[Slip] = []
+    for kind in ("same_game_2", "team_stack_3", "cross_game_2"):
+        seen: set[frozenset] = set()
+        kept = 0
+        for s in sorted((x for x in slips if x.kind == kind),
+                        key=lambda s: s.ev_full_mult, reverse=True):
+            key = frozenset(l["player"] for l in s.legs)
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(s)
+            kept += 1
+            if kept >= top:
+                break
+
+    (ROOT / "data" / "corr_recs_latest.jsonl").write_text(
+        "\n".join(json.dumps(asdict(s)) for s in out), encoding="utf-8")
+    return out
+
+
+def fmt(s: Slip, i: int) -> str:
+    head = (f"#{i} [{s.kind}] P(all hit)={s.joint_prob:.3f} "
+            f"(indep {s.indep_prob:.3f}, lift {s.lift}x)\n"
+            f"    EV at standard multiplier: {s.ev_full_mult:+.1%}   "
+            f"BREAKEVEN payout: {s.breakeven_mult}x  <- compare vs app display\n"
+            f"    {s.note}")
+    lines = [head]
+    for l in s.legs:
+        lines.append(f"      {l['side'].upper():<5} {l['player']} ({l['team']}, {l['league']}) "
+                     f"{l['stat']} {l['line']}  p={l['prob']:.3f} [{l['n_books']} books]")
+    return "\n".join(lines)
+
+
+if __name__ == "__main__":
+    recs = recommend()
+    kinds = {"same_game_2": "SAME-GAME CORRELATED 2-PICKS",
+             "team_stack_3": "TEAM-STACK 3-PICKS",
+             "cross_game_2": "CROSS-GAME MISPRICING 2-PICKS"}
+    for kind, title in kinds.items():
+        subset = [s for s in recs if s.kind == kind][:5]
+        print(f"\n=== {title} ===")
+        if not subset:
+            print("  none found")
+        for i, s in enumerate(subset, 1):
+            print(fmt(s, i))

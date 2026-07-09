@@ -1,0 +1,328 @@
+"""Match PrizePicks projections to sharp sportsbook props and devig them.
+
+Two pure stages (offline-testable) plus one live orchestration stage:
+
+  index_book_props(events_odds)  -> {(player_key, market): [BookLine, ...]}
+  match_board(pp_rows, index)    -> [MatchedProp, ...]
+  run()                          -> fetch live from Odds API, then the above
+
+A MatchedProp attaches the sportsbook's consensus no-vig probability to a
+PrizePicks line -- the sharp signal the entry optimizer (next stage) turns
+into EV. It does NOT itself decide bets.
+"""
+
+from __future__ import annotations
+
+import json
+import statistics
+from collections import defaultdict
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any
+
+from scanner.devig import devig_two_way
+from scanner.league_markets import CHEAP_MARKETS, LEAGUES, map_stat_for, markets_for
+from scanner.mlb_markets import ALL_MLB_MARKETS, map_stat
+from scanner.names import best_match, name_key
+
+ROOT = Path(__file__).resolve().parent.parent
+BOARD_JSONL = ROOT / "data" / "board_latest.jsonl"
+
+
+def _utcnow_iso() -> str:
+    import datetime
+
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+@dataclass
+class BookLine:
+    book: str
+    player: str
+    market: str
+    point: float
+    over_american: float | None
+    under_american: float | None
+
+    def devigged_over(self, method: str = "multiplicative") -> float | None:
+        if self.over_american is None or self.under_american is None:
+            return None
+        return devig_two_way(self.over_american, self.under_american, method).prob_over
+
+
+@dataclass
+class MatchedProp:
+    league: str
+    player: str
+    player_team: str
+    pp_stat: str
+    market: str
+    pp_line: float
+    pp_tier: str
+    pp_is_discounted: bool
+    book_line: float | None
+    line_match: bool
+    n_books: int
+    fair_prob_over: float | None
+    fair_prob_under: float | None
+    books: list[str] = field(default_factory=list)
+
+
+def index_book_props(events_odds: list[dict]) -> dict[tuple[str, str], list[BookLine]]:
+    """Flatten Odds API event-odds JSON into BookLine records.
+
+    Player props pair as two outcomes (Over/Under) sharing a player
+    (`description`) and line (`point`). We join them per book/market/player/line.
+    """
+    index: dict[tuple[str, str], list[BookLine]] = defaultdict(list)
+    for event in events_odds:
+        for bm in event.get("bookmakers", []):
+            book = bm.get("key", "?")
+            for market in bm.get("markets", []):
+                mkey = market.get("key")
+                if not mkey:
+                    continue
+                # group outcomes by (player, point) to pair over/under
+                pairs: dict[tuple[str, float], dict[str, float]] = defaultdict(dict)
+                for oc in market.get("outcomes", []):
+                    player = oc.get("description") or oc.get("name") or ""
+                    point = oc.get("point")
+                    side = (oc.get("name") or "").lower()
+                    price = oc.get("price")
+                    if point is None or side not in ("over", "under"):
+                        continue
+                    pairs[(player, point)][side] = price
+                for (player, point), sides in pairs.items():
+                    index[(name_key(player), mkey)].append(
+                        BookLine(
+                            book=book,
+                            player=player,
+                            market=mkey,
+                            point=float(point),
+                            over_american=sides.get("over"),
+                            under_american=sides.get("under"),
+                        )
+                    )
+    return index
+
+
+def _consensus_at_line(lines: list[BookLine], method: str) -> tuple[float | None, float | None, list[str]]:
+    """Median no-vig P(over)/P(under) across books that quoted this line."""
+    overs, books = [], []
+    for bl in lines:
+        p = bl.devigged_over(method)
+        if p is not None:
+            overs.append(p)
+            books.append(bl.book)
+    if not overs:
+        return None, None, []
+    p_over = statistics.median(overs)
+    return p_over, 1.0 - p_over, books
+
+
+def match_board(
+    pp_rows: list[dict[str, Any]],
+    index: dict[tuple[str, str], list[BookLine]],
+    method: str = "multiplicative",
+) -> list[MatchedProp]:
+    """Join PrizePicks rows to book props, devigging at the matched line.
+
+    Line handling: prefer the book line equal to the PrizePicks line (direct,
+    apples-to-apples). If no book quotes that exact line, fall back to the
+    nearest book line and flag line_match=False -- a line difference is itself
+    signal (PrizePicks may be offering a softer number).
+    """
+    # candidate player names per market, for fuzzy matching
+    names_by_market: dict[str, dict[str, str]] = defaultdict(dict)
+    for (pkey, mkey), lines in index.items():
+        for bl in lines:
+            names_by_market[mkey].setdefault(bl.player, pkey)
+
+    matched: list[MatchedProp] = []
+    for row in pp_rows:
+        market = map_stat_for(row.get("league", "MLB"), row.get("stat_type"))
+        if not market:
+            continue
+        pp_line = row.get("line_score")
+        if pp_line is None:
+            continue
+        pp_line = float(pp_line)
+        player = row.get("player_display_name") or ""
+
+        lines = index.get((name_key(player), market))
+        if not lines:
+            # fuzzy fallback within the same market
+            hit = best_match(player, names_by_market.get(market, {}))
+            if hit:
+                lines = index.get((hit[1], market))
+        if not lines:
+            continue
+
+        # pick the book line closest to the PrizePicks line
+        by_point: dict[float, list[BookLine]] = defaultdict(list)
+        for bl in lines:
+            by_point[bl.point].append(bl)
+        exact = by_point.get(pp_line)
+        if exact:
+            chosen_point, chosen = pp_line, exact
+        else:
+            chosen_point = min(by_point, key=lambda pt: abs(pt - pp_line))
+            chosen = by_point[chosen_point]
+
+        p_over, p_under, books = _consensus_at_line(chosen, method)
+        if p_over is None:
+            continue
+
+        matched.append(
+            MatchedProp(
+                league=row.get("league", ""),
+                player=player,
+                player_team=row.get("player_team", "") or "",
+                pp_stat=row.get("stat_type", ""),
+                market=market,
+                pp_line=pp_line,
+                pp_tier=row.get("tier", "standard"),
+                pp_is_discounted=bool(row.get("is_discounted")),
+                book_line=chosen_point,
+                line_match=(chosen_point == pp_line),
+                n_books=len(books),
+                fair_prob_over=round(p_over, 4),
+                fair_prob_under=round(p_under, 4),
+                books=sorted(set(books)),
+            )
+        )
+    return matched
+
+
+def load_board(path: Path = BOARD_JSONL, league: str = "MLB") -> list[dict]:
+    rows = []
+    with path.open(encoding="utf-8") as f:
+        for line in f:
+            row = json.loads(line)
+            if row.get("league") == league:
+                rows.append(row)
+    return rows
+
+
+def run_all(cheap: bool = True, limit_events: int | None = None) -> list[MatchedProp]:
+    """Match every league that has both board rows and a sportsbook config.
+
+    Writes ALL leagues' matches to matched_latest.jsonl (one combined file).
+    """
+    from scanner.oddsapi import OddsClient
+
+    client = OddsClient()
+    now = _utcnow_iso()
+    all_matched: list[MatchedProp] = []
+    for league, cfg in LEAGUES.items():
+        pp_rows = load_board(league=league)
+        if not pp_rows:
+            print(f"{league}: no board rows, skipping")
+            continue
+        markets = CHEAP_MARKETS.get(league) if cheap else markets_for(league)
+        events = client.list_events(cfg["sport_key"])
+        upcoming = [e for e in events if e.get("commence_time", "") > now]
+        if limit_events:
+            upcoming = upcoming[:limit_events]
+        print(f"{league}: {len(pp_rows)} board rows | {len(upcoming)} upcoming games "
+              f"| {len(markets)} markets | est quota ~{len(upcoming) * len(markets)}")
+        events_odds = []
+        for ev in upcoming:
+            try:
+                events_odds.append(
+                    client.event_player_props(ev["id"], markets, cfg["sport_key"])
+                )
+            except RuntimeError as e:
+                print(f"  event {ev.get('id')}: {e}")
+        index = index_book_props(events_odds)
+        matched = match_board(pp_rows, index)
+        print(f"{league}: matched {len(matched)} props "
+              f"(quota remaining: {client.quota.remaining})")
+        all_matched.extend(matched)
+
+    out = ROOT / "data" / "matched_latest.jsonl"
+    with out.open("w", encoding="utf-8") as f:
+        for m in all_matched:
+            f.write(json.dumps(asdict(m)) + "\n")
+    print(f"\nTotal matched: {len(all_matched)} -> {out}")
+    return all_matched
+
+
+def run(
+    league: str = "MLB",
+    sport_key: str = "baseball_mlb",
+    limit_events: int | None = None,
+    markets: list[str] | None = None,
+):
+    """Live: fetch Odds API props for the league and match against the board.
+
+    Quota cost = len(markets) x limit_events (1 region). Keep the first run
+    small (e.g. limit_events=2, markets=CHEAP_MLB_MARKETS) to verify the
+    plumbing before spending the monthly free quota on a full slate.
+    """
+    from scanner.oddsapi import OddsClient
+
+    markets = markets or ALL_MLB_MARKETS
+    pp_rows = load_board(league=league)
+    print(f"PrizePicks {league} rows: {len(pp_rows)}")
+
+    client = OddsClient()
+    events = client.list_events(sport_key)
+    # Skip games that have already started -- books pull player props at first
+    # pitch, so in-progress/finished events return no props (and waste a call).
+    now = _utcnow_iso()
+    upcoming = [e for e in events if e.get("commence_time", "") > now]
+    print(f"Events: {len(events)} total, {len(upcoming)} upcoming (not yet started)")
+    events = upcoming
+    if limit_events:
+        events = events[:limit_events]
+    est = len(events) * len(markets)
+    print(f"Odds API events: {len(events)} | markets: {len(markets)} "
+          f"| est. quota cost: ~{est} (remaining: {client.quota.remaining})")
+
+    events_odds = []
+    for ev in events:
+        try:
+            events_odds.append(client.event_player_props(ev["id"], markets, sport_key))
+        except RuntimeError as e:
+            print(f"  event {ev.get('id')}: {e}")
+    print(f"Fetched props for {len(events_odds)} events "
+          f"(quota remaining: {client.quota.remaining})")
+
+    index = index_book_props(events_odds)
+    matched = match_board(pp_rows, index)
+
+    out = ROOT / "data" / "matched_latest.jsonl"
+    with out.open("w", encoding="utf-8") as f:
+        for m in matched:
+            f.write(json.dumps(asdict(m)) + "\n")
+    print(f"Matched {len(matched)} props -> {out}")
+    return matched
+
+
+if __name__ == "__main__":
+    import argparse
+    import sys
+
+    from scanner.mlb_markets import CHEAP_MLB_MARKETS
+
+    ap = argparse.ArgumentParser(description="Match PrizePicks board to sportsbook props")
+    ap.add_argument("--limit-events", type=int, default=None,
+                    help="cap number of games fetched per league (quota control)")
+    ap.add_argument("--cheap", action="store_true",
+                    help="use high-coverage market subsets (low quota)")
+    ap.add_argument("--all-leagues", action="store_true",
+                    help="match every configured league, not just MLB")
+    args = ap.parse_args()
+
+    try:
+        if args.all_leagues:
+            run_all(cheap=args.cheap, limit_events=args.limit_events)
+        else:
+            run(
+                limit_events=args.limit_events,
+                markets=CHEAP_MLB_MARKETS if args.cheap else None,
+            )
+    except RuntimeError as e:
+        print(f"\n{e}", file=sys.stderr)
+        sys.exit(1)

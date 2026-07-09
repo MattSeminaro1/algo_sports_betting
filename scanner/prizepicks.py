@@ -1,0 +1,191 @@
+"""PrizePicks board scraper.
+
+The projections API sits behind DataDome, which blocks plain HTTP clients
+(even with TLS impersonation), blocks headless browsers (even with a valid
+cookie), and binds its cookie to the browser's TLS fingerprint so the cookie
+cannot be replayed from a lightweight client. The one recipe that passes:
+a HEADED real-Chrome window with automation flags hidden, using a persistent
+profile so trust accumulates across runs. API calls are then made from inside
+the page. No login or account is involved -- the board is public.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from playwright.sync_api import BrowserContext, Page, sync_playwright
+
+APP_URL = "https://app.prizepicks.com/"
+API_BASE = "https://api.prizepicks.com"
+PROFILE_DIR = Path(__file__).resolve().parent.parent / ".browser_profile"
+PER_PAGE = 250
+FETCH_DELAY_SECONDS = 0.8  # be polite between league fetches
+MAX_PAGES_PER_LEAGUE = 40  # safety guard against pagination loops
+
+
+class ScrapeError(RuntimeError):
+    pass
+
+
+@dataclass
+class BoardSnapshot:
+    fetched_at: float
+    leagues: list[dict[str, Any]]
+    # league_id -> list of raw JSON:API responses (one per page)
+    responses: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+
+
+class PrizePicksScraper:
+    def __init__(self, headless: bool = False):
+        # Headless always draws a DataDome captcha, and a captcha'd visit
+        # poisons the profile's trust score for subsequent headed runs, so
+        # headless gets a throwaway profile instead of the trusted one.
+        self.headless = headless
+        self._pw = None
+        self._context: BrowserContext | None = None
+        self._page: Page | None = None
+
+    def __enter__(self) -> "PrizePicksScraper":
+        self._pw = sync_playwright().start()
+        profile = PROFILE_DIR if not self.headless else PROFILE_DIR.parent / ".browser_profile_headless"
+        self._context = self._pw.chromium.launch_persistent_context(
+            str(profile),
+            headless=self.headless,
+            channel="chrome",  # real installed Chrome: best fingerprint
+            args=["--disable-blink-features=AutomationControlled"],
+            ignore_default_args=["--enable-automation"],
+            viewport={"width": 1440, "height": 900},
+            locale="en-US",
+            timezone_id="America/Chicago",
+        )
+        self._page = self._context.pages[0] if self._context.pages else self._context.new_page()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        if self._context:
+            self._context.close()
+        if self._pw:
+            self._pw.stop()
+
+    @property
+    def page(self) -> Page:
+        assert self._page is not None, "use as a context manager"
+        return self._page
+
+    def warm_up(self, timeout_s: float = 60.0) -> None:
+        """Load the app so the browser passes DataDome and earns its cookie.
+
+        Success signal: the page itself completes a 200 call to the API.
+        """
+        page = self.page
+        with page.expect_response(
+            lambda r: "api.prizepicks.com" in r.url and r.status == 200,
+            timeout=timeout_s * 1000,
+        ):
+            page.goto(APP_URL, wait_until="domcontentloaded")
+
+    def _fetch_json(self, url: str, fetch_timeout_ms: int = 20000) -> dict[str, Any]:
+        """GET a JSON API URL via fetch() inside the page (cookies included).
+
+        The in-page fetch is wrapped in an AbortController timeout. Without it,
+        a request that DataDome silently stalls never resolves and hangs the
+        whole scrape indefinitely. On abort we raise so the caller can skip the
+        league rather than block. There is deliberately no page-navigation
+        fallback: navigating the page to an API URL can load a DataDome
+        challenge document that spins forever.
+        """
+        page = self.page
+        result = page.evaluate(
+            """async ([url, ms]) => {
+                const ctl = new AbortController();
+                const t = setTimeout(() => ctl.abort(), ms);
+                try {
+                    const r = await fetch(url, {credentials: 'include', signal: ctl.signal});
+                    return {status: r.status, body: await r.text()};
+                } catch (e) {
+                    return {status: -1, body: 'fetch error: ' + e};
+                } finally { clearTimeout(t); }
+            }""",
+            [url, fetch_timeout_ms],
+        )
+
+        if result["status"] == -1:
+            raise ScrapeError(f"fetch aborted/failed for {url}: {result['body'][:100]}")
+        if result["status"] != 200:
+            raise ScrapeError(f"HTTP {result['status']} for {url}")
+        try:
+            return json.loads(result["body"])
+        except json.JSONDecodeError as e:
+            raise ScrapeError(f"non-JSON response for {url}: {e}") from e
+
+    def fetch_leagues(self) -> list[dict[str, Any]]:
+        payload = self._fetch_json(f"{API_BASE}/leagues")
+        return payload.get("data", [])
+
+    def fetch_league_projections(self, league_id: str) -> list[dict[str, Any]]:
+        """All projection pages for one league (raw JSON:API responses).
+
+        The projections endpoint currently returns a league's entire board in
+        a single response and ignores ``per_page``/``page`` (meta reports
+        ``total_pages: 1`` and ``links.next: null``). We nonetheless drive
+        pagination off the API's own ``links.next`` so this stays correct if
+        real paging is ever introduced; today the loop runs exactly once.
+        """
+        url = (
+            f"{API_BASE}/projections?league_id={league_id}"
+            f"&per_page={PER_PAGE}&single_stat=true"
+        )
+        pages: list[dict[str, Any]] = []
+        seen_urls: set[str] = set()
+        for _ in range(MAX_PAGES_PER_LEAGUE):  # guard against pagination loops
+            if url in seen_urls:
+                break
+            seen_urls.add(url)
+            payload = self._fetch_json(url)
+            if not payload.get("data"):
+                break
+            pages.append(payload)
+            next_url = payload.get("links", {}).get("next")
+            if not next_url:
+                break
+            # links.next may be relative or scheme-less; normalize to absolute.
+            if next_url.startswith("http"):
+                url = next_url
+            else:
+                url = f"{API_BASE}/{next_url.lstrip('/')}"
+            time.sleep(FETCH_DELAY_SECONDS)
+        return pages
+
+    def scrape_board(self, league_filter: set[str] | None = None) -> BoardSnapshot:
+        """Fetch every active league's projections. Skips per-league failures."""
+        leagues = self.fetch_leagues()
+        active = [
+            lg
+            for lg in leagues
+            if lg.get("attributes", {}).get("projections_count", 0) > 0
+        ]
+        if league_filter:
+            wanted = {name.upper() for name in league_filter}
+            active = [
+                lg
+                for lg in active
+                if lg.get("attributes", {}).get("name", "").upper() in wanted
+            ]
+
+        snapshot = BoardSnapshot(fetched_at=time.time(), leagues=active)
+        for lg in active:
+            league_id = lg["id"]
+            name = lg.get("attributes", {}).get("name", league_id)
+            try:
+                pages = self.fetch_league_projections(league_id)
+                snapshot.responses[league_id] = pages
+                count = sum(len(p.get("data", [])) for p in pages)
+                print(f"  {name} (league {league_id}): {count} projections")
+            except ScrapeError as e:
+                print(f"  {name} (league {league_id}): FAILED - {e}")
+            time.sleep(FETCH_DELAY_SECONDS)
+        return snapshot

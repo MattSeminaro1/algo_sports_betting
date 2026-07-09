@@ -1,0 +1,15 @@
+# Secrets
+config.local.json
+
+# Data + scraped output
+data/
+!data/.gitkeep
+
+# Browser + venv
+.venv/
+.browser_profile/
+.browser_profile_headless/
+
+# Python
+__pycache__/
+*.pyc
