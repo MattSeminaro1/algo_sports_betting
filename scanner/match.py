@@ -65,7 +65,15 @@ class MatchedProp:
     n_books: int
     fair_prob_over: float | None
     fair_prob_under: float | None
+    one_sided: bool = False  # soccer-style Over-only market: haircut estimate,
+                             # weaker than a true two-sided devig
     books: list[str] = field(default_factory=list)
+
+
+# One-sided markets can't be devigged; we shave an assumed half-margin off the
+# single quoted side instead. Soccer prop overrounds run ~10-14% two-way, so
+# ~6% on the quoted side. An estimate, not a devig -- flagged via one_sided.
+ONE_SIDED_VIG_HAIRCUT = 0.06
 
 
 def index_book_props(events_odds: list[dict]) -> dict[tuple[str, str], list[BookLine]]:
@@ -106,18 +114,35 @@ def index_book_props(events_odds: list[dict]) -> dict[tuple[str, str], list[Book
     return index
 
 
-def _consensus_at_line(lines: list[BookLine], method: str) -> tuple[float | None, float | None, list[str]]:
-    """Median no-vig P(over)/P(under) across books that quoted this line."""
+def _consensus_at_line(
+    lines: list[BookLine], method: str
+) -> tuple[float | None, float | None, list[str], bool]:
+    """Median no-vig P(over)/P(under) across books that quoted this line.
+
+    Prefers two-sided devig. If NO book quotes an under (soccer-style
+    Over-only markets), falls back to the haircut estimate and reports
+    one_sided=True so downstream consumers can weight accordingly.
+    """
     overs, books = [], []
     for bl in lines:
         p = bl.devigged_over(method)
         if p is not None:
             overs.append(p)
             books.append(bl.book)
+    if overs:
+        p_over = statistics.median(overs)
+        return p_over, 1.0 - p_over, books, False
+
+    # one-sided fallback
+    for bl in lines:
+        if bl.over_american is not None:
+            from scanner.devig import american_to_prob
+            overs.append(american_to_prob(bl.over_american) * (1 - ONE_SIDED_VIG_HAIRCUT))
+            books.append(bl.book)
     if not overs:
-        return None, None, []
+        return None, None, [], False
     p_over = statistics.median(overs)
-    return p_over, 1.0 - p_over, books
+    return p_over, 1.0 - p_over, books, True
 
 
 def match_board(
@@ -169,7 +194,7 @@ def match_board(
             chosen_point = min(by_point, key=lambda pt: abs(pt - pp_line))
             chosen = by_point[chosen_point]
 
-        p_over, p_under, books = _consensus_at_line(chosen, method)
+        p_over, p_under, books, one_sided = _consensus_at_line(chosen, method)
         if p_over is None:
             continue
 
@@ -188,6 +213,7 @@ def match_board(
                 n_books=len(books),
                 fair_prob_over=round(p_over, 4),
                 fair_prob_under=round(p_under, 4),
+                one_sided=one_sided,
                 books=sorted(set(books)),
             )
         )
@@ -211,8 +237,14 @@ def run_all(cheap: bool = True, limit_events: int | None = None) -> list[Matched
     """
     from scanner.oddsapi import OddsClient
 
+    import datetime as _dt
+
     client = OddsClient()
     now = _utcnow_iso()
+    # Books only post props close to game time; probing games further out
+    # wastes calls (75 empty NFL probes, once). 36h covers tonight + tomorrow.
+    horizon = (_dt.datetime.now(_dt.timezone.utc)
+               + _dt.timedelta(hours=36)).strftime("%Y-%m-%dT%H:%M:%SZ")
     all_matched: list[MatchedProp] = []
     for league, cfg in LEAGUES.items():
         pp_rows = load_board(league=league)
@@ -221,7 +253,8 @@ def run_all(cheap: bool = True, limit_events: int | None = None) -> list[Matched
             continue
         markets = CHEAP_MARKETS.get(league) if cheap else markets_for(league)
         events = client.list_events(cfg["sport_key"])
-        upcoming = [e for e in events if e.get("commence_time", "") > now]
+        upcoming = [e for e in events
+                    if now < e.get("commence_time", "") <= horizon]
         if limit_events:
             upcoming = upcoming[:limit_events]
         print(f"{league}: {len(pp_rows)} board rows | {len(upcoming)} upcoming games "

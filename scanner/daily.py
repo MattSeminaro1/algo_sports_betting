@@ -11,7 +11,11 @@
 
 Usage:
   python -m scanner.daily              # full run (opens Chrome for scrape)
+  python -m scanner.daily --free       # scrape + Sections 2-3 only: costs ZERO
+                                       # Odds API quota (Section 1 reuses the
+                                       # last match, marked by its file age)
   python -m scanner.daily --no-scrape  # reuse existing board/matched data
+  python -m scanner.daily --min-quota N  # custom quota floor for matching
 """
 
 from __future__ import annotations
@@ -37,11 +41,8 @@ ROOT = Path(__file__).resolve().parent.parent
 BOARD = ROOT / "data" / "board_latest.jsonl"
 REPORTS = ROOT / "data" / "reports"
 
-# MLB gets the correlation-relevant markets; WNBA the high-coverage set.
-MLB_MARKETS = ["batter_total_bases", "batter_hits", "pitcher_strikeouts",
-               "batter_home_runs", "batter_hits_runs_rbis",
-               "batter_runs_scored", "batter_rbis"]
 FLASH_DEFAULT_PROB = 0.75  # for non-MLB flash legs we cannot model
+_QUOTA_NOTE = {"text": "Odds API: not checked (--no-scrape run)"}
 
 
 def _load_board() -> list[dict]:
@@ -118,6 +119,10 @@ def section_fair_line_correlation(date: str, top: int = 10) -> str:
     # Same-team pairs can't be submitted alone (2+ team rule): every entry
     # needs a third leg from another team, so report COMPLETED 3-picks.
     book_legs = sorted(load_legs(), key=lambda l: l.prob, reverse=True)
+    return _format_fair_pairs_mlb(pairs, top, book_legs)
+
+
+def _format_fair_pairs_mlb(pairs, top, book_legs) -> str:
     flashes = [r for r in _load_board() if r.get("is_discounted")]
     flash_third = None
     if flashes:
@@ -126,7 +131,7 @@ def section_fair_line_correlation(date: str, top: int = 10) -> str:
                        f"{fl.get('stat_type')} -> {fl.get('flash_sale_line_score')}",
                        FLASH_DEFAULT_PROB, (fl.get("player_team") or "").upper())
 
-    lines = ["--- FAIR-LINE CORRELATION PICKS (no sharp reference; legs assumed 50%) ---",
+    lines = ["--- MLB (PA-adjusted, confirmed starters) ---",
              "    Same-team pairs need a 3rd leg from another team (2+ team rule);",
              "    entries below are complete 3-picks at the standard 5x. Breakeven",
              "    joint = 0.200; only play if the app displays >= the breakeven mult.\n"]
@@ -154,6 +159,45 @@ def section_fair_line_correlation(date: str, top: int = 10) -> str:
             lines.append(f"      + {desc}\n"
                          f"        => P(all 3)={j3:.3f}  EV@5x={ev:+.1%}  "
                          f"breakeven {1/j3:.2f}x")
+    return "\n".join(lines)
+
+
+def section_provider_correlation(date: str) -> str:
+    """Fair-line correlation for every sport with a data provider (non-MLB).
+
+    A provider failing (source down, no coverage today) degrades to a note --
+    and a new sport added to PROVIDERS shows up here automatically.
+    """
+    from scanner.corr_providers import PROVIDERS
+
+    board = _load_board()
+    lines = []
+    for prov in PROVIDERS:
+        lines.append(f"\n--- {prov.league} ---")
+        try:
+            picks = prov.top_pairs(board, date)
+        except Exception as e:  # fail soft: report continues without this sport
+            lines.append(f"  provider unavailable: {type(e).__name__}: {e}")
+            continue
+        if not picks:
+            lines.append("  no qualifying pairs today (lift > 1.05 with enough history)")
+            continue
+        for p in picks:
+            ev3 = 3.0 * p.joint - 1.0  # if playable as a 2-pick (opponents)
+            legal2 = p.kind == "opponents"
+            head = (f"  lift {p.lift:.2f}x ({p.n} {'matches' if p.kind == 'opponents' else 'games'})"
+                    f"  pair joint={p.joint:.3f}")
+            if legal2:
+                head += f"  EV@3x={ev3:+.1%}  breakeven {1 / p.joint:.2f}x"
+            else:
+                head += "  (same-team: needs 3rd leg, EV at 5x with fair third: "
+                j3 = p.joint * 0.5
+                head += f"{5.0 * j3 - 1.0:+.1%}, breakeven {1 / j3:.2f}x)"
+            lines.append(head)
+            lines.append(f"      {p.a_desc}")
+            lines.append(f"      {p.b_desc}")
+            if p.note:
+                lines.append(f"      note: {p.note}")
     return "\n".join(lines)
 
 
@@ -234,8 +278,20 @@ def section_promos() -> str:
 
 # ---------- Orchestration ----------
 
+# A full all-league match costs roughly this much quota. Policy: the Odds API
+# is spent at most ONCE per calendar day (first non-free run); every later run
+# that day reuses the morning's matched data automatically. Floor 0 = spend
+# until the key runs out (user's explicit choice).
+MATCH_QUOTA_COST_EST = 150
+DEFAULT_QUOTA_FLOOR = 0
+
+
 def main() -> None:
     no_scrape = "--no-scrape" in sys.argv
+    free_run = "--free" in sys.argv
+    quota_floor = DEFAULT_QUOTA_FLOOR
+    if "--min-quota" in sys.argv:
+        quota_floor = int(sys.argv[sys.argv.index("--min-quota") + 1])
     today = datetime.date.today().isoformat()
     REPORTS.mkdir(parents=True, exist_ok=True)
 
@@ -245,46 +301,65 @@ def main() -> None:
                            cwd=str(ROOT))
         if r.returncode != 0:
             print("scrape failed; continuing with existing board", file=sys.stderr)
-        print("[2/3] Matching against sportsbooks...")
-        from scanner.match import run as match_run
-        from scanner.match import run_all
-        try:
-            match_run(markets=MLB_MARKETS)          # MLB w/ correlation markets
-        except RuntimeError as e:
-            print(f"MLB match failed: {e}", file=sys.stderr)
-        # append WNBA
-        try:
-            from scanner.league_markets import CHEAP_MARKETS
-            from scanner.match import (_utcnow_iso, index_book_props, load_board,
-                                       match_board)
-            from scanner.oddsapi import OddsClient
-            from dataclasses import asdict
-            c = OddsClient()
-            now = _utcnow_iso()
-            evs = [e for e in c.list_events("basketball_wnba")
-                   if e.get("commence_time", "") > now]
-            odds = []
-            for e in evs:
+
+        # Quota policy: spend the Odds API at most once per calendar day.
+        # Later runs (and --free runs) reuse that morning's matched data.
+        from scanner.oddsapi import OddsClient
+        matched = ROOT / "data" / "matched_latest.jsonl"
+        matched_today = (matched.exists()
+                         and datetime.date.fromtimestamp(matched.stat().st_mtime)
+                         == datetime.date.today())
+        force = "--force-match" in sys.argv
+
+        def _age() -> str:
+            if not matched.exists():
+                return "MISSING"
+            return f"{(time.time() - matched.stat().st_mtime) / 3600:.1f}h old"
+
+        if free_run:
+            print(f"[2/3] FREE RUN: no Odds API usage. "
+                  f"Section 1 uses previous matched data ({_age()}).")
+            _QUOTA_NOTE["text"] = f"Odds API: NOT used (free run; match data {_age()})"
+        elif matched_today and not force:
+            print(f"[2/3] Already matched today ({_age()}); once-a-day policy "
+                  "-> no Odds API usage. Override with --force-match.")
+            _QUOTA_NOTE["text"] = (f"Odds API: NOT used (already spent today; "
+                                   f"match data {_age()})")
+        else:
+            remaining = None
+            try:
+                remaining = OddsClient().quota_remaining()
+            except RuntimeError as e:
+                print(f"quota check failed ({e}); attempting match anyway",
+                      file=sys.stderr)
+            if remaining is not None and remaining < quota_floor:
+                print(f"[2/3] SKIPPING match: quota {remaining} < floor {quota_floor}.")
+                _QUOTA_NOTE["text"] = (f"Odds API: NOT used (quota {remaining} below "
+                                       f"floor; match data {_age()})")
+            else:
+                print(f"[2/3] Matching all leagues (quota before: {remaining})...")
+                from scanner.match import run_all
                 try:
-                    odds.append(c.event_player_props(e["id"], CHEAP_MARKETS["WNBA"],
-                                                     "basketball_wnba"))
-                except RuntimeError as ex:
-                    print(f"  wnba event skip: {ex}")
-            m = match_board(load_board(league="WNBA"), index_book_props(odds))
-            with (ROOT / "data" / "matched_latest.jsonl").open("a", encoding="utf-8") as f:
-                for x in m:
-                    f.write(json.dumps(asdict(x)) + "\n")
-            print(f"WNBA matched {len(m)} (quota {c.quota.remaining})")
-        except RuntimeError as e:
-            print(f"WNBA match failed: {e}", file=sys.stderr)
+                    run_all(cheap=True)  # dormant leagues skip free
+                    after = OddsClient().quota_remaining()
+                    used = (remaining - after) if (remaining is not None
+                                                   and after is not None) else None
+                    _QUOTA_NOTE["text"] = (
+                        f"Odds API: USED ~{used if used is not None else '?'} credits "
+                        f"this run; {after} remaining this month")
+                except RuntimeError as e:
+                    print(f"match failed: {e}", file=sys.stderr)
+                    _QUOTA_NOTE["text"] = f"Odds API: match FAILED ({e}); data {_age()}"
 
     print("[3/3] Building report...\n")
     parts = [
         f"# Daily edge report -- {today} {time.strftime('%H:%M')}",
+        _QUOTA_NOTE["text"],
         "\n== 1. EDGES + CORRELATION RUNDOWN ==",
         section_edges(),
         "\n== 2. FAIR-LINE CORRELATION PICKS ==",
         section_fair_line_correlation(today),
+        section_provider_correlation(today),
         "\n== 3. PROMOS ==",
         section_promos(),
     ]
@@ -293,6 +368,33 @@ def main() -> None:
     out.write_text(report, encoding="utf-8")
     print(report)
     print(f"\nSaved -> {out}")
+    _notify_phone(report, today)
+
+
+def _notify_phone(report: str, today: str) -> None:
+    """Push a summary to the user's phone via ntfy.sh, if configured.
+
+    Setup: install the ntfy app (iOS/Android), subscribe to a private topic,
+    put {"ntfy_topic": "<your-topic>"} in config.local.json. Free, no account.
+    """
+    from scanner.config import _load_local
+
+    topic = _load_local().get("ntfy_topic")
+    if not topic:
+        return
+    # Phone-sized summary: quota line + any positive-EV lines from the report.
+    hot = [l.strip() for l in report.splitlines()
+           if ("EV +" in l or "EV=+" in l or "FLASH:" in l)][:12]
+    body = _QUOTA_NOTE["text"] + "\n" + ("\n".join(hot) if hot else "No +EV plays today.")
+    try:
+        from curl_cffi import requests as _rq
+        _rq.post(f"https://ntfy.sh/{topic}", data=body.encode("utf-8"),
+                 headers={"Title": f"PrizePicks daily {today}",
+                          "Priority": "default", "Tags": "chart_with_upwards_trend"},
+                 timeout=20)
+        print(f"Pushed summary to ntfy topic '{topic}'")
+    except Exception as e:
+        print(f"ntfy push failed: {e}", file=sys.stderr)
 
 
 if __name__ == "__main__":

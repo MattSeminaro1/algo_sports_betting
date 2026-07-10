@@ -138,6 +138,27 @@ where both exist — which is exactly why it finds **no** standard-tier edge
    lines are sharp. Trust `book_confirmed` legs; treat `model_only` as a
    research signal, not a bet.
 
+## League coverage (auto-activating)
+
+Section 1 (vs sharps) covers every league in `league_markets.LEAGUES`:
+MLB, WNBA, WORLD CUP (Over-only markets use a flagged vig-haircut estimate,
+not a true devig), plus **NFL, NBA, NHL configured dormant** — they activate
+automatically when their seasons start (board rows + upcoming events appear).
+Only games within 36h are probed (books don't post props earlier).
+
+Section 2 (fair-line correlation) runs one provider per sport
+(`corr_providers.PROVIDERS`): MLB (game logs + lineups), WNBA
+(stats.wnba.com), TENNIS (Sackmann CSVs, pooled opponent lifts), Dota2
+(OpenDota per-map kills, line/2 approximation), LoL (Leaguepedia cargo API,
+2.5s pacing + 30s rate-limit backoff; Bo3 lines at line/2.4), and CS2 (stub:
+no free per-map kills source exists -- HLTV blocks scraping, bo3.gg's API
+lacks player game stats; reports its own unavailability). Providers fail
+soft; adding a sport = one class implementing `top_pairs()`.
+
+**Key measured fact:** Dota2 same-team kills lifts run 1.44–1.73x — the only
+sport found ABOVE the 1.33x threshold where correlation alone beats standard
+multipliers on fairly-priced lines.
+
 ## Daily job
 
 `python -m scanner.daily` (add `--no-scrape` to reuse existing data) produces a

@@ -68,6 +68,14 @@ class OddsClient:
         """Upcoming/live events. This endpoint does not consume quota."""
         return self._get(f"/sports/{sport_key}/events", {})
 
+    def quota_remaining(self) -> int | None:
+        """Current remaining quota via a zero-cost call."""
+        self._get("/sports", {})
+        try:
+            return int(float(self.quota.remaining))
+        except (TypeError, ValueError):
+            return None
+
     def event_player_props(
         self,
         event_id: str,

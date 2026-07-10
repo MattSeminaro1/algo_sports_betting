@@ -18,9 +18,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 # ---- POWER: {num_legs: all_correct_multiplier} ----
+# 3-leg: user's app displayed 5.5x on two separate all-standard-ish 3-leg
+# Power entries (2026-07-08 and 07-09, Texas). Published tables say 5x; the
+# observed display wins. Keep verifying displays against this table.
 POWER_MULT: dict[int, float] = {
     2: 3.0,
-    3: 5.0,
+    3: 5.5,
     4: 10.0,
     5: 20.0,
     6: 37.5,
