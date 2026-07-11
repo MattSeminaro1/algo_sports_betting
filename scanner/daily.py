@@ -27,6 +27,7 @@ import subprocess
 import sys
 import time
 from contextlib import redirect_stdout
+from dataclasses import dataclass
 from itertools import combinations
 from pathlib import Path
 
@@ -43,6 +44,29 @@ REPORTS = ROOT / "data" / "reports"
 
 FLASH_DEFAULT_PROB = 0.75  # for non-MLB flash legs we cannot model
 _QUOTA_NOTE = {"text": "Odds API: not checked (--no-scrape run)"}
+
+
+@dataclass
+class Play:
+    """One actionable entry, structured so the phone summary and the report
+    TOP PLAYS block are readable and self-contained (the old summary grepped
+    EV header lines and dropped the legs -- unusable on a phone)."""
+    ev: float
+    section: str          # "promo" | "edge" | "corr-<league>"
+    n_legs: int
+    breakeven: float      # multiplier the app must display to be +EV
+    legs: list[str]       # short human strings, e.g. "Oyarzabal Shots o2.5 (SPAIN)"
+    players: list[str]    # for concentration detection
+    note: str = ""
+
+
+_PLAYS: list[Play] = []
+
+
+def _leg_str(side: str, player: str, stat: str, line, team: str = "") -> str:
+    mark = "o" if side.lower() == "over" else "u"
+    tag = f" ({team})" if team else ""
+    return f"{player} {stat} {mark}{line}{tag}"
 
 
 def _load_board() -> list[dict]:
@@ -66,6 +90,16 @@ def section_edges() -> str:
                 print("  none found")
             for i, s in enumerate(subset, 1):
                 print(corr_bets.fmt(s, i))
+    # structured plays for the summary: positive-EV edge slips
+    for s in recs:
+        if s.ev_full_mult <= 0:
+            continue
+        _PLAYS.append(Play(
+            ev=s.ev_full_mult, section="edge", n_legs=len(s.legs),
+            breakeven=s.breakeven_mult,
+            legs=[_leg_str(l["side"], l["player"], l["stat"], l["line"], l["team"])
+                  for l in s.legs],
+            players=[l["player"] for l in s.legs]))
     return buf.getvalue()
 
 
@@ -159,6 +193,19 @@ def _format_fair_pairs_mlb(pairs, top, book_legs) -> str:
             lines.append(f"      + {desc}\n"
                          f"        => P(all 3)={j3:.3f}  EV@5x={ev:+.1%}  "
                          f"breakeven {1/j3:.2f}x")
+        # structured play: best completion of this pair, if positive
+        if completions and completions[0][0] > 0:
+            ev, j3, desc = completions[0]
+            # include the completion leg's player so concentration detection
+            # catches a shared anchor (e.g. one flash leg completing many pairs)
+            comp = desc.split(" p=")[0]
+            comp_player = _player_of(comp.replace("flash ", ""))
+            _PLAYS.append(Play(
+                ev=ev, section="corr-MLB", n_legs=3, breakeven=1 / j3,
+                legs=[_leg_str("over", a.player, a.stat, a.line, a.team),
+                      _leg_str("over", b.player, b.stat, b.line, b.team),
+                      "+ " + comp],
+                players=[a.player, b.player, comp_player]))
     return "\n".join(lines)
 
 
@@ -189,16 +236,35 @@ def section_provider_correlation(date: str) -> str:
                     f"  pair joint={p.joint:.3f}")
             if legal2:
                 head += f"  EV@3x={ev3:+.1%}  breakeven {1 / p.joint:.2f}x"
+                play_ev, play_be, play_legs = ev3, 1 / p.joint, 2
+                extra = []
             else:
-                head += "  (same-team: needs 3rd leg, EV at 5x with fair third: "
                 j3 = p.joint * 0.5
-                head += f"{5.0 * j3 - 1.0:+.1%}, breakeven {1 / j3:.2f}x)"
+                head += ("  (same-team: needs 3rd leg, EV at 5x with fair third: "
+                         f"{5.0 * j3 - 1.0:+.1%}, breakeven {1 / j3:.2f}x)")
+                play_ev, play_be, play_legs = 5.0 * j3 - 1.0, 1 / j3, 3
+                extra = ["+ any leg from a 3rd team"]
             lines.append(head)
             lines.append(f"      {p.a_desc}")
             lines.append(f"      {p.b_desc}")
             if p.note:
                 lines.append(f"      note: {p.note}")
+            if play_ev > 0:
+                _PLAYS.append(Play(
+                    ev=play_ev, section=f"corr-{p.league}", n_legs=play_legs,
+                    breakeven=play_be,
+                    legs=[p.a_desc.replace("OVER ", "").strip(),
+                          p.b_desc.replace("OVER ", "").strip()] + extra,
+                    players=[_player_of(p.a_desc), _player_of(p.b_desc)],
+                    note=p.note))
     return "\n".join(lines)
+
+
+def _player_of(desc: str) -> str:
+    """Extract a player name from a leg description like
+    'OVER Julie Allemand (TOR) Rebs+Asts 10' -> 'Julie Allemand'."""
+    d = desc.replace("OVER ", "").replace("UNDER ", "").strip()
+    return d.split(" (")[0] if " (" in d else " ".join(d.split()[:2])
 
 
 # ---------- Section 3 ----------
@@ -270,6 +336,18 @@ def section_promos() -> str:
             lines.append(f"    EV {ev:+.1%}  P(all)={j:.3f} x {mult}x{flag}")
             for d in leg_desc:
                 lines.append(f"       - {d}")
+        # structured play: the single best promo lineup, if positive
+        if cands and cands[0][0] > 0:
+            ev, j, mult, leg_desc = cands[0]
+            # players = flash anchor + any named partner legs (for concentration)
+            players = [name]
+            for d in leg_desc:
+                if d.startswith(("OVER ", "UNDER ")):
+                    players.append(_player_of(d))
+            _PLAYS.append(Play(
+                ev=ev, section="promo", n_legs=len(leg_desc), breakeven=1 / j,
+                legs=[d.split(" p=")[0] for d in leg_desc],
+                players=players, note=f"needs app payout >= {1/j:.2f}x"))
     lines.append("\n  NOTE: goblin probabilities are payout-ratio-implied "
                  f"({IMPLIED_GOBLIN_PROB_2PICK}/{IMPLIED_GOBLIN_PROB_3PICK}); "
                  "verify the app's displayed multiplier matches 2x / 3.5x before betting.")
@@ -352,45 +430,103 @@ def main() -> None:
                     _QUOTA_NOTE["text"] = f"Odds API: match FAILED ({e}); data {_age()}"
 
     print("[3/3] Building report...\n")
+    # Run sections (they populate _PLAYS as a side effect).
+    _PLAYS.clear()
+    s1 = section_edges()
+    s2a = section_fair_line_correlation(today)
+    s2b = section_provider_correlation(today)
+    s3 = section_promos()
+
+    top_block, concentration = _top_plays_block()
     parts = [
         f"# Daily edge report -- {today} {time.strftime('%H:%M')}",
         _QUOTA_NOTE["text"],
-        "\n== 1. EDGES + CORRELATION RUNDOWN ==",
-        section_edges(),
-        "\n== 2. FAIR-LINE CORRELATION PICKS ==",
-        section_fair_line_correlation(today),
-        section_provider_correlation(today),
-        "\n== 3. PROMOS ==",
-        section_promos(),
+        top_block,
+        "\n== 1. EDGES + CORRELATION RUNDOWN ==", s1,
+        "\n== 2. FAIR-LINE CORRELATION PICKS ==", s2a, s2b,
+        "\n== 3. PROMOS ==", s3,
     ]
     report = "\n".join(parts)
     out = REPORTS / f"daily_{today}.txt"
     out.write_text(report, encoding="utf-8")
     print(report)
     print(f"\nSaved -> {out}")
-    _notify_phone(report, today)
+    _notify_phone(today, concentration)
 
 
-def _notify_phone(report: str, today: str) -> None:
-    """Push a summary to the user's phone via ntfy.sh, if configured.
+def _dedupe_plays(plays: list[Play]) -> list[Play]:
+    """Keep the highest-EV play per distinct player set (drop near-duplicates
+    like the same pair completed different ways)."""
+    seen: set[frozenset] = set()
+    out = []
+    for p in sorted(plays, key=lambda x: x.ev, reverse=True):
+        key = frozenset(p.players)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(p)
+    return out
 
-    Setup: install the ntfy app (iOS/Android), subscribe to a private topic,
-    put {"ntfy_topic": "<your-topic>"} in config.local.json. Free, no account.
+
+def _top_plays_block(n: int = 5) -> tuple[str, str]:
+    """Formatted TOP PLAYS section + a concentration-warning string."""
+    plays = _dedupe_plays(_PLAYS)[:n]
+    if not plays:
+        return ("\n== TOP PLAYS ==\n  No +EV entries today. Pass.", "")
+
+    # concentration: a player appearing across multiple top plays is ONE bet
+    from collections import Counter
+    counts = Counter(pl for p in plays for pl in set(p.players))
+    shared = [(pl, c) for pl, c in counts.items() if c >= 2]
+    concentration = ""
+    if shared:
+        pl, c = max(shared, key=lambda x: x[1])
+        concentration = (f"CONCENTRATION: '{pl}' is in {c} of the top {len(plays)} "
+                         "plays -- if you bet several, treat them as ONE position.")
+
+    lines = ["\n== TOP PLAYS (ranked by EV; verify app payout >= breakeven) =="]
+    for i, p in enumerate(plays, 1):
+        lines.append(f"{i}. +{p.ev:.0%} EV  {p.n_legs}-leg [{p.section}]  "
+                     f"need >= {p.breakeven:.2f}x")
+        for leg in p.legs:
+            lines.append(f"     - {leg}")
+    if concentration:
+        lines.append(f"\n  !! {concentration}")
+    return "\n".join(lines), concentration
+
+
+def _notify_phone(today: str, concentration: str) -> None:
+    """Push a readable top-plays summary to the phone via ntfy.sh, if set.
+
+    Setup: install the ntfy app, subscribe to a private topic, put
+    {"ntfy_topic": "<topic>"} in config.local.json. Free, no account.
     """
     from scanner.config import _load_local
 
     topic = _load_local().get("ntfy_topic")
     if not topic:
         return
-    # Phone-sized summary: quota line + any positive-EV lines from the report.
-    hot = [l.strip() for l in report.splitlines()
-           if ("EV +" in l or "EV=+" in l or "FLASH:" in l)][:12]
-    body = _QUOTA_NOTE["text"] + "\n" + ("\n".join(hot) if hot else "No +EV plays today.")
+    plays = _dedupe_plays(_PLAYS)[:4]
+    if plays:
+        blocks = []
+        for i, p in enumerate(plays, 1):
+            legs = " + ".join(p.legs)
+            blocks.append(f"{i}) +{p.ev:.0%} ({p.n_legs}-leg, need {p.breakeven:.1f}x)\n"
+                          f"   {legs}")
+        body = "\n".join(blocks)
+    else:
+        body = "No +EV plays today. Pass."
+    if concentration:
+        body += f"\n\n!! {concentration}"
+    body += f"\n\n{_QUOTA_NOTE['text']}"
+
+    title = (f"PrizePicks {today}: {len(plays)} play(s), "
+             f"best +{plays[0].ev:.0%}" if plays else f"PrizePicks {today}: no plays")
     try:
         from curl_cffi import requests as _rq
         _rq.post(f"https://ntfy.sh/{topic}", data=body.encode("utf-8"),
-                 headers={"Title": f"PrizePicks daily {today}",
-                          "Priority": "default", "Tags": "chart_with_upwards_trend"},
+                 headers={"Title": title, "Priority": "default",
+                          "Tags": "chart_with_upwards_trend"},
                  timeout=20)
         print(f"Pushed summary to ntfy topic '{topic}'")
     except Exception as e:
