@@ -90,10 +90,19 @@ def _risk_score(p: Play) -> float:
     return p.ev * _CONF_WEIGHT.get(p.confidence, 0.5)
 
 
-def _leg_str(side: str, player: str, stat: str, line, team: str = "") -> str:
-    mark = "o" if side.lower() == "over" else "u"
+def _app_leg(side: str, player: str, stat: str, line, team: str = "",
+             note: str = "") -> str:
+    """App-ready leg: player name first (search), then MORE/LESS in
+    PrizePicks' own wording, then line + stat. Copy-paste friendly."""
+    direction = "MORE" if side.lower() == "over" else "LESS"
     tag = f" ({team})" if team else ""
-    return f"{player} {stat} {mark}{line}{tag}"
+    extra = f"  [{note}]" if note else ""
+    return f"{player}: {direction} {line} {stat}{tag}{extra}"
+
+
+# backwards-compatible alias (older call sites)
+def _leg_str(side: str, player: str, stat: str, line, team: str = "") -> str:
+    return _app_leg(side, player, stat, line, team)
 
 
 def _load_board() -> list[dict]:
@@ -126,7 +135,8 @@ def section_edges() -> str:
         _PLAYS.append(Play(
             ev=s.ev_full_mult, section="edge", n_legs=len(s.legs),
             breakeven=s.breakeven_mult,
-            legs=[_leg_str(l["side"], l["player"], l["stat"], l["line"], l["team"])
+            legs=[_app_leg(l["side"], l["player"], l["stat"], l["line"], l["team"],
+                           note="1-sided" if l.get("one_sided") else "")
                   for l in s.legs],
             players=[l["player"] for l in s.legs],
             confidence=_confidence(min_books=min_books, has_one_sided=one_sided)))
@@ -188,12 +198,14 @@ def section_fair_line_correlation(date: str, top: int = 10) -> str:
 
 def _format_fair_pairs_mlb(pairs, top, book_legs) -> str:
     flashes = [r for r in _load_board() if r.get("is_discounted")]
-    flash_third = None
+    flash = None
     if flashes:
         fl = flashes[0]
-        flash_third = (f"flash {fl.get('player_display_name')} ({fl.get('league')}) "
-                       f"{fl.get('stat_type')} -> {fl.get('flash_sale_line_score')}",
-                       FLASH_DEFAULT_PROB, (fl.get("player_team") or "").upper())
+        flash = {"player": fl.get("player_display_name"), "team": (fl.get("player_team") or "").upper(),
+                 "stat": fl.get("stat_type"), "line": fl.get("flash_sale_line_score"),
+                 "prob": FLASH_DEFAULT_PROB,
+                 "app": _app_leg("over", fl.get("player_display_name"), fl.get("stat_type"),
+                                 fl.get("flash_sale_line_score"), note="FLASH")}
 
     lines = ["--- MLB (PA-adjusted, confirmed starters) ---",
              "    Same-team pairs need a 3rd leg from another team (2+ team rule);",
@@ -203,41 +215,45 @@ def _format_fair_pairs_mlb(pairs, top, book_legs) -> str:
         lines.append("  no qualifying pairs (need lift > 1.05 on 25+ shared games)")
     for lift, n, joint, a, b in pairs[:top]:
         best_third = next((t for t in book_legs if t.team != a.team), None)
-        completions = []  # (ev, j3, desc, weak_completion)
+        # completion = (ev, j3, display_desc, weak, app_leg_str, player)
+        completions = []
         if best_third:
             j3 = joint * best_third.prob
-            completions.append((j3 * 5.0 - 1.0, j3,
-                                f"{best_third.side.upper()} {best_third.player} "
-                                f"({best_third.team}) {best_third.stat} {best_third.line} "
-                                f"p={best_third.prob:.3f}", best_third.one_sided))
-        if flash_third and flash_third[2] != a.team:
-            j3 = joint * flash_third[1]
-            completions.append((j3 * 5.0 - 1.0, j3,
-                                f"{flash_third[0]} p={flash_third[1]:.2f}", True))
+            completions.append((
+                j3 * 5.0 - 1.0, j3,
+                f"{best_third.side.upper()} {best_third.player} ({best_third.team}) "
+                f"{best_third.stat} {best_third.line} p={best_third.prob:.3f}",
+                best_third.one_sided,
+                _app_leg(best_third.side, best_third.player, best_third.stat,
+                         best_third.line, best_third.team,
+                         note="1-sided" if best_third.one_sided else ""),
+                best_third.player))
+        if flash and flash["team"] != a.team:
+            j3 = joint * flash["prob"]
+            completions.append((
+                j3 * 5.0 - 1.0, j3,
+                f"flash {flash['player']} {flash['stat']} -> {flash['line']} p={flash['prob']:.2f}",
+                True, flash["app"], flash["player"]))
         completions.sort(reverse=True, key=lambda c: c[0])
         lines.append(
             f"  pair lift {lift:.2f}x ({n} gms), pair joint={joint:.3f}:\n"
             f"      OVER {a.player} ({a.team}) {a.stat} {a.line}\n"
             f"      OVER {b.player} ({b.team}) {b.stat} {b.line}")
-        for ev, j3, desc, _weak in completions:
+        for ev, j3, desc, _weak, _app, _pl in completions:
             lines.append(f"      + {desc}\n"
                          f"        => P(all 3)={j3:.3f}  EV@5x={ev:+.1%}  "
                          f"breakeven {1/j3:.2f}x")
         # structured play: best completion of this pair, if positive
         if completions and completions[0][0] > 0:
-            ev, j3, desc, weak = completions[0]
-            # include the completion leg's player so concentration detection
-            # catches a shared anchor (e.g. one flash leg completing many pairs)
-            comp = desc.split(" p=")[0]
-            comp_player = _player_of(comp.replace("flash ", ""))
+            ev, j3, desc, weak, app, comp_player = completions[0]
             # fair-line pairs are assumed 50% (an assumption, not a devig), so
             # they cap at MED; a weak/guessed completion or tiny sample -> LOW
             conf = "LOW" if (weak or n < 20) else "MED"
             _PLAYS.append(Play(
                 ev=ev, section="corr-MLB", n_legs=3, breakeven=1 / j3,
-                legs=[_leg_str("over", a.player, a.stat, a.line, a.team),
-                      _leg_str("over", b.player, b.stat, b.line, b.team),
-                      "+ " + comp],
+                legs=[_app_leg("over", a.player, a.stat, a.line, a.team),
+                      _app_leg("over", b.player, b.stat, b.line, b.team),
+                      app],
                 players=[a.player, b.player, comp_player], confidence=conf))
     return "\n".join(lines)
 
@@ -289,8 +305,8 @@ def section_provider_correlation(date: str) -> str:
                 _PLAYS.append(Play(
                     ev=play_ev, section=f"corr-{p.league}", n_legs=play_legs,
                     breakeven=play_be,
-                    legs=[p.a_desc.replace("OVER ", "").strip(),
-                          p.b_desc.replace("OVER ", "").strip()] + extra,
+                    legs=[_provider_desc_to_app(p.a_desc),
+                          _provider_desc_to_app(p.b_desc)] + extra,
                     players=[_player_of(p.a_desc), _player_of(p.b_desc)],
                     confidence=conf, note=p.note))
     return "\n".join(lines)
@@ -301,6 +317,19 @@ def _player_of(desc: str) -> str:
     'OVER Julie Allemand (TOR) Rebs+Asts 10' -> 'Julie Allemand'."""
     d = desc.replace("OVER ", "").replace("UNDER ", "").strip()
     return d.split(" (")[0] if " (" in d else " ".join(d.split()[:2])
+
+
+def _provider_desc_to_app(desc: str) -> str:
+    """Provider descs have a fixed shape: 'SIDE player (team) stat line'."""
+    try:
+        side, rest = desc.split(" ", 1)
+        player = rest.split(" (")[0]
+        team = rest.split("(", 1)[1].split(")", 1)[0] if "(" in rest else ""
+        after = rest.split(")", 1)[1].strip() if ")" in rest else rest
+        stat, line = after.rsplit(" ", 1)
+        return _app_leg(side, player, stat, line, team)
+    except (ValueError, IndexError):
+        return desc  # fall back to the raw desc if the shape is unexpected
 
 
 # ---------- Section 3 ----------
@@ -346,57 +375,64 @@ def section_promos() -> str:
                      f"{fl.get('line_score')} -> {flash_line}  "
                      f"P(hit)={p_flash:.2f} [{src}]")
 
+        # app-ready flash leg (discounts lower the line -> a MORE pick)
+        flash_app = _app_leg("over", name, fl.get("stat_type"), flash_line, note="FLASH")
+        goblin_app = "any GOBLIN pick (green icon / easier line)"
+
+        def partner_app(l):
+            return _app_leg(l.side, l.player, l.stat, l.line, l.team,
+                            note="1-sided" if getattr(l, "one_sided", False) else "")
+
         # candidate partners: best book-priced legs (different team)
         partners = [l for l in book_legs if l.team != team][:3]
         goblin_p2 = IMPLIED_GOBLIN_PROB_2PICK
         goblin_p3 = IMPLIED_GOBLIN_PROB_3PICK
-        cands = []
+        cands = []  # (ev, j, mult, display_legs, app_legs, players)
         if partners:
             p1 = partners[0]
             j = p_flash * p1.prob
             cands.append((j * entry_multiplier(2, 0) - 1, j, entry_multiplier(2, 0),
-                          [f"flash {name}", _partner_desc(p1)]))
+                          [f"flash {name}", _partner_desc(p1)],
+                          [flash_app, partner_app(p1)], [name, p1.player]))
             if len(partners) >= 2:
                 p2 = partners[1]
                 j3 = p_flash * p1.prob * p2.prob
                 cands.append((j3 * entry_multiplier(3, 0) - 1, j3, entry_multiplier(3, 0),
-                              [f"flash {name}", _partner_desc(p1), _partner_desc(p2)]))
+                              [f"flash {name}", _partner_desc(p1), _partner_desc(p2)],
+                              [flash_app, partner_app(p1), partner_app(p2)],
+                              [name, p1.player, p2.player]))
         # flash + goblin (2x), flash + goblin + best std (3.5x)
         j = p_flash * goblin_p2
         cands.append((j * entry_multiplier(2, 1) - 1, j, entry_multiplier(2, 1),
-                      [f"flash {name}", f"any goblin (implied p={goblin_p2})"]))
+                      [f"flash {name}", f"any goblin (implied p={goblin_p2})"],
+                      [flash_app, goblin_app], [name]))
         if partners:
             p1 = partners[0]
             j = p_flash * goblin_p3 * p1.prob
             cands.append((j * entry_multiplier(3, 1) - 1, j, entry_multiplier(3, 1),
                           [f"flash {name}", f"any goblin (implied p={goblin_p3})",
-                           _partner_desc(p1)]))
+                           _partner_desc(p1)],
+                          [flash_app, goblin_app, partner_app(p1)], [name, p1.player]))
 
         cands.sort(reverse=True, key=lambda c: c[0])
-        for ev, j, mult, leg_desc in cands:
+        for ev, j, mult, leg_desc, _app, _pls in cands:
             flag = " <-- BEST" if (ev == cands[0][0] and ev > 0) else ""
             lines.append(f"    EV {ev:+.1%}  P(all)={j:.3f} x {mult}x{flag}")
             for d in leg_desc:
                 lines.append(f"       - {d}")
         # structured play: the single best promo lineup, if positive
         if cands and cands[0][0] > 0:
-            ev, j, mult, leg_desc = cands[0]
-            # players = flash anchor + any named partner legs (for concentration)
-            players = [name]
-            for d in leg_desc:
-                if d.startswith(("OVER ", "UNDER ")):
-                    players.append(_player_of(d))
+            ev, j, mult, leg_desc, app_legs, players = cands[0]
             # promo confidence: the flash leg's prob is a default guess for
             # non-MLB (0.75), and partners may be one-sided -> LOW unless an
             # MLB-modelled flash with two-sided partners
             guessed = (src != "model")
-            weak_partner = "[1-sided est]" in "".join(
-                _partner_desc(pp) for pp in partners[:2]) if partners else False
+            weak_partner = any("[1-sided est]" in _partner_desc(pp)
+                               for pp in partners[:2]) if partners else False
             conf = _confidence(guessed_prob=guessed, has_one_sided=weak_partner)
             _PLAYS.append(Play(
-                ev=ev, section="promo", n_legs=len(leg_desc), breakeven=1 / j,
-                legs=[d.split(" p=")[0] for d in leg_desc],
-                players=players, confidence=conf,
+                ev=ev, section="promo", n_legs=len(app_legs), breakeven=1 / j,
+                legs=app_legs, players=players, confidence=conf,
                 note=f"needs app payout >= {1/j:.2f}x"))
     lines.append("\n  NOTE: goblin probabilities are payout-ratio-implied "
                  f"({IMPLIED_GOBLIN_PROB_2PICK}/{IMPLIED_GOBLIN_PROB_3PICK}); "
@@ -562,10 +598,11 @@ def _notify_phone(today: str, concentration: str) -> None:
     if plays:
         blocks = []
         for i, p in enumerate(plays, 1):
-            legs = " + ".join(p.legs)
-            blocks.append(f"{i}) [{p.confidence}] +{p.ev:.0%} "
-                          f"({p.n_legs}-leg, need {p.breakeven:.1f}x)\n   {legs}")
-        body = "\n".join(blocks)
+            head = (f"#{i}  [{p.confidence}]  +{p.ev:.0%} EV  ·  {p.n_legs}-leg  "
+                    f"·  need {p.breakeven:.1f}x+")
+            leg_lines = "\n".join(f"  • {l}" for l in p.legs)
+            blocks.append(head + "\n" + leg_lines)
+        body = "\n\n".join(blocks)
     else:
         body = "No +EV plays today. Pass."
     if concentration:
