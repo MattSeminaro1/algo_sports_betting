@@ -35,6 +35,7 @@ from scanner import corr_bets
 from scanner.corr_bets import (Leg, load_legs, pair_joint, _hit)  # noqa: F401
 from scanner.lineups import fetch_lineups
 from scanner.mlb_stats import MLBStats, STAT_EXTRACTORS
+from scanner.names import name_key
 from scanner.payouts import (IMPLIED_GOBLIN_PROB_2PICK, IMPLIED_GOBLIN_PROB_3PICK,
                              entry_multiplier)
 
@@ -60,6 +61,8 @@ class Play:
     confidence: str = "MED"   # HIGH | MED | LOW -- trust in the probabilities
     flash_player: str = ""    # non-empty if this entry uses a flash/discount leg
                               # (single-use: only one such entry is placeable)
+    locks_in_min: float | None = None  # minutes until the earliest leg's game
+                                       # starts (None = unknown)
     note: str = ""
 
 
@@ -90,6 +93,50 @@ def _confidence(min_books: int = 99, has_one_sided: bool = False,
 
 def _risk_score(p: Play) -> float:
     return p.ev * _CONF_WEIGHT.get(p.confidence, 0.5)
+
+
+# A play whose earliest leg starts within this window is at high risk of the
+# line moving (or already being locked) before you can tap it in.
+NEAR_LOCK_MIN = 30
+
+
+def _start_map() -> dict[str, "datetime.datetime"]:
+    """name_key -> earliest game start (tz-aware) from the current board."""
+    out: dict[str, datetime.datetime] = {}
+    for r in _load_board():
+        st, nm = r.get("start_time"), r.get("player_display_name")
+        if not st or not nm:
+            continue
+        try:
+            t = datetime.datetime.fromisoformat(st)
+        except ValueError:
+            continue
+        k = name_key(nm)
+        if k not in out or t < out[k]:
+            out[k] = t
+    return out
+
+
+def _apply_locks() -> None:
+    """Drop already-locked plays and annotate the rest with minutes-to-lock.
+
+    An entry can't be placed once its EARLIEST leg's game starts, so the
+    binding time is the soonest-starting leg. Plays past that are removed;
+    plays inside NEAR_LOCK_MIN are kept but flagged by the display."""
+    smap = _start_map()
+    if not smap:
+        return
+    now = datetime.datetime.now(datetime.timezone.utc)
+    survivors = []
+    for p in _PLAYS:
+        starts = [smap[name_key(pl)] for pl in p.players if name_key(pl) in smap]
+        if starts:
+            mins = (min(starts) - now).total_seconds() / 60.0
+            if mins <= 1:            # already locked / locking now -> unplaceable
+                continue
+            p.locks_in_min = mins
+        survivors.append(p)
+    _PLAYS[:] = survivors
 
 
 def _app_leg(side: str, player: str, stat: str, line, team: str = "",
@@ -264,20 +311,36 @@ def _format_fair_pairs_mlb(pairs, top, book_legs) -> str:
 def section_provider_correlation(date: str) -> str:
     """Fair-line correlation for every sport with a data provider (non-MLB).
 
+    Providers hit different hosts (stats.wnba.com, opendota, leaguepedia,
+    github), so we fetch them CONCURRENTLY and overlap the network/rate-limit
+    waits -- the slowest provider becomes the wall-clock cost instead of the
+    sum. Formatting stays sequential (single-threaded _PLAYS append).
+
     A provider failing (source down, no coverage today) degrades to a note --
     and a new sport added to PROVIDERS shows up here automatically.
     """
+    from concurrent.futures import ThreadPoolExecutor
+
     from scanner.corr_providers import PROVIDERS
 
     board = _load_board()
+    results: dict[str, object] = {}
+    with ThreadPoolExecutor(max_workers=max(1, len(PROVIDERS))) as ex:
+        futs = {ex.submit(prov.top_pairs, board, date): prov for prov in PROVIDERS}
+        for fut, prov in futs.items():
+            try:
+                results[prov.league] = fut.result()
+            except Exception as e:  # captured; reported per provider below
+                results[prov.league] = e
+
     lines = []
     for prov in PROVIDERS:
         lines.append(f"\n--- {prov.league} ---")
-        try:
-            picks = prov.top_pairs(board, date)
-        except Exception as e:  # fail soft: report continues without this sport
-            lines.append(f"  provider unavailable: {type(e).__name__}: {e}")
+        res = results.get(prov.league)
+        if isinstance(res, Exception):
+            lines.append(f"  provider unavailable: {type(res).__name__}: {res}")
             continue
+        picks = res or []
         if not picks:
             lines.append("  no qualifying pairs today (lift > 1.05 with enough history)")
             continue
@@ -527,6 +590,7 @@ def main() -> None:
     s2b = section_provider_correlation(today)
     s3 = section_promos()
 
+    _apply_locks()  # drop locked plays, annotate minutes-to-lock
     top_block, concentration = _top_plays_block()
     parts = [
         f"# Daily edge report -- {today} {time.strftime('%H:%M')}",
@@ -586,12 +650,23 @@ def _top_plays_block(n: int = 5) -> tuple[str, str]:
              " | LOW=one-sided est or guessed prob\n"]
     for i, p in enumerate(plays, 1):
         lines.append(f"{i}. [{p.confidence}] +{p.ev:.0%} EV  {p.n_legs}-leg [{p.section}]  "
-                     f"need >= {p.breakeven:.2f}x")
+                     f"need >= {p.breakeven:.2f}x{_lock_tag(p)}")
         for leg in p.legs:
             lines.append(f"     - {leg}")
     if concentration:
         lines.append(f"\n  !! {concentration}")
     return "\n".join(lines), concentration
+
+
+def _lock_tag(p: Play) -> str:
+    if p.locks_in_min is None:
+        return ""
+    m = int(p.locks_in_min)
+    if p.locks_in_min <= NEAR_LOCK_MIN:
+        return f"   [!! LOCKS IN {m}m -- verify line is still live]"
+    if p.locks_in_min < 180:
+        return f"   [locks in {m}m]"
+    return f"   [locks in {m // 60}h{m % 60:02d}m]"
 
 
 def _notify_phone(today: str, concentration: str) -> None:
@@ -610,7 +685,7 @@ def _notify_phone(today: str, concentration: str) -> None:
         blocks = []
         for i, p in enumerate(plays, 1):
             head = (f"#{i}  [{p.confidence}]  +{p.ev:.0%} EV  ·  {p.n_legs}-leg  "
-                    f"·  need {p.breakeven:.1f}x+")
+                    f"·  need {p.breakeven:.1f}x+{_lock_tag(p)}")
             leg_lines = "\n".join(f"  • {l}" for l in p.legs)
             blocks.append(head + "\n" + leg_lines)
         body = "\n\n".join(blocks)
