@@ -246,15 +246,7 @@ def section_fair_line_correlation(date: str, top: int = 10) -> str:
 
 
 def _format_fair_pairs_mlb(pairs, top, book_legs) -> str:
-    flashes = [r for r in _load_board() if r.get("is_discounted")]
-    flash = None
-    if flashes:
-        fl = flashes[0]
-        flash = {"player": fl.get("player_display_name"), "team": (fl.get("player_team") or "").upper(),
-                 "stat": fl.get("stat_type"), "line": fl.get("flash_sale_line_score"),
-                 "prob": FLASH_DEFAULT_PROB,
-                 "app": _app_leg("over", fl.get("player_display_name"), fl.get("stat_type"),
-                                 fl.get("flash_sale_line_score"), note="FLASH")}
+    flash = _flash_info()
 
     lines = ["--- MLB (PA-adjusted, confirmed starters) ---",
              "    Same-team pairs need a 3rd leg from another team (2+ team rule);",
@@ -324,6 +316,8 @@ def section_provider_correlation(date: str) -> str:
     from scanner.corr_providers import PROVIDERS
 
     board = _load_board()
+    book_legs = sorted(load_legs(), key=lambda l: l.prob, reverse=True)
+    flash = _flash_info()
     results: dict[str, object] = {}
     with ThreadPoolExecutor(max_workers=max(1, len(PROVIDERS))) as ex:
         futs = {ex.submit(prov.top_pairs, board, date): prov for prov in PROVIDERS}
@@ -345,36 +339,40 @@ def section_provider_correlation(date: str) -> str:
             lines.append("  no qualifying pairs today (lift > 1.05 with enough history)")
             continue
         for p in picks:
-            ev3 = 3.0 * p.joint - 1.0  # if playable as a 2-pick (opponents)
-            legal2 = p.kind == "opponents"
-            head = (f"  lift {p.lift:.2f}x ({p.n} {'matches' if p.kind == 'opponents' else 'games'})"
-                    f"  pair joint={p.joint:.3f}")
-            if legal2:
-                head += f"  EV@3x={ev3:+.1%}  breakeven {1 / p.joint:.2f}x"
-                play_ev, play_be, play_legs = ev3, 1 / p.joint, 2
-                extra = []
-            else:
-                j3 = p.joint * 0.5
-                head += ("  (same-team: needs 3rd leg, EV at 5x with fair third: "
-                         f"{5.0 * j3 - 1.0:+.1%}, breakeven {1 / j3:.2f}x)")
-                play_ev, play_be, play_legs = 5.0 * j3 - 1.0, 1 / j3, 3
-                extra = ["+ any leg from a 3rd team"]
-            lines.append(head)
+            pair_players = [_player_of(p.a_desc), _player_of(p.b_desc)]
+            pair_app = [_provider_desc_to_app(p.a_desc), _provider_desc_to_app(p.b_desc)]
+            if p.kind == "opponents":
+                # tennis: opponents in one match -> a legal 2-pick on its own
+                ev2 = 3.0 * p.joint - 1.0
+                lines.append(f"  lift {p.lift:.2f}x ({p.n} matches)  pair joint={p.joint:.3f}"
+                             f"  EV@3x={ev2:+.1%}  breakeven {1 / p.joint:.2f}x")
+                lines.append(f"      {p.a_desc}")
+                lines.append(f"      {p.b_desc}")
+                if p.note:
+                    lines.append(f"      note: {p.note}")
+                if ev2 > 0:
+                    _PLAYS.append(Play(
+                        ev=ev2, section=f"corr-{p.league}", n_legs=2, breakeven=1 / p.joint,
+                        legs=pair_app, players=pair_players,
+                        confidence="MED" if p.n >= 40 else "LOW", note=p.note))
+                continue
+            # same-team pair -> complete with the best real 3rd-team edge leg
+            fair_ev = 5.0 * (p.joint * 0.5) - 1.0
+            lines.append(f"  lift {p.lift:.2f}x ({p.n} games)  pair joint={p.joint:.3f}"
+                         f"  (fair-third EV@5x {fair_ev:+.1%})")
             lines.append(f"      {p.a_desc}")
             lines.append(f"      {p.b_desc}")
             if p.note:
                 lines.append(f"      note: {p.note}")
-            if play_ev > 0:
-                # provider correlation caps at MED (measured lift, but legs
-                # assumed fair); tiny sample or a line/2 approximation -> lean LOW
-                conf = "MED" if p.n >= 40 else "LOW"
-                _PLAYS.append(Play(
-                    ev=play_ev, section=f"corr-{p.league}", n_legs=play_legs,
-                    breakeven=play_be,
-                    legs=[_provider_desc_to_app(p.a_desc),
-                          _provider_desc_to_app(p.b_desc)] + extra,
-                    players=[_player_of(p.a_desc), _player_of(p.b_desc)],
-                    confidence=conf, note=p.note))
+            done = _complete_pair(f"corr-{p.league}", p.joint, p.n, pair_app,
+                                  pair_players, p.a_team, book_legs, flash)
+            if done:
+                ev, j3, app = done
+                lines.append(f"      + {app}\n"
+                             f"        => P(all 3)={j3:.3f}  EV@5x={ev:+.1%}  "
+                             f"breakeven {1 / j3:.2f}x")
+            else:
+                lines.append("      (no legal 3rd-team leg available to complete)")
     return "\n".join(lines)
 
 
@@ -396,6 +394,55 @@ def _provider_desc_to_app(desc: str) -> str:
         return _app_leg(side, player, stat, line, team)
     except (ValueError, IndexError):
         return desc  # fall back to the raw desc if the shape is unexpected
+
+
+def _flash_info():
+    """The board's first flash/discount line as a structured dict, or None."""
+    flashes = [r for r in _load_board() if r.get("is_discounted")]
+    if not flashes:
+        return None
+    fl = flashes[0]
+    return {"player": fl.get("player_display_name"),
+            "team": (fl.get("player_team") or "").upper(),
+            "stat": fl.get("stat_type"), "line": fl.get("flash_sale_line_score"),
+            "prob": FLASH_DEFAULT_PROB,
+            "app": _app_leg("over", fl.get("player_display_name"), fl.get("stat_type"),
+                            fl.get("flash_sale_line_score"), note="FLASH")}
+
+
+def _complete_pair(section, pair_joint, sample_n, pair_app_legs, pair_players,
+                   pair_team, book_legs, flash, mult: float = 5.0):
+    """Complete a same-team correlated pair with the best 3rd-team leg (a book
+    edge leg or a flash), append the resulting 3-pick Play if +EV, and return
+    (ev, j3, completion_app_leg) for the report -- or None if no legal 3rd.
+
+    This is what the MLB fair-line section does; providers now use it too so a
+    strong WNBA/Dota pair isn't under-rated by assuming a coin-flip third."""
+    completions = []  # (ev, j3, app_leg, weak, comp_player, flash_player)
+    third = next((t for t in book_legs
+                  if t.team != pair_team and t.player not in pair_players), None)
+    if third:
+        j3 = pair_joint * third.prob
+        completions.append((
+            j3 * mult - 1.0, j3,
+            _app_leg(third.side, third.player, third.stat, third.line, third.team,
+                     note="1-sided" if third.one_sided else ""),
+            third.one_sided, third.player, ""))
+    if flash and flash["team"] != pair_team and flash["player"] not in pair_players:
+        j3 = pair_joint * flash["prob"]
+        completions.append((j3 * mult - 1.0, j3, flash["app"], True,
+                            flash["player"], flash["player"]))
+    if not completions:
+        return None
+    completions.sort(reverse=True, key=lambda c: c[0])
+    ev, j3, app, weak, comp_player, flash_pl = completions[0]
+    if ev > 0:
+        conf = "LOW" if (weak or sample_n < 20) else "MED"
+        _PLAYS.append(Play(
+            ev=ev, section=section, n_legs=3, breakeven=1 / j3,
+            legs=pair_app_legs + [app], players=pair_players + [comp_player],
+            confidence=conf, flash_player=flash_pl))
+    return ev, j3, app
 
 
 # ---------- Section 3 ----------
