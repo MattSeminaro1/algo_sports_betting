@@ -58,6 +58,8 @@ class Play:
     legs: list[str]       # short human strings, e.g. "Oyarzabal Shots o2.5 (SPAIN)"
     players: list[str]    # for concentration detection
     confidence: str = "MED"   # HIGH | MED | LOW -- trust in the probabilities
+    flash_player: str = ""    # non-empty if this entry uses a flash/discount leg
+                              # (single-use: only one such entry is placeable)
     note: str = ""
 
 
@@ -227,25 +229,25 @@ def _format_fair_pairs_mlb(pairs, top, book_legs) -> str:
                 _app_leg(best_third.side, best_third.player, best_third.stat,
                          best_third.line, best_third.team,
                          note="1-sided" if best_third.one_sided else ""),
-                best_third.player))
+                best_third.player, ""))  # last field = flash_player (none)
         if flash and flash["team"] != a.team:
             j3 = joint * flash["prob"]
             completions.append((
                 j3 * 5.0 - 1.0, j3,
                 f"flash {flash['player']} {flash['stat']} -> {flash['line']} p={flash['prob']:.2f}",
-                True, flash["app"], flash["player"]))
+                True, flash["app"], flash["player"], flash["player"]))
         completions.sort(reverse=True, key=lambda c: c[0])
         lines.append(
             f"  pair lift {lift:.2f}x ({n} gms), pair joint={joint:.3f}:\n"
             f"      OVER {a.player} ({a.team}) {a.stat} {a.line}\n"
             f"      OVER {b.player} ({b.team}) {b.stat} {b.line}")
-        for ev, j3, desc, _weak, _app, _pl in completions:
+        for ev, j3, desc, _weak, _app, _pl, _fp in completions:
             lines.append(f"      + {desc}\n"
                          f"        => P(all 3)={j3:.3f}  EV@5x={ev:+.1%}  "
                          f"breakeven {1/j3:.2f}x")
         # structured play: best completion of this pair, if positive
         if completions and completions[0][0] > 0:
-            ev, j3, desc, weak, app, comp_player = completions[0]
+            ev, j3, desc, weak, app, comp_player, flash_pl = completions[0]
             # fair-line pairs are assumed 50% (an assumption, not a devig), so
             # they cap at MED; a weak/guessed completion or tiny sample -> LOW
             conf = "LOW" if (weak or n < 20) else "MED"
@@ -254,7 +256,8 @@ def _format_fair_pairs_mlb(pairs, top, book_legs) -> str:
                 legs=[_app_leg("over", a.player, a.stat, a.line, a.team),
                       _app_leg("over", b.player, b.stat, b.line, b.team),
                       app],
-                players=[a.player, b.player, comp_player], confidence=conf))
+                players=[a.player, b.player, comp_player], confidence=conf,
+                flash_player=flash_pl))
     return "\n".join(lines)
 
 
@@ -433,6 +436,7 @@ def section_promos() -> str:
             _PLAYS.append(Play(
                 ev=ev, section="promo", n_legs=len(app_legs), breakeven=1 / j,
                 legs=app_legs, players=players, confidence=conf,
+                flash_player=name,  # promo entries are built on this flash leg
                 note=f"needs app payout >= {1/j:.2f}x"))
     lines.append("\n  NOTE: goblin probabilities are payout-ratio-implied "
                  f"({IMPLIED_GOBLIN_PROB_2PICK}/{IMPLIED_GOBLIN_PROB_3PICK}); "
@@ -542,14 +546,21 @@ def main() -> None:
 
 def _dedupe_plays(plays: list[Play]) -> list[Play]:
     """Rank by RISK-ADJUSTED EV (so a solid play can outrank a shaky bigger
-    one) and keep the best play per distinct player set."""
+    one), keep the best play per distinct player set, and enforce that each
+    flash/discount leg is used AT MOST ONCE (discounts are single-use, so
+    recommending several entries that all need the same flash is invalid)."""
     seen: set[frozenset] = set()
+    used_flash: set[str] = set()
     out = []
     for p in sorted(plays, key=_risk_score, reverse=True):
         key = frozenset(p.players)
         if key in seen:
             continue
+        if p.flash_player and p.flash_player in used_flash:
+            continue  # this flash is already committed to a higher-value entry
         seen.add(key)
+        if p.flash_player:
+            used_flash.add(p.flash_player)
         out.append(p)
     return out
 
