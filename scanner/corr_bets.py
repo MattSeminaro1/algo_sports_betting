@@ -53,6 +53,8 @@ class Leg:
     side: str
     prob: float      # book no-vig probability of the chosen side
     n_books: int
+    one_sided: bool = False  # Over-only market: prob is a vig-haircut estimate,
+                             # weaker than a true two-sided devig (soccer)
 
 
 @dataclass
@@ -89,7 +91,7 @@ def load_legs() -> list[Leg]:
                 league=m.get("league", ""), player=m.get("player", ""),
                 team=_norm_team(m.get("player_team", "")), stat=m.get("pp_stat", ""),
                 line=float(m.get("pp_line")), side=side, prob=round(prob, 4),
-                n_books=m.get("n_books", 0),
+                n_books=m.get("n_books", 0), one_sided=bool(m.get("one_sided")),
             ))
     return legs
 

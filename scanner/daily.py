@@ -269,6 +269,15 @@ def _player_of(desc: str) -> str:
 
 # ---------- Section 3 ----------
 
+def _partner_desc(l) -> str:
+    """Full partner-leg description INCLUDING stat and line, plus a one-sided
+    flag. The stat was being dropped on 3-leg promo lineups, which made a
+    soccer 'Shots' leg indistinguishable from a baseball stat in the output."""
+    flag = " [1-sided est]" if getattr(l, "one_sided", False) else ""
+    return (f"{l.side.upper()} {l.player} ({l.team}) {l.stat} {l.line} "
+            f"p={l.prob:.2f}{flag}")
+
+
 def section_promos() -> str:
     board = _load_board()
     flashes = [r for r in board if r.get("is_discounted")]
@@ -310,15 +319,12 @@ def section_promos() -> str:
             p1 = partners[0]
             j = p_flash * p1.prob
             cands.append((j * entry_multiplier(2, 0) - 1, j, entry_multiplier(2, 0),
-                          [f"flash {name}", f"{p1.side.upper()} {p1.player} ({p1.team}) "
-                           f"{p1.stat} {p1.line} p={p1.prob:.2f}"]))
+                          [f"flash {name}", _partner_desc(p1)]))
             if len(partners) >= 2:
                 p2 = partners[1]
                 j3 = p_flash * p1.prob * p2.prob
                 cands.append((j3 * entry_multiplier(3, 0) - 1, j3, entry_multiplier(3, 0),
-                              [f"flash {name}",
-                               f"{p1.side.upper()} {p1.player} ({p1.team}) p={p1.prob:.2f}",
-                               f"{p2.side.upper()} {p2.player} ({p2.team}) p={p2.prob:.2f}"]))
+                              [f"flash {name}", _partner_desc(p1), _partner_desc(p2)]))
         # flash + goblin (2x), flash + goblin + best std (3.5x)
         j = p_flash * goblin_p2
         cands.append((j * entry_multiplier(2, 1) - 1, j, entry_multiplier(2, 1),
@@ -328,7 +334,7 @@ def section_promos() -> str:
             j = p_flash * goblin_p3 * p1.prob
             cands.append((j * entry_multiplier(3, 1) - 1, j, entry_multiplier(3, 1),
                           [f"flash {name}", f"any goblin (implied p={goblin_p3})",
-                           f"{p1.side.upper()} {p1.player} ({p1.team}) p={p1.prob:.2f}"]))
+                           _partner_desc(p1)]))
 
         cands.sort(reverse=True, key=lambda c: c[0])
         for ev, j, mult, leg_desc in cands:
