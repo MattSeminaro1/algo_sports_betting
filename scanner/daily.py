@@ -57,10 +57,37 @@ class Play:
     breakeven: float      # multiplier the app must display to be +EV
     legs: list[str]       # short human strings, e.g. "Oyarzabal Shots o2.5 (SPAIN)"
     players: list[str]    # for concentration detection
+    confidence: str = "MED"   # HIGH | MED | LOW -- trust in the probabilities
     note: str = ""
 
 
 _PLAYS: list[Play] = []
+
+# Risk weight applied to EV for ranking: a shaky +56% should not automatically
+# outrank a solid +33%. Weights are deliberately gentle so a much larger EV can
+# still win.
+_CONF_WEIGHT = {"HIGH": 1.0, "MED": 0.72, "LOW": 0.45}
+
+
+def _confidence(min_books: int = 99, has_one_sided: bool = False,
+                corr_games: int = 99, guessed_prob: bool = False) -> str:
+    """Trust label from concrete signals.
+
+    LOW  = leans on a one-sided (Over-only soccer) estimate, a guessed flash
+           prob, or a correlation lift measured on < 20 games.
+    HIGH = every leg two-sided and confirmed by >= 3 books, no guesses.
+    MED  = everything else (e.g. two-sided but single-book, or a solid
+           correlation sample completed with a decent leg).
+    """
+    if has_one_sided or guessed_prob or corr_games < 20:
+        return "LOW"
+    if min_books >= 3 and corr_games >= 40:
+        return "HIGH"
+    return "MED"
+
+
+def _risk_score(p: Play) -> float:
+    return p.ev * _CONF_WEIGHT.get(p.confidence, 0.5)
 
 
 def _leg_str(side: str, player: str, stat: str, line, team: str = "") -> str:
@@ -94,12 +121,15 @@ def section_edges() -> str:
     for s in recs:
         if s.ev_full_mult <= 0:
             continue
+        min_books = min((l.get("n_books", 0) for l in s.legs), default=0)
+        one_sided = any(l.get("one_sided") for l in s.legs)
         _PLAYS.append(Play(
             ev=s.ev_full_mult, section="edge", n_legs=len(s.legs),
             breakeven=s.breakeven_mult,
             legs=[_leg_str(l["side"], l["player"], l["stat"], l["line"], l["team"])
                   for l in s.legs],
-            players=[l["player"] for l in s.legs]))
+            players=[l["player"] for l in s.legs],
+            confidence=_confidence(min_books=min_books, has_one_sided=one_sided)))
     return buf.getvalue()
 
 
@@ -173,39 +203,42 @@ def _format_fair_pairs_mlb(pairs, top, book_legs) -> str:
         lines.append("  no qualifying pairs (need lift > 1.05 on 25+ shared games)")
     for lift, n, joint, a, b in pairs[:top]:
         best_third = next((t for t in book_legs if t.team != a.team), None)
-        completions = []
+        completions = []  # (ev, j3, desc, weak_completion)
         if best_third:
             j3 = joint * best_third.prob
             completions.append((j3 * 5.0 - 1.0, j3,
                                 f"{best_third.side.upper()} {best_third.player} "
                                 f"({best_third.team}) {best_third.stat} {best_third.line} "
-                                f"p={best_third.prob:.3f}"))
+                                f"p={best_third.prob:.3f}", best_third.one_sided))
         if flash_third and flash_third[2] != a.team:
             j3 = joint * flash_third[1]
             completions.append((j3 * 5.0 - 1.0, j3,
-                                f"{flash_third[0]} p={flash_third[1]:.2f}"))
-        completions.sort(reverse=True)
+                                f"{flash_third[0]} p={flash_third[1]:.2f}", True))
+        completions.sort(reverse=True, key=lambda c: c[0])
         lines.append(
             f"  pair lift {lift:.2f}x ({n} gms), pair joint={joint:.3f}:\n"
             f"      OVER {a.player} ({a.team}) {a.stat} {a.line}\n"
             f"      OVER {b.player} ({b.team}) {b.stat} {b.line}")
-        for ev, j3, desc in completions:
+        for ev, j3, desc, _weak in completions:
             lines.append(f"      + {desc}\n"
                          f"        => P(all 3)={j3:.3f}  EV@5x={ev:+.1%}  "
                          f"breakeven {1/j3:.2f}x")
         # structured play: best completion of this pair, if positive
         if completions and completions[0][0] > 0:
-            ev, j3, desc = completions[0]
+            ev, j3, desc, weak = completions[0]
             # include the completion leg's player so concentration detection
             # catches a shared anchor (e.g. one flash leg completing many pairs)
             comp = desc.split(" p=")[0]
             comp_player = _player_of(comp.replace("flash ", ""))
+            # fair-line pairs are assumed 50% (an assumption, not a devig), so
+            # they cap at MED; a weak/guessed completion or tiny sample -> LOW
+            conf = "LOW" if (weak or n < 20) else "MED"
             _PLAYS.append(Play(
                 ev=ev, section="corr-MLB", n_legs=3, breakeven=1 / j3,
                 legs=[_leg_str("over", a.player, a.stat, a.line, a.team),
                       _leg_str("over", b.player, b.stat, b.line, b.team),
                       "+ " + comp],
-                players=[a.player, b.player, comp_player]))
+                players=[a.player, b.player, comp_player], confidence=conf))
     return "\n".join(lines)
 
 
@@ -250,13 +283,16 @@ def section_provider_correlation(date: str) -> str:
             if p.note:
                 lines.append(f"      note: {p.note}")
             if play_ev > 0:
+                # provider correlation caps at MED (measured lift, but legs
+                # assumed fair); tiny sample or a line/2 approximation -> lean LOW
+                conf = "MED" if p.n >= 40 else "LOW"
                 _PLAYS.append(Play(
                     ev=play_ev, section=f"corr-{p.league}", n_legs=play_legs,
                     breakeven=play_be,
                     legs=[p.a_desc.replace("OVER ", "").strip(),
                           p.b_desc.replace("OVER ", "").strip()] + extra,
                     players=[_player_of(p.a_desc), _player_of(p.b_desc)],
-                    note=p.note))
+                    confidence=conf, note=p.note))
     return "\n".join(lines)
 
 
@@ -350,10 +386,18 @@ def section_promos() -> str:
             for d in leg_desc:
                 if d.startswith(("OVER ", "UNDER ")):
                     players.append(_player_of(d))
+            # promo confidence: the flash leg's prob is a default guess for
+            # non-MLB (0.75), and partners may be one-sided -> LOW unless an
+            # MLB-modelled flash with two-sided partners
+            guessed = (src != "model")
+            weak_partner = "[1-sided est]" in "".join(
+                _partner_desc(pp) for pp in partners[:2]) if partners else False
+            conf = _confidence(guessed_prob=guessed, has_one_sided=weak_partner)
             _PLAYS.append(Play(
                 ev=ev, section="promo", n_legs=len(leg_desc), breakeven=1 / j,
                 legs=[d.split(" p=")[0] for d in leg_desc],
-                players=players, note=f"needs app payout >= {1/j:.2f}x"))
+                players=players, confidence=conf,
+                note=f"needs app payout >= {1/j:.2f}x"))
     lines.append("\n  NOTE: goblin probabilities are payout-ratio-implied "
                  f"({IMPLIED_GOBLIN_PROB_2PICK}/{IMPLIED_GOBLIN_PROB_3PICK}); "
                  "verify the app's displayed multiplier matches 2x / 3.5x before betting.")
@@ -461,11 +505,11 @@ def main() -> None:
 
 
 def _dedupe_plays(plays: list[Play]) -> list[Play]:
-    """Keep the highest-EV play per distinct player set (drop near-duplicates
-    like the same pair completed different ways)."""
+    """Rank by RISK-ADJUSTED EV (so a solid play can outrank a shaky bigger
+    one) and keep the best play per distinct player set."""
     seen: set[frozenset] = set()
     out = []
-    for p in sorted(plays, key=lambda x: x.ev, reverse=True):
+    for p in sorted(plays, key=_risk_score, reverse=True):
         key = frozenset(p.players)
         if key in seen:
             continue
@@ -490,9 +534,11 @@ def _top_plays_block(n: int = 5) -> tuple[str, str]:
         concentration = (f"CONCENTRATION: '{pl}' is in {c} of the top {len(plays)} "
                          "plays -- if you bet several, treat them as ONE position.")
 
-    lines = ["\n== TOP PLAYS (ranked by EV; verify app payout >= breakeven) =="]
+    lines = ["\n== TOP PLAYS (ranked by trust-adjusted EV; verify app payout >= breakeven) ==",
+             "   confidence: HIGH=multi-book two-sided | MED=measured corr / single-book"
+             " | LOW=one-sided est or guessed prob\n"]
     for i, p in enumerate(plays, 1):
-        lines.append(f"{i}. +{p.ev:.0%} EV  {p.n_legs}-leg [{p.section}]  "
+        lines.append(f"{i}. [{p.confidence}] +{p.ev:.0%} EV  {p.n_legs}-leg [{p.section}]  "
                      f"need >= {p.breakeven:.2f}x")
         for leg in p.legs:
             lines.append(f"     - {leg}")
@@ -517,8 +563,8 @@ def _notify_phone(today: str, concentration: str) -> None:
         blocks = []
         for i, p in enumerate(plays, 1):
             legs = " + ".join(p.legs)
-            blocks.append(f"{i}) +{p.ev:.0%} ({p.n_legs}-leg, need {p.breakeven:.1f}x)\n"
-                          f"   {legs}")
+            blocks.append(f"{i}) [{p.confidence}] +{p.ev:.0%} "
+                          f"({p.n_legs}-leg, need {p.breakeven:.1f}x)\n   {legs}")
         body = "\n".join(blocks)
     else:
         body = "No +EV plays today. Pass."
