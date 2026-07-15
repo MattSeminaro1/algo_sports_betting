@@ -254,6 +254,7 @@ def section_fair_line_correlation(date: str, top: int = 10) -> str:
                             stat=r.get("stat_type"), line=float(r["line_score"]),
                             side=side, prob=0.5, n_books=0))
 
+    book_over = _book_over_probs()  # real devig marginals where MLB is matched
     pairs = []
     for a, b in combinations(legs, 2):
         if a.team != b.team or a.player == b.player:
@@ -262,8 +263,11 @@ def section_fair_line_correlation(date: str, top: int = 10) -> str:
         if pj is None or pj[0] <= 1.05:
             continue
         lift, n = pj
-        joint = 0.25 * lift
-        pairs.append((lift, n, joint, a, b))
+        # anchor on real book marginals when matched; else assume 50%-each
+        joint, anchored = _anchor_joint(book_over, lift, 0.25 * lift,
+                                        a.player, a.stat, a.line,
+                                        b.player, b.stat, b.line)
+        pairs.append((lift, n, joint, a, b, anchored))
     pairs.sort(reverse=True, key=lambda x: x[0])
 
     # Same-team pairs can't be submitted alone (2+ team rule): every entry
@@ -281,7 +285,7 @@ def _format_fair_pairs_mlb(pairs, top, book_legs) -> str:
              "    joint = 0.200; only play if the app displays >= the breakeven mult.\n"]
     if not pairs:
         lines.append("  no qualifying pairs (need lift > 1.05 on 25+ shared games)")
-    for lift, n, joint, a, b in pairs[:top]:
+    for lift, n, joint, a, b, anchored in pairs[:top]:
         best_third = next((t for t in book_legs if t.team != a.team), None)
         # completion = (ev, j3, display_desc, weak, app_leg_str, player)
         completions = []
@@ -303,8 +307,9 @@ def _format_fair_pairs_mlb(pairs, top, book_legs) -> str:
                 f"flash {flash['player']} {flash['stat']} -> {flash['line']} p={flash['prob']:.2f}",
                 True, flash["app"], flash["player"], flash["player"]))
         completions.sort(reverse=True, key=lambda c: c[0])
+        tag = " (book-anchored)" if anchored else ""
         lines.append(
-            f"  pair lift {lift:.2f}x ({n} gms), pair joint={joint:.3f}:\n"
+            f"  pair lift {lift:.2f}x ({n} gms), pair joint={joint:.3f}{tag}:\n"
             f"      OVER {a.player} ({a.team}) {a.stat} {a.line}\n"
             f"      OVER {b.player} ({b.team}) {b.stat} {b.line}")
         for ev, j3, desc, _weak, _app, _pl, _fp in completions:
@@ -314,9 +319,9 @@ def _format_fair_pairs_mlb(pairs, top, book_legs) -> str:
         # structured play: best completion of this pair, if positive
         if completions and completions[0][0] > 0:
             ev, j3, desc, weak, app, comp_player, flash_pl = completions[0]
-            # fair-line pairs are assumed 50% (an assumption, not a devig), so
-            # they cap at MED; a weak/guessed completion or tiny sample -> LOW
-            conf = "LOW" if (weak or n < 20) else "MED"
+            # book-anchored pairs use real devig marginals -> can be MED even at
+            # small samples; unanchored (assumed-50%) or weak completion -> LOW
+            conf = "LOW" if (weak or (not anchored and n < 20)) else "MED"
             _PLAYS.append(Play(
                 ev=ev, section="corr-MLB", n_legs=3, breakeven=1 / j3,
                 legs=[_app_leg("over", a.player, a.stat, a.line, a.team),
@@ -450,25 +455,34 @@ def _book_over_probs() -> dict:
     return out
 
 
-def _book_anchored_joint(p, book_over: dict) -> tuple[float, bool]:
-    """Replace the pair's 50%-each assumption with real devigged book
-    marginals where both legs are priced near their PP line: joint = pa*pb*lift,
-    capped at min(pa, pb). Falls back to the provider's 0.25*lift joint when a
-    leg isn't priced within tolerance (Dota, or a book line a ladder away).
-    """
-    def prob(player, stat, pp_line):
-        entries = book_over.get((name_key(player), (stat or "").lower()))
-        if not entries:
-            return None
-        bl, po = min(entries, key=lambda e: abs(e[0] - pp_line))
-        return po if abs(bl - pp_line) <= BOOK_LINE_TOLERANCE else None
+def _book_prob(book_over: dict, player: str, stat: str, pp_line: float):
+    """Devigged P(over) for a leg, but only if the book prices a line within
+    tolerance of the PP line (a devig is valid AT the book's line, not a ladder
+    away). Returns None otherwise."""
+    entries = book_over.get((name_key(player), (stat or "").lower()))
+    if not entries:
+        return None
+    bl, po = min(entries, key=lambda e: abs(e[0] - pp_line))
+    return po if abs(bl - pp_line) <= BOOK_LINE_TOLERANCE else None
 
-    pa = prob(p.a_player, p.a_stat, p.a_line)
-    pb = prob(p.b_player, p.b_stat, p.b_line)
+
+def _anchor_joint(book_over: dict, lift: float, fallback: float,
+                  a_player, a_stat, a_line, b_player, b_stat, b_line):
+    """joint = P(over_a) * P(over_b) * lift (capped at min marginal) using real
+    devigged book marginals; falls back to `fallback` when a leg isn't priced
+    near its line. Returns (joint, anchored?)."""
+    pa = _book_prob(book_over, a_player, a_stat, a_line)
+    pb = _book_prob(book_over, b_player, b_stat, b_line)
     if pa is None or pb is None:
-        return p.joint, False
-    j = min(pa * pb * p.lift, min(pa, pb))
-    return round(j, 4), True
+        return fallback, False
+    return round(min(pa * pb * lift, min(pa, pb)), 4), True
+
+
+def _book_anchored_joint(p, book_over: dict) -> tuple[float, bool]:
+    """Book-anchor a provider PairPick's joint (see _anchor_joint)."""
+    return _anchor_joint(book_over, p.lift, p.joint,
+                         p.a_player, p.a_stat, p.a_line,
+                         p.b_player, p.b_stat, p.b_line)
 
 
 def _provider_desc_to_app(desc: str, note: str = "") -> str:
