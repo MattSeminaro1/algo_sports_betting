@@ -139,6 +139,32 @@ def _apply_locks() -> None:
     _PLAYS[:] = survivors
 
 
+# Leagues where the player's participation is NOT confirmed at report time
+# (soccer lineups post ~1h pre-match, esports rosters can sub, etc.) -> a leg
+# can void/refund if the player doesn't play. Not a loss, but it wrecks a
+# carefully-built entry. MLB is absent here: its legs are confirmed starters.
+_DNP_LEAGUES = {"WORLD CUP", "SOCCER", "TENNIS", "Dota2", "LoL", "CS2",
+                "VAL", "COD", "R6", "WNBA", "NFL", "NBA", "NHL"}
+
+
+def _dnp_note(league: str, n_books) -> str:
+    """DNP-risk tag for a leg, strongest on the signal that caught Kone:
+    a soccer player priced by only one book is usually a rotation/fringe
+    player who may not start."""
+    if league not in _DNP_LEAGUES:
+        return ""
+    if league in {"WORLD CUP", "SOCCER"}:
+        return "!DNP: 1-book, confirm he STARTS" if (n_books or 0) <= 1 \
+            else "confirm in starting XI"
+    if league in {"Dota2", "LoL", "CS2", "VAL", "COD", "R6"}:
+        return "confirm not subbed"
+    return "confirm active"
+
+
+def _notes(*parts: str) -> str:
+    return "; ".join(p for p in parts if p)
+
+
 def _app_leg(side: str, player: str, stat: str, line, team: str = "",
              note: str = "") -> str:
     """App-ready leg: player name first (search), then MORE/LESS in
@@ -185,7 +211,8 @@ def section_edges() -> str:
             ev=s.ev_full_mult, section="edge", n_legs=len(s.legs),
             breakeven=s.breakeven_mult,
             legs=[_app_leg(l["side"], l["player"], l["stat"], l["line"], l["team"],
-                           note="1-sided" if l.get("one_sided") else "")
+                           note=_notes("1-sided" if l.get("one_sided") else "",
+                                       _dnp_note(l.get("league", ""), l.get("n_books"))))
                   for l in s.legs],
             players=[l["player"] for l in s.legs],
             confidence=_confidence(min_books=min_books, has_one_sided=one_sided)))
@@ -340,7 +367,9 @@ def section_provider_correlation(date: str) -> str:
             continue
         for p in picks:
             pair_players = [_player_of(p.a_desc), _player_of(p.b_desc)]
-            pair_app = [_provider_desc_to_app(p.a_desc), _provider_desc_to_app(p.b_desc)]
+            dnp = _dnp_note(p.league, None)
+            pair_app = [_provider_desc_to_app(p.a_desc, dnp),
+                        _provider_desc_to_app(p.b_desc, dnp)]
             if p.kind == "opponents":
                 # tennis: opponents in one match -> a legal 2-pick on its own
                 ev2 = 3.0 * p.joint - 1.0
@@ -383,7 +412,7 @@ def _player_of(desc: str) -> str:
     return d.split(" (")[0] if " (" in d else " ".join(d.split()[:2])
 
 
-def _provider_desc_to_app(desc: str) -> str:
+def _provider_desc_to_app(desc: str, note: str = "") -> str:
     """Provider descs have a fixed shape: 'SIDE player (team) stat line'."""
     try:
         side, rest = desc.split(" ", 1)
@@ -391,7 +420,7 @@ def _provider_desc_to_app(desc: str) -> str:
         team = rest.split("(", 1)[1].split(")", 1)[0] if "(" in rest else ""
         after = rest.split(")", 1)[1].strip() if ")" in rest else rest
         stat, line = after.rsplit(" ", 1)
-        return _app_leg(side, player, stat, line, team)
+        return _app_leg(side, player, stat, line, team, note=note)
     except (ValueError, IndexError):
         return desc  # fall back to the raw desc if the shape is unexpected
 
@@ -426,7 +455,8 @@ def _complete_pair(section, pair_joint, sample_n, pair_app_legs, pair_players,
         completions.append((
             j3 * mult - 1.0, j3,
             _app_leg(third.side, third.player, third.stat, third.line, third.team,
-                     note="1-sided" if third.one_sided else ""),
+                     note=_notes("1-sided" if third.one_sided else "",
+                                 _dnp_note(third.league, third.n_books))),
             third.one_sided, third.player, ""))
     if flash and flash["team"] != pair_team and flash["player"] not in pair_players:
         j3 = pair_joint * flash["prob"]
@@ -494,7 +524,8 @@ def section_promos() -> str:
 
         def partner_app(l):
             return _app_leg(l.side, l.player, l.stat, l.line, l.team,
-                            note="1-sided" if getattr(l, "one_sided", False) else "")
+                            note=_notes("1-sided" if getattr(l, "one_sided", False) else "",
+                                        _dnp_note(l.league, l.n_books)))
 
         # candidate partners: best book-priced legs (different team)
         partners = [l for l in book_legs if l.team != team][:3]
