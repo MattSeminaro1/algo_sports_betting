@@ -39,11 +39,20 @@ class PairPick:
     kind: str          # "same-team" | "opponents"
     lift: float
     n: int             # games/matches the lift was measured on
-    joint: float       # 0.25 * lift (both legs assumed fair 50%)
+    joint: float       # fallback joint = 0.25 * lift (both legs assumed 50%)
     a_desc: str
     b_desc: str
     a_team: str        # team of leg A (2+ team rule for completions)
     note: str = ""
+    # structured legs so the consumer can look up real devigged book probs
+    # and replace the 50%-each assumption in `joint` where a match exists
+    a_player: str = ""
+    a_stat: str = ""
+    a_line: float = 0.0
+    b_player: str = ""
+    b_stat: str = ""
+    b_line: float = 0.0
+    side: str = "over"  # providers build over/over (or opponents) stacks
 
 
 def shrunk_lift(sa: dict, sb: dict, la: float, da: str, lb: float, db: str,
@@ -165,7 +174,11 @@ class WNBAProvider:
                 "WNBA", "same-team", round(lift, 3), n, round(0.25 * lift, 4),
                 f"OVER {a['player_display_name']} ({ta}) {a['stat_type']} {a['line_score']}",
                 f"OVER {b['player_display_name']} ({tb}) {b['stat_type']} {b['line_score']}",
-                ta))
+                ta,
+                a_player=a["player_display_name"], a_stat=a.get("stat_type", ""),
+                a_line=float(a["line_score"]), b_player=b["player_display_name"],
+                b_stat=b.get("stat_type", ""), b_line=float(b["line_score"]),
+                side="over"))
         picks.sort(key=lambda p: p.lift, reverse=True)
         return picks[:top_n]
 

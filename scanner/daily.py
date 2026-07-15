@@ -345,6 +345,7 @@ def section_provider_correlation(date: str) -> str:
     board = _load_board()
     book_legs = sorted(load_legs(), key=lambda l: l.prob, reverse=True)
     flash = _flash_info()
+    book_over = _book_over_probs()  # (name_key, stat, line) -> devig P(over)
     results: dict[str, object] = {}
     with ThreadPoolExecutor(max_workers=max(1, len(PROVIDERS))) as ex:
         futs = {ex.submit(prov.top_pairs, board, date): prov for prov in PROVIDERS}
@@ -368,32 +369,38 @@ def section_provider_correlation(date: str) -> str:
         for p in picks:
             pair_players = [_player_of(p.a_desc), _player_of(p.b_desc)]
             dnp = _dnp_note(p.league, None)
+            # Re-anchor the pair probability on real devigged book marginals
+            # where the legs are matched (WNBA). The game-log lift stays; only
+            # the 50%-each level assumption is replaced. This is what stops the
+            # model from stacking two sub-50% overs as if they were coin flips.
+            joint, anchored = _book_anchored_joint(p, book_over)
+            pair_note = " (book-anchored)" if anchored else ""
             pair_app = [_provider_desc_to_app(p.a_desc, dnp),
                         _provider_desc_to_app(p.b_desc, dnp)]
             if p.kind == "opponents":
                 # tennis: opponents in one match -> a legal 2-pick on its own
-                ev2 = 3.0 * p.joint - 1.0
-                lines.append(f"  lift {p.lift:.2f}x ({p.n} matches)  pair joint={p.joint:.3f}"
-                             f"  EV@3x={ev2:+.1%}  breakeven {1 / p.joint:.2f}x")
+                ev2 = 3.0 * joint - 1.0
+                lines.append(f"  lift {p.lift:.2f}x ({p.n} matches)  pair joint={joint:.3f}"
+                             f"{pair_note}  EV@3x={ev2:+.1%}  breakeven {1 / joint:.2f}x")
                 lines.append(f"      {p.a_desc}")
                 lines.append(f"      {p.b_desc}")
                 if p.note:
                     lines.append(f"      note: {p.note}")
                 if ev2 > 0:
                     _PLAYS.append(Play(
-                        ev=ev2, section=f"corr-{p.league}", n_legs=2, breakeven=1 / p.joint,
+                        ev=ev2, section=f"corr-{p.league}", n_legs=2, breakeven=1 / joint,
                         legs=pair_app, players=pair_players,
                         confidence="MED" if p.n >= 40 else "LOW", note=p.note))
                 continue
             # same-team pair -> complete with the best real 3rd-team edge leg
-            fair_ev = 5.0 * (p.joint * 0.5) - 1.0
-            lines.append(f"  lift {p.lift:.2f}x ({p.n} games)  pair joint={p.joint:.3f}"
-                         f"  (fair-third EV@5x {fair_ev:+.1%})")
+            fair_ev = 5.0 * (joint * 0.5) - 1.0
+            lines.append(f"  lift {p.lift:.2f}x ({p.n} games)  pair joint={joint:.3f}"
+                         f"{pair_note}  (fair-third EV@5x {fair_ev:+.1%})")
             lines.append(f"      {p.a_desc}")
             lines.append(f"      {p.b_desc}")
             if p.note:
                 lines.append(f"      note: {p.note}")
-            done = _complete_pair(f"corr-{p.league}", p.joint, p.n, pair_app,
+            done = _complete_pair(f"corr-{p.league}", joint, p.n, pair_app,
                                   pair_players, p.a_team, book_legs, flash)
             if done:
                 ev, j3, app = done
@@ -410,6 +417,58 @@ def _player_of(desc: str) -> str:
     'OVER Julie Allemand (TOR) Rebs+Asts 10' -> 'Julie Allemand'."""
     d = desc.replace("OVER ", "").replace("UNDER ", "").strip()
     return d.split(" (")[0] if " (" in d else " ".join(d.split()[:2])
+
+
+BOOK_LINE_TOLERANCE = 0.5  # how far the book's line may be from the PP line and
+                           # still give a trustworthy P(over) for that PP line
+
+
+def _book_over_probs() -> dict:
+    """(name_key, stat_lower) -> list of (book_line, devig P(over)).
+
+    The book usually prices only one line per player/stat; PrizePicks offers a
+    whole ladder. We keep the actual book line(s) so the lookup can require the
+    PP line to be within tolerance (a devig is only valid AT the book's line,
+    not extrapolated a ladder away)."""
+    out: dict = {}
+    path = ROOT / "data" / "matched_latest.jsonl"
+    if not path.exists():
+        return out
+    seen: set = set()
+    with path.open(encoding="utf-8") as f:
+        for line in f:
+            m = json.loads(line)
+            if m.get("fair_prob_over") is None or m.get("book_line") is None:
+                continue
+            key = (name_key(m["player"]), (m.get("pp_stat") or "").lower())
+            entry = (float(m["book_line"]), float(m["fair_prob_over"]))
+            dedup = (key, entry[0])
+            if dedup in seen:
+                continue
+            seen.add(dedup)
+            out.setdefault(key, []).append(entry)
+    return out
+
+
+def _book_anchored_joint(p, book_over: dict) -> tuple[float, bool]:
+    """Replace the pair's 50%-each assumption with real devigged book
+    marginals where both legs are priced near their PP line: joint = pa*pb*lift,
+    capped at min(pa, pb). Falls back to the provider's 0.25*lift joint when a
+    leg isn't priced within tolerance (Dota, or a book line a ladder away).
+    """
+    def prob(player, stat, pp_line):
+        entries = book_over.get((name_key(player), (stat or "").lower()))
+        if not entries:
+            return None
+        bl, po = min(entries, key=lambda e: abs(e[0] - pp_line))
+        return po if abs(bl - pp_line) <= BOOK_LINE_TOLERANCE else None
+
+    pa = prob(p.a_player, p.a_stat, p.a_line)
+    pb = prob(p.b_player, p.b_stat, p.b_line)
+    if pa is None or pb is None:
+        return p.joint, False
+    j = min(pa * pb * p.lift, min(pa, pb))
+    return round(j, 4), True
 
 
 def _provider_desc_to_app(desc: str, note: str = "") -> str:
