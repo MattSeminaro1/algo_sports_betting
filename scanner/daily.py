@@ -117,22 +117,45 @@ def _start_map() -> dict[str, "datetime.datetime"]:
     return out
 
 
-def _apply_locks() -> None:
+def _tonight_cutoff():
+    """UTC datetime of the next local midnight (America/Chicago) -- games that
+    START before this are 'tonight'; later ones are tomorrow.
+
+    Falls back to a fixed UTC-5 (Central Daylight) offset when the IANA tz
+    database isn't installed (Windows ships without it), which is correct for
+    the summer months this is used in."""
+    try:
+        from zoneinfo import ZoneInfo
+        tz = ZoneInfo("America/Chicago")
+    except Exception:
+        tz = datetime.timezone(datetime.timedelta(hours=-5))  # CDT fallback
+    now_local = datetime.datetime.now(tz)
+    tomorrow = now_local.date() + datetime.timedelta(days=1)
+    midnight = datetime.datetime.combine(tomorrow, datetime.time(0, 0), tzinfo=tz)
+    return midnight.astimezone(datetime.timezone.utc)
+
+
+def _apply_locks(tonight_only: bool = False) -> None:
     """Drop already-locked plays and annotate the rest with minutes-to-lock.
 
     An entry can't be placed once its EARLIEST leg's game starts, so the
     binding time is the soonest-starting leg. Plays past that are removed;
-    plays inside NEAR_LOCK_MIN are kept but flagged by the display."""
+    plays inside NEAR_LOCK_MIN are kept but flagged by the display. When
+    tonight_only, also drop plays whose earliest game starts after tonight."""
     smap = _start_map()
     if not smap:
         return
     now = datetime.datetime.now(datetime.timezone.utc)
+    cutoff = _tonight_cutoff() if tonight_only else None
     survivors = []
     for p in _PLAYS:
         starts = [smap[name_key(pl)] for pl in p.players if name_key(pl) in smap]
         if starts:
-            mins = (min(starts) - now).total_seconds() / 60.0
-            if mins <= 1:            # already locked / locking now -> unplaceable
+            earliest = min(starts)
+            mins = (earliest - now).total_seconds() / 60.0
+            if mins <= 1:                       # already locked -> unplaceable
+                continue
+            if cutoff and earliest >= cutoff:   # starts after tonight -> skip
                 continue
             p.locks_in_min = mins
         survivors.append(p)
@@ -741,7 +764,8 @@ def main() -> None:
     s2b = section_provider_correlation(today)
     s3 = section_promos()
 
-    _apply_locks()  # drop locked plays, annotate minutes-to-lock
+    _apply_locks(tonight_only="--tonight" in sys.argv)  # drop locked (and,
+    # with --tonight, tomorrow's) plays; annotate minutes-to-lock
     top_block, concentration = _top_plays_block()
     parts = [
         f"# Daily edge report -- {today} {time.strftime('%H:%M')}",
