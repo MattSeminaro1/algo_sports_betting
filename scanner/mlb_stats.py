@@ -95,12 +95,24 @@ class MLBStats:
         p = self._cache_path(cache_name)
         if p.exists() and (time.time() - p.stat().st_mtime) < ttl:
             return json.loads(p.read_text(encoding="utf-8"))
-        r = requests.get(url, params=params, timeout=30)
-        if r.status_code != 200:
-            raise RuntimeError(f"MLB API {r.status_code} for {url}")
-        data = r.json()
-        p.write_text(json.dumps(data), encoding="utf-8")
-        return data
+        # retry transient network failures (statsapi.mlb.com occasionally
+        # times out); fall back to a STALE cache file rather than crash the
+        # whole daily job if the API is unreachable.
+        last = None
+        for attempt in range(3):
+            try:
+                r = requests.get(url, params=params, timeout=30)
+                if r.status_code != 200:
+                    raise RuntimeError(f"MLB API {r.status_code} for {url}")
+                data = r.json()
+                p.write_text(json.dumps(data), encoding="utf-8")
+                return data
+            except Exception as e:
+                last = e
+                time.sleep(1.5 * (attempt + 1))
+        if p.exists():  # better a stale log than a crash
+            return json.loads(p.read_text(encoding="utf-8"))
+        raise RuntimeError(f"MLB API unreachable for {url}: {last}")
 
     # ---- directory ----
     def directory(self) -> dict[str, dict]:
