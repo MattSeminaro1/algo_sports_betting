@@ -932,7 +932,10 @@ def _notify_phone(today: str, concentration: str) -> None:
     topic = _load_local().get("ntfy_topic")
     if not topic:
         return
-    plays = _selected_plays(4)
+    # No argument: share _selected_plays' default cap with the report's
+    # TOP PLAYS block. A smaller cap here would silently hide a qualifying
+    # +EV entry from the phone, which is the surface actually acted on.
+    plays = _selected_plays()
     n_pos = sum(1 for p in plays if p.ev > 0)
     if plays:
         blocks = []
