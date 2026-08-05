@@ -41,7 +41,23 @@ from scanner.payouts import (IMPLIED_GOBLIN_PROB_2PICK, IMPLIED_GOBLIN_PROB_3PIC
 
 ROOT = Path(__file__).resolve().parent.parent
 BOARD = ROOT / "data" / "board_latest.jsonl"
+MATCHED = ROOT / "data" / "matched_latest.jsonl"
 REPORTS = ROOT / "data" / "reports"
+
+
+def _matched_fresh() -> bool:
+    """True only when matched_latest.jsonl was produced TODAY.
+
+    A devigged book probability is valid only for the game it was priced for.
+    Reusing yesterday's file -- which is exactly what --free does once the day
+    rolls over, and what every run does after the Odds API quota dies -- feeds
+    Section 1 players whose games are already over. Section 1 refuses stale
+    data outright rather than presenting yesterday's slate as tonight's.
+    """
+    if not MATCHED.exists():
+        return False
+    return (datetime.date.fromtimestamp(MATCHED.stat().st_mtime)
+            == datetime.date.today())
 
 FLASH_DEFAULT_PROB = 0.75  # for non-MLB flash legs we cannot model
 _QUOTA_NOTE = {"text": "Odds API: not checked (--no-scrape run)"}
@@ -149,7 +165,14 @@ def _apply_locks(tonight_only: bool = False) -> None:
     cutoff = _tonight_cutoff() if tonight_only else None
     survivors = []
     for p in _PLAYS:
-        starts = [smap[name_key(pl)] for pl in p.players if name_key(pl) in smap]
+        keys = [name_key(pl) for pl in p.players]
+        if keys and any(k not in smap for k in keys):
+            # A leg whose player is absent from TODAY'S board cannot be tapped
+            # in at all. Previously such legs were silently skipped when
+            # computing the lock time, so a play built on yesterday's matched
+            # data survived and was reported as live.
+            continue
+        starts = [smap[k] for k in keys]
         if starts:
             earliest = min(starts)
             mins = (earliest - now).total_seconds() / 60.0
@@ -208,9 +231,27 @@ def _load_board() -> list[dict]:
         return [json.loads(l) for l in f]
 
 
+def _fresh_book_legs() -> list:
+    """Book-priced legs, but only from TODAY's match data.
+
+    These are the 'third leg' candidates that complete same-team pairs into
+    legal 3-picks. Drawn from stale match data they name players whose games
+    have already finished, which silently invalidated the whole entry.
+    """
+    if not _matched_fresh():
+        return []
+    return _fresh_book_legs()
+
+
 # ---------- Section 1 ----------
 
 def section_edges() -> str:
+    if not _matched_fresh():
+        age = (f"{(time.time() - MATCHED.stat().st_mtime) / 3600:.1f}h old"
+               if MATCHED.exists() else "MISSING")
+        return (f"\n  SKIPPED: match data is {age} (not from today), so every\n"
+                f"  book-priced leg belongs to a slate that has already played.\n"
+                f"  Re-run without --free to refresh it (costs Odds API quota).")
     buf = io.StringIO()
     with redirect_stdout(buf):
         recs = corr_bets.recommend()
@@ -224,10 +265,9 @@ def section_edges() -> str:
                 print("  none found")
             for i, s in enumerate(subset, 1):
                 print(corr_bets.fmt(s, i))
-    # structured plays for the summary: positive-EV edge slips
+    # structured plays for the summary: every edge slip, +EV or not, so the
+    # TOP PLAYS block can always fall back to a best-available 3 on a flat day
     for s in recs:
-        if s.ev_full_mult <= 0:
-            continue
         min_books = min((l.get("n_books", 0) for l in s.legs), default=0)
         one_sided = any(l.get("one_sided") for l in s.legs)
         _PLAYS.append(Play(
@@ -295,7 +335,7 @@ def section_fair_line_correlation(date: str, top: int = 10) -> str:
 
     # Same-team pairs can't be submitted alone (2+ team rule): every entry
     # needs a third leg from another team, so report COMPLETED 3-picks.
-    book_legs = sorted(load_legs(), key=lambda l: l.prob, reverse=True)
+    book_legs = _fresh_book_legs()
     return _format_fair_pairs_mlb(pairs, top, book_legs)
 
 
@@ -339,8 +379,8 @@ def _format_fair_pairs_mlb(pairs, top, book_legs) -> str:
             lines.append(f"      + {desc}\n"
                          f"        => P(all 3)={j3:.3f}  EV@5x={ev:+.1%}  "
                          f"breakeven {1/j3:.2f}x")
-        # structured play: best completion of this pair, if positive
-        if completions and completions[0][0] > 0:
+        # structured play: best completion of this pair (+EV or not)
+        if completions:
             ev, j3, desc, weak, app, comp_player, flash_pl = completions[0]
             # book-anchored pairs use real devig marginals -> can be MED even at
             # small samples; unanchored (assumed-50%) or weak completion -> LOW
@@ -371,7 +411,7 @@ def section_provider_correlation(date: str) -> str:
     from scanner.corr_providers import PROVIDERS
 
     board = _load_board()
-    book_legs = sorted(load_legs(), key=lambda l: l.prob, reverse=True)
+    book_legs = _fresh_book_legs()
     flash = _flash_info()
     book_over = _book_over_probs()  # (name_key, stat, line) -> devig P(over)
     results: dict[str, object] = {}
@@ -414,11 +454,10 @@ def section_provider_correlation(date: str) -> str:
                 lines.append(f"      {p.b_desc}")
                 if p.note:
                     lines.append(f"      note: {p.note}")
-                if ev2 > 0:
-                    _PLAYS.append(Play(
-                        ev=ev2, section=f"corr-{p.league}", n_legs=2, breakeven=1 / joint,
-                        legs=pair_app, players=pair_players,
-                        confidence="MED" if p.n >= 40 else "LOW", note=p.note))
+                _PLAYS.append(Play(
+                    ev=ev2, section=f"corr-{p.league}", n_legs=2, breakeven=1 / joint,
+                    legs=pair_app, players=pair_players,
+                    confidence="MED" if p.n >= 40 else "LOW", note=p.note))
                 continue
             # same-team pair -> complete with the best real 3rd-team edge leg
             fair_ev = 5.0 * (joint * 0.5) - 1.0
@@ -459,8 +498,11 @@ def _book_over_probs() -> dict:
     PP line to be within tolerance (a devig is only valid AT the book's line,
     not extrapolated a ladder away)."""
     out: dict = {}
-    path = ROOT / "data" / "matched_latest.jsonl"
-    if not path.exists():
+    path = MATCHED
+    if not path.exists() or not _matched_fresh():
+        # Stale devigs describe a slate that has already played; Section 2 then
+        # falls back to its honest fair-line (50%) assumptions instead of
+        # book-anchoring against yesterday's prices.
         return out
     seen: set = set()
     with path.open(encoding="utf-8") as f:
@@ -562,12 +604,11 @@ def _complete_pair(section, pair_joint, sample_n, pair_app_legs, pair_players,
         return None
     completions.sort(reverse=True, key=lambda c: c[0])
     ev, j3, app, weak, comp_player, flash_pl = completions[0]
-    if ev > 0:
-        conf = "LOW" if (weak or sample_n < 20) else "MED"
-        _PLAYS.append(Play(
-            ev=ev, section=section, n_legs=3, breakeven=1 / j3,
-            legs=pair_app_legs + [app], players=pair_players + [comp_player],
-            confidence=conf, flash_player=flash_pl))
+    conf = "LOW" if (weak or sample_n < 20) else "MED"
+    _PLAYS.append(Play(
+        ev=ev, section=section, n_legs=3, breakeven=1 / j3,
+        legs=pair_app_legs + [app], players=pair_players + [comp_player],
+        confidence=conf, flash_player=flash_pl))
     return ev, j3, app
 
 
@@ -591,7 +632,7 @@ def section_promos() -> str:
         return "\n".join(lines)
 
     api = MLBStats()
-    book_legs = sorted(load_legs(), key=lambda l: l.prob, reverse=True)
+    book_legs = _fresh_book_legs()
 
     for fl in flashes:
         name = fl.get("player_display_name") or "?"
@@ -660,8 +701,8 @@ def section_promos() -> str:
             lines.append(f"    EV {ev:+.1%}  P(all)={j:.3f} x {mult}x{flag}")
             for d in leg_desc:
                 lines.append(f"       - {d}")
-        # structured play: the single best promo lineup, if positive
-        if cands and cands[0][0] > 0:
+        # structured play: the single best promo lineup (+EV or not)
+        if cands:
             ev, j, mult, leg_desc, app_legs, players = cands[0]
             # promo confidence: the flash leg's prob is a default guess for
             # non-MLB (0.75), and partners may be one-sided -> LOW unless an
@@ -785,34 +826,63 @@ def main() -> None:
 
 def _dedupe_plays(plays: list[Play]) -> list[Play]:
     """Rank by RISK-ADJUSTED EV (so a solid play can outrank a shaky bigger
-    one), keep the best play per distinct player set, and enforce that each
-    flash/discount leg is used AT MOST ONCE (discounts are single-use, so
-    recommending several entries that all need the same flash is invalid)."""
-    seen: set[frozenset] = set()
+    one) and return a set of entries that share NO players at all.
+
+    Hard constraint: once a player is used by a higher-ranked entry, every
+    lower-ranked entry containing him is dropped. Overlapping entries are not
+    independent bets -- when the shared leg misses they all lose together, so
+    stacking them multiplies exposure while looking like diversification.
+
+    Each flash/discount leg is likewise used AT MOST ONCE (discounts are
+    single-use, so several entries needing the same flash is invalid).
+    """
+    used_players: set[str] = set()
     used_flash: set[str] = set()
     out = []
     for p in sorted(plays, key=_risk_score, reverse=True):
-        key = frozenset(p.players)
-        if key in seen:
-            continue
+        names = {name_key(pl) for pl in p.players}
+        if names & used_players:
+            continue  # shares a player with an already-selected entry
         if p.flash_player and p.flash_player in used_flash:
             continue  # this flash is already committed to a higher-value entry
-        seen.add(key)
+        used_players |= names
         if p.flash_player:
             used_flash.add(p.flash_player)
         out.append(p)
     return out
 
 
+# Always surface this many entries, even when none clear breakeven, so the
+# report and the phone push are never a bare "pass" with nothing to look at.
+MIN_TOP_PLAYS = 3
+
+
+def _selected_plays(n: int = 5) -> list[Play]:
+    """The entries to show: highest risk-adjusted EV, sharing no players.
+
+    Positive-EV entries come first. If fewer than MIN_TOP_PLAYS are +EV, the
+    list is topped up with the best remaining (-EV) entries so there is always
+    something concrete to look at -- they are labelled as below breakeven
+    everywhere they are rendered.
+    """
+    ranked = _dedupe_plays(_PLAYS)
+    plays = [p for p in ranked if p.ev > 0][:n]
+    if len(plays) < MIN_TOP_PLAYS:
+        plays += [p for p in ranked if p.ev <= 0][:MIN_TOP_PLAYS - len(plays)]
+    return plays
+
+
 def _top_plays_block(n: int = 5) -> tuple[str, str]:
     """Formatted TOP PLAYS section + a concentration-warning string."""
-    plays = _dedupe_plays(_PLAYS)[:n]
+    plays = _selected_plays(n)
     if not plays:
-        return ("\n== TOP PLAYS ==\n  No +EV entries today. Pass.", "")
+        return ("\n== TOP PLAYS ==\n  No entries could be built today "
+                "(no placeable legs on the board).", "")
 
-    # concentration: a player appearing across multiple top plays is ONE bet
+    # Entries are player-disjoint by construction (_dedupe_plays), so this is
+    # an invariant check rather than an expected warning.
     from collections import Counter
-    counts = Counter(pl for p in plays for pl in set(p.players))
+    counts = Counter(name_key(pl) for p in plays for pl in set(p.players))
     shared = [(pl, c) for pl, c in counts.items() if c >= 2]
     concentration = ""
     if shared:
@@ -820,12 +890,19 @@ def _top_plays_block(n: int = 5) -> tuple[str, str]:
         concentration = (f"CONCENTRATION: '{pl}' is in {c} of the top {len(plays)} "
                          "plays -- if you bet several, treat them as ONE position.")
 
+    n_pos = sum(1 for p in plays if p.ev > 0)
     lines = ["\n== TOP PLAYS (ranked by trust-adjusted EV; verify app payout >= breakeven) ==",
              "   confidence: HIGH=multi-book two-sided | MED=measured corr / single-book"
-             " | LOW=one-sided est or guessed prob\n"]
+             " | LOW=one-sided est or guessed prob",
+             "   no player appears in more than one entry"]
+    if n_pos == 0:
+        lines.append("   !! NOTHING IS +EV TODAY -- all entries below are under "
+                     "breakeven. Best available, not recommended bets.")
+    lines.append("")
     for i, p in enumerate(plays, 1):
-        lines.append(f"{i}. [{p.confidence}] +{p.ev:.0%} EV  {p.n_legs}-leg [{p.section}]  "
-                     f"need >= {p.breakeven:.2f}x{_lock_tag(p)}")
+        tag = "" if p.ev > 0 else "  [UNDER BREAKEVEN -- not +EV]"
+        lines.append(f"{i}. [{p.confidence}] {p.ev:+.0%} EV  {p.n_legs}-leg [{p.section}]  "
+                     f"need >= {p.breakeven:.2f}x{_lock_tag(p)}{tag}")
         for leg in p.legs:
             lines.append(f"     - {leg}")
     if concentration:
@@ -855,23 +932,33 @@ def _notify_phone(today: str, concentration: str) -> None:
     topic = _load_local().get("ntfy_topic")
     if not topic:
         return
-    plays = _dedupe_plays(_PLAYS)[:4]
+    plays = _selected_plays(4)
+    n_pos = sum(1 for p in plays if p.ev > 0)
     if plays:
         blocks = []
+        if n_pos == 0:
+            blocks.append("!! NOTHING IS +EV TODAY -- best available only, "
+                          "all under breakeven.")
         for i, p in enumerate(plays, 1):
-            head = (f"#{i}  [{p.confidence}]  +{p.ev:.0%} EV  ·  {p.n_legs}-leg  "
-                    f"·  need {p.breakeven:.1f}x+{_lock_tag(p)}")
-            leg_lines = "\n".join(f"  • {l}" for l in p.legs)
+            tag = "" if p.ev > 0 else "  [UNDER BREAKEVEN]"
+            head = (f"#{i}  [{p.confidence}]  {p.ev:+.0%} EV  |  {p.n_legs}-leg  "
+                    f"|  need {p.breakeven:.1f}x+{_lock_tag(p)}{tag}")
+            leg_lines = "\n".join(f"  - {l}" for l in p.legs)
             blocks.append(head + "\n" + leg_lines)
         body = "\n\n".join(blocks)
     else:
-        body = "No +EV plays today. Pass."
+        body = "No entries could be built today (no placeable legs on the board)."
     if concentration:
         body += f"\n\n!! {concentration}"
     body += f"\n\n{_QUOTA_NOTE['text']}"
 
-    title = (f"PrizePicks {today}: {len(plays)} play(s), "
-             f"best +{plays[0].ev:.0%}" if plays else f"PrizePicks {today}: no plays")
+    if not plays:
+        title = f"PrizePicks {today}: no entries"
+    elif n_pos == 0:
+        title = f"PrizePicks {today}: no +EV ({len(plays)} shown)"
+    else:
+        title = (f"PrizePicks {today}: {n_pos} +EV play(s), "
+                 f"best {plays[0].ev:+.0%}")
     try:
         from curl_cffi import requests as _rq
         _rq.post(f"https://ntfy.sh/{topic}", data=body.encode("utf-8"),
