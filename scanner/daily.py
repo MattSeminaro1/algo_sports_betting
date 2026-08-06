@@ -240,7 +240,7 @@ def _fresh_book_legs() -> list:
     """
     if not _matched_fresh():
         return []
-    return _fresh_book_legs()
+    return sorted(load_legs(), key=lambda l: l.prob, reverse=True)
 
 
 # ---------- Section 1 ----------
