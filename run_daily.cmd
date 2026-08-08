@@ -18,5 +18,8 @@ for /f %%d in ('powershell -NoProfile -Command "Get-Date -Format yyyy-MM-dd"') d
 
 echo ================================================================ >> "data\logs\daily_%DAY%.log"
 echo RUN START %DATE% %TIME% >> "data\logs\daily_%DAY%.log"
-".venv\Scripts\python.exe" -u -m scanner.daily >> "data\logs\daily_%DAY%.log" 2>&1
+REM %* forwards any args from the scheduled task (e.g. --free while the Odds
+REM API quota is exhausted). Drop the arg from the task action to go back to
+REM full runs after the quota resets on the 1st.
+".venv\Scripts\python.exe" -u -m scanner.daily %* >> "data\logs\daily_%DAY%.log" 2>&1
 echo RUN END %DATE% %TIME% (exit %ERRORLEVEL%) >> "data\logs\daily_%DAY%.log"
