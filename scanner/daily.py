@@ -281,6 +281,114 @@ def _fresh_book_legs() -> list:
     return sorted(load_legs(), key=lambda l: l.prob, reverse=True)
 
 
+# ---------- Model-priced third legs ----------
+#
+# Once the Odds API quota is gone every run is --free, _fresh_book_legs() is
+# empty, and a same-team pair has NO legal third leg (2+ team rule) -- so the
+# report produces nothing at all no matter how strong the pairs are. These legs
+# fill that gap from our own PA-adjusted distribution model instead of a book.
+#
+# The model is only trusted here inside the envelope its validation actually
+# covers (55 confirmed-lineup hitters, 2026-07-07): signed bias +0.4%, mean
+# absolute error 4.0% vs the sharp devig. Hence the filters below.
+
+# Confirmed HITTERS only. Pitcher props go through line_probability() with no
+# workload adjustment at all -- price_tiers itself flags them lower confidence,
+# and they were never part of the bias validation.
+MODEL_SOURCE_OK = "hitter_pa_adj"
+
+MODEL_MIN_GAMES = 20        # distribution.MIN_GAMES (10) is the floor for a
+                            # fit to exist; 20 is the floor for betting one.
+MODEL_MAX_EMP_GAP = 0.10    # |model - empirical| above this = role change /
+                            # call-up the season aggregate misprices.
+
+# Selection-bias haircut. We take the BEST leg out of a few hundred candidates,
+# and the argmax of a noisy estimate is biased high by roughly the noise scale
+# -- so subtract one unit of the model's measured residual error (4.0%) rather
+# than betting the raw number.
+MODEL_PROB_HAIRCUT = 0.04
+
+# PrizePicks sets standard-tier lines near a coin flip, so a model claiming a
+# huge edge on one is far more likely to be a data artifact than a real 25-point
+# mispricing. Use such legs, but only at a probability we would defend.
+MODEL_PROB_CAP = 0.70
+
+
+def _model_legs(date: str) -> list:
+    """Third-leg candidates priced by our own model instead of a sportsbook.
+
+    Standard tier only: demon/goblin payout mechanics are still unmodeled
+    (README Stage 4), and a completion is submitted at the standard 5x anyway.
+
+    Returns Legs marked source="model" so every downstream display can say the
+    probability is ours, not the market's, and so the entry is forced to LOW
+    confidence -- these rank below any real book-anchored entry.
+    """
+    from scanner.price_tiers import price_board
+
+    board = [r for r in _load_board() if r.get("league") == "MLB"]
+    if not board:
+        return []
+    try:
+        lu = fetch_lineups(date)
+    except Exception as e:
+        _MODEL_NOTE["text"] = f"model legs unavailable: lineups failed ({e})"
+        return []
+    # book_idx is deliberately EMPTY: this path only runs when the matched file
+    # is stale, and cross-checking against a slate that already played would
+    # attach a book probability from the wrong game.
+    try:
+        priced = price_board(board, MLBStats(), lu, {})
+    except Exception as e:
+        _MODEL_NOTE["text"] = f"model legs unavailable: pricing failed ({e})"
+        return []
+
+    legs = []
+    considered = unstable = too_close = 0
+    for p in priced:
+        if p.tier != "standard" or p.source != MODEL_SOURCE_OK:
+            continue
+        considered += 1
+        if p.n_games < MODEL_MIN_GAMES or p.model_emp_gap > MODEL_MAX_EMP_GAP:
+            unstable += 1
+            continue
+        prob = min(p.model_prob - MODEL_PROB_HAIRCUT, MODEL_PROB_CAP)
+        if prob <= 0.50:      # no better than the fair-coin assumption it
+            too_close += 1    # would replace -> not worth the model risk
+            continue
+        legs.append(Leg(
+            league="MLB", player=p.player, team=(p.team or "").upper(),
+            stat=p.stat, line=p.pp_line, side=p.side, prob=round(prob, 4),
+            n_books=0, source="model", opp=p.opp))
+    legs.sort(key=lambda l: l.prob, reverse=True)
+    _MODEL_NOTE["text"] = (
+        f"Model third legs: {len(legs)} usable of {considered} standard-tier "
+        f"confirmed-hitter props ({unstable} too few games / unstable, "
+        f"{too_close} within the {MODEL_PROB_HAIRCUT:.0%} haircut of a coin "
+        f"flip). Shown p = model probability - {MODEL_PROB_HAIRCUT:.0%}, "
+        f"capped at {MODEL_PROB_CAP:.0%}; these are OUR estimates, not market "
+        f"prices, and force the entry to LOW confidence.")
+    return legs
+
+
+_MODEL_NOTE = {"text": ""}
+_POOL_CACHE: dict = {}
+
+
+def _third_leg_pool(date: str) -> list:
+    """Every candidate third leg, best evidence first: real book legs, then
+    model-priced ones. Book legs win whenever they exist, so a funded run
+    behaves exactly as before and the model only fills a vacuum.
+
+    Priced once per run -- price_board walks the whole MLB board.
+    """
+    if "legs" not in _POOL_CACHE:
+        book = _fresh_book_legs()
+        model = _model_legs(date) if not book else []
+        _POOL_CACHE["legs"] = book + model
+    return _POOL_CACHE["legs"]
+
+
 # ---------- Section 1 ----------
 
 def section_edges() -> str:
@@ -373,8 +481,7 @@ def section_fair_line_correlation(date: str, top: int = 10) -> str:
 
     # Same-team pairs can't be submitted alone (2+ team rule): every entry
     # needs a third leg from another team, so report COMPLETED 3-picks.
-    book_legs = _fresh_book_legs()
-    return _format_fair_pairs_mlb(pairs, top, book_legs)
+    return _format_fair_pairs_mlb(pairs, top, _third_leg_pool(date))
 
 
 def _format_fair_pairs_mlb(pairs, top, book_legs) -> str:
@@ -387,19 +494,22 @@ def _format_fair_pairs_mlb(pairs, top, book_legs) -> str:
     if not pairs:
         lines.append("  no qualifying pairs (need lift > 1.05 on 25+ shared games)")
     for lift, n, joint, a, b, anchored in pairs[:top]:
-        best_third = next((t for t in book_legs if t.team != a.team), None)
+        best_third = next((t for t in book_legs
+                           if _eligible_third(t, a.team, [a.player, b.player])), None)
         # completion = (ev, j3, display_desc, weak, app_leg_str, player)
         completions = []
         if best_third:
             j3 = joint * best_third.prob
+            src = "MODEL" if getattr(best_third, "source", "book") == "model" else ""
             completions.append((
                 j3 * 5.0 - 1.0, j3,
-                f"{best_third.side.upper()} {best_third.player} ({best_third.team}) "
+                f"{src}{' ' if src else ''}{best_third.side.upper()} "
+                f"{best_third.player} ({best_third.team}) "
                 f"{best_third.stat} {best_third.line} p={best_third.prob:.3f}",
-                best_third.one_sided,
+                _third_is_weak(best_third),
                 _app_leg(best_third.side, best_third.player, best_third.stat,
                          best_third.line, best_third.team,
-                         note="1-sided" if best_third.one_sided else ""),
+                         note=_third_leg_note(best_third)),
                 best_third.player, ""))  # last field = flash_player (none)
         if flash and flash["team"] != a.team:
             j3 = joint * flash["prob"]
@@ -454,7 +564,7 @@ def section_provider_correlation(date: str) -> str:
     from scanner.corr_providers import PROVIDERS
 
     board = _load_board()
-    book_legs = _fresh_book_legs()
+    book_legs = _third_leg_pool(date)
     flash = _flash_info()
     book_over = _book_over_probs()  # (name_key, stat, line) -> devig P(over)
     results: dict[str, object] = {}
@@ -670,6 +780,33 @@ def _flash_info():
                             fl.get("flash_sale_line_score"), note="FLASH")}
 
 
+def _eligible_third(t, pair_team: str, pair_players: list) -> bool:
+    """Is this leg a legal, independent completion of a same-team pair?
+
+    Legal: a different team, satisfying PrizePicks' 2+ team rule, and not a
+    player already in the pair. Independent: not from the SAME GAME either --
+    the opposing team's leg is legal but correlated with the pair, and
+    joint = pair x third silently assumes it is not.
+    """
+    return (t.team != pair_team
+            and t.player not in pair_players
+            and (getattr(t, "opp", "") or "") != pair_team)
+
+
+def _third_leg_note(t) -> str:
+    """Display note for a completion leg -- model legs say so out loud."""
+    if getattr(t, "source", "book") == "model":
+        return f"MODEL p={t.prob:.2f} (no book price)"
+    return _notes("1-sided" if t.one_sided else "",
+                  _dnp_note(t.league, t.n_books))
+
+
+def _third_is_weak(t) -> bool:
+    """Weak = the probability is an estimate, not a two-sided market devig.
+    Forces the completed entry to LOW confidence."""
+    return bool(t.one_sided) or getattr(t, "source", "book") == "model"
+
+
 def _complete_pair(section, pair_joint, sample_n, pair_app_legs, pair_players,
                    pair_team, book_legs, flash, mult: float = 5.0):
     """Complete a same-team correlated pair with the best 3rd-team leg (a book
@@ -680,15 +817,14 @@ def _complete_pair(section, pair_joint, sample_n, pair_app_legs, pair_players,
     strong WNBA/Dota pair isn't under-rated by assuming a coin-flip third."""
     completions = []  # (ev, j3, app_leg, weak, comp_player, flash_player)
     third = next((t for t in book_legs
-                  if t.team != pair_team and t.player not in pair_players), None)
+                  if _eligible_third(t, pair_team, pair_players)), None)
     if third:
         j3 = pair_joint * third.prob
         completions.append((
             j3 * mult - 1.0, j3,
             _app_leg(third.side, third.player, third.stat, third.line, third.team,
-                     note=_notes("1-sided" if third.one_sided else "",
-                                 _dnp_note(third.league, third.n_books))),
-            third.one_sided, third.player, ""))
+                     note=_third_leg_note(third)),
+            _third_is_weak(third), third.player, ""))
     if flash and flash["team"] != pair_team and flash["player"] not in pair_players:
         j3 = pair_joint * flash["prob"]
         completions.append((j3 * mult - 1.0, j3, flash["app"], True,
@@ -708,15 +844,19 @@ def _complete_pair(section, pair_joint, sample_n, pair_app_legs, pair_players,
 # ---------- Section 3 ----------
 
 def _partner_desc(l) -> str:
-    """Full partner-leg description INCLUDING stat and line, plus a one-sided
-    flag. The stat was being dropped on 3-leg promo lineups, which made a
-    soccer 'Shots' leg indistinguishable from a baseball stat in the output."""
-    flag = " [1-sided est]" if getattr(l, "one_sided", False) else ""
+    """Full partner-leg description INCLUDING stat and line, plus a flag for
+    any leg whose probability is an estimate rather than a market devig. The
+    stat was being dropped on 3-leg promo lineups, which made a soccer 'Shots'
+    leg indistinguishable from a baseball stat in the output."""
+    if getattr(l, "source", "book") == "model":
+        flag = " [MODEL est]"
+    else:
+        flag = " [1-sided est]" if getattr(l, "one_sided", False) else ""
     return (f"{l.side.upper()} {l.player} ({l.team}) {l.stat} {l.line} "
             f"p={l.prob:.2f}{flag}")
 
 
-def section_promos() -> str:
+def section_promos(date: str) -> str:
     flashes = _usable_flashes()
     lines = ["--- PROMO / FLASH-SALE LINEUPS ---"]
     for why in _FLASH_REJECTS:
@@ -727,7 +867,7 @@ def section_promos() -> str:
         return "\n".join(lines)
 
     api = MLBStats()
-    book_legs = _fresh_book_legs()
+    book_legs = _third_leg_pool(date)
 
     for fl in flashes:
         name = fl["player_display_name"]
@@ -756,11 +896,11 @@ def section_promos() -> str:
 
         def partner_app(l):
             return _app_leg(l.side, l.player, l.stat, l.line, l.team,
-                            note=_notes("1-sided" if getattr(l, "one_sided", False) else "",
-                                        _dnp_note(l.league, l.n_books)))
+                            note=_third_leg_note(l))
 
-        # candidate partners: best book-priced legs (different team)
-        partners = [l for l in book_legs if l.team != team][:3]
+        # candidate partners: best available legs from another game
+        partners = [l for l in book_legs
+                    if _eligible_third(l, team, [name])][:3]
         goblin_p2 = IMPLIED_GOBLIN_PROB_2PICK
         goblin_p3 = IMPLIED_GOBLIN_PROB_3PICK
         cands = []  # (ev, j, mult, display_legs, app_legs, players)
@@ -803,8 +943,7 @@ def section_promos() -> str:
             # non-MLB (0.75), and partners may be one-sided -> LOW unless an
             # MLB-modelled flash with two-sided partners
             guessed = (src != "model")
-            weak_partner = any("[1-sided est]" in _partner_desc(pp)
-                               for pp in partners[:2]) if partners else False
+            weak_partner = any(_third_is_weak(pp) for pp in partners[:2])
             conf = _confidence(guessed_prob=guessed, has_one_sided=weak_partner)
             _PLAYS.append(Play(
                 ev=ev, section="promo", n_legs=len(app_legs), breakeven=1 / j,
@@ -895,10 +1034,12 @@ def main() -> None:
     print("[3/3] Building report...\n")
     # Run sections (they populate _PLAYS as a side effect).
     _PLAYS.clear()
+    _POOL_CACHE.clear()
+    _MODEL_NOTE["text"] = ""
     s1 = section_edges()
     s2a = section_fair_line_correlation(today)
     s2b = section_provider_correlation(today)
-    s3 = section_promos()
+    s3 = section_promos(today)
 
     _apply_locks(tonight_only="--tonight" in sys.argv)  # drop locked (and,
     # with --tonight, tomorrow's) plays; annotate minutes-to-lock
@@ -906,6 +1047,7 @@ def main() -> None:
     parts = [
         f"# Daily edge report -- {today} {time.strftime('%H:%M')}",
         _QUOTA_NOTE["text"],
+        *([_MODEL_NOTE["text"]] if _MODEL_NOTE["text"] else []),
         top_block,
         "\n== 1. EDGES + CORRELATION RUNDOWN ==", s1,
         "\n== 2. FAIR-LINE CORRELATION PICKS ==", s2a, s2b,
@@ -989,13 +1131,17 @@ def _no_plays_diagnosis() -> list[str]:
     # same-team pair has no legal third leg except a flash, so a day with no
     # usable flash can produce nothing at all no matter how strong the pairs.
     if not _matched_fresh():
-        out.append("Section 1 is skipped (stale match data), so there are NO "
-                   "book-priced third legs on this run.")
+        pool = _POOL_CACHE.get("legs") or []
+        n_model = sum(1 for l in pool
+                      if getattr(l, "source", "book") == "model")
+        out.append("Section 1 is skipped (stale match data), so there are no "
+                   f"book-priced third legs; the model supplied {n_model}.")
+        if not n_model:
+            out.append("  " + (_MODEL_NOTE["text"] or
+                       "no model legs either -- no confirmed MLB lineups yet, "
+                       "or none cleared the sample/stability filters"))
         for why in _FLASH_REJECTS:
             out.append(f"Flash on the board but unusable -- {why}")
-        if not _FLASH_REJECTS:
-            out.append("No flash on the board either, so same-team pairs in "
-                       "Section 2 had nothing legal to complete them with.")
         out.append("=> Re-run WITHOUT --free to restore book-priced legs.")
     return out
 

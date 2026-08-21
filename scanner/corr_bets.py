@@ -51,10 +51,18 @@ class Leg:
     stat: str
     line: float
     side: str
-    prob: float      # book no-vig probability of the chosen side
+    prob: float      # no-vig probability of the chosen side (see `source`)
     n_books: int
     one_sided: bool = False  # Over-only market: prob is a vig-haircut estimate,
                              # weaker than a true two-sided devig (soccer)
+    source: str = "book"     # "book" = devigged sportsbook consensus.
+                             # "model" = our own PA-adjusted distribution, used
+                             # only when no book leg exists (see daily.
+                             # _model_legs); strictly weaker evidence.
+    opp: str = ""            # opposing team abbrev, when known. Lets a caller
+                             # avoid completing a pair with a leg from the SAME
+                             # game, where the independence assumption in
+                             # joint = pair x third does not hold.
 
 
 @dataclass

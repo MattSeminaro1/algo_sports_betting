@@ -35,6 +35,7 @@ MATCHED_JSONL = ROOT / "data" / "matched_latest.jsonl"
 class PricedLeg:
     player: str
     team: str
+    opp: str                 # opposing team abbrev (board "description")
     stat: str
     tier: str
     pp_line: float
@@ -44,6 +45,13 @@ class PricedLeg:
     confidence: str          # "book_confirmed" | "model_only" | "low"
     book_prob: float | None  # devig P(chosen side) at same line, if any
     book_disagreement: float | None
+    n_games: int = 0         # games behind the fit -- a 12-game series is a
+                             # much weaker claim than an 80-game one
+    model_emp_gap: float = 0.0  # |model - empirical| for this line. Large gaps
+                             # flag a player whose distribution is CHANGING
+                             # (injury, role change, call-up) and whose season
+                             # aggregate misprices him -- the Tyler Phillips /
+                             # Jahmai Jones failure mode from validation.
 
 
 def _load_board(league: str = "MLB") -> list[dict]:
@@ -82,6 +90,8 @@ def price_board(
 
         prob_over: float | None = None
         source = ""
+        n_games = 0
+        emp_gap = 0.0
         if group == "hitting":
             starter = lu.hitter(player)
             if not starter:
@@ -92,6 +102,7 @@ def price_board(
             lp = adjusted_line_probability(pair[0], pair[1], starter.expected_pa, line)
             if lp:
                 prob_over, source = lp.prob_over, "hitter_pa_adj"
+                n_games, emp_gap = lp.n_games, lp.disagreement
         else:  # pitching
             if not lu.is_probable_pitcher(player):
                 continue  # not a confirmed starter -> skip
@@ -100,6 +111,7 @@ def price_board(
                 lp = line_probability(series, line)
                 if lp:
                     prob_over, source = lp.prob_over, "pitcher_season"
+                    n_games, emp_gap = lp.n_games, lp.disagreement
         if prob_over is None:
             continue
 
@@ -123,9 +135,11 @@ def price_board(
 
         legs.append(PricedLeg(
             player=player, team=row.get("player_team", "") or "",
+            opp=(row.get("description") or "").upper(),
             stat=stat, tier=row.get("tier", "standard"), pp_line=line, side=side,
             model_prob=round(model_prob, 4), source=source, confidence=confidence,
             book_prob=book_prob, book_disagreement=disagreement,
+            n_games=n_games, model_emp_gap=emp_gap,
         ))
     return legs
 
