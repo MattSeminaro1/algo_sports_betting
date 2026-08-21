@@ -84,6 +84,13 @@ class Play:
 
 _PLAYS: list[Play] = []
 
+# Why the TOP PLAYS block ended up the way it did. _DROPS is filled by
+# _apply_locks ({"built": n, "reasons": {reason: count}}); _FLASH_REJECTS by
+# _usable_flashes (one line per flash row that cannot be tapped in). Both feed
+# _no_plays_diagnosis so an empty report explains itself.
+_DROPS: dict = {}
+_FLASH_REJECTS: list[str] = []
+
 # Risk weight applied to EV for ranking: a shaky +56% should not automatically
 # outrank a solid +33%. Weights are deliberately gentle so a much larger EV can
 # still win.
@@ -116,16 +123,23 @@ def _risk_score(p: Play) -> float:
 NEAR_LOCK_MIN = 30
 
 
+def _parse_start(st) -> "datetime.datetime | None":
+    """Board start_time -> tz-aware datetime, or None if absent/unparsable."""
+    if not st:
+        return None
+    try:
+        return datetime.datetime.fromisoformat(st)
+    except (ValueError, TypeError):
+        return None
+
+
 def _start_map() -> dict[str, "datetime.datetime"]:
     """name_key -> earliest game start (tz-aware) from the current board."""
     out: dict[str, datetime.datetime] = {}
     for r in _load_board():
-        st, nm = r.get("start_time"), r.get("player_display_name")
-        if not st or not nm:
-            continue
-        try:
-            t = datetime.datetime.fromisoformat(st)
-        except ValueError:
+        nm = r.get("player_display_name")
+        t = _parse_start(r.get("start_time"))
+        if t is None or not nm:
             continue
         k = name_key(nm)
         if k not in out or t < out[k]:
@@ -133,9 +147,10 @@ def _start_map() -> dict[str, "datetime.datetime"]:
     return out
 
 
-def _tonight_cutoff():
-    """UTC datetime of the next local midnight (America/Chicago) -- games that
-    START before this are 'tonight'; later ones are tomorrow.
+def _local_midnight(days_ahead: int = 1):
+    """UTC datetime of local (America/Chicago) midnight `days_ahead` days out.
+
+    days_ahead=1 is the end of tonight, 2 the end of tomorrow.
 
     Falls back to a fixed UTC-5 (Central Daylight) offset when the IANA tz
     database isn't installed (Windows ships without it), which is correct for
@@ -146,9 +161,14 @@ def _tonight_cutoff():
     except Exception:
         tz = datetime.timezone(datetime.timedelta(hours=-5))  # CDT fallback
     now_local = datetime.datetime.now(tz)
-    tomorrow = now_local.date() + datetime.timedelta(days=1)
-    midnight = datetime.datetime.combine(tomorrow, datetime.time(0, 0), tzinfo=tz)
+    day = now_local.date() + datetime.timedelta(days=days_ahead)
+    midnight = datetime.datetime.combine(day, datetime.time(0, 0), tzinfo=tz)
     return midnight.astimezone(datetime.timezone.utc)
+
+
+def _tonight_cutoff():
+    """Games that START before this are 'tonight'; later ones are tomorrow."""
+    return _local_midnight(1)
 
 
 def _apply_locks(tonight_only: bool = False) -> None:
@@ -157,32 +177,50 @@ def _apply_locks(tonight_only: bool = False) -> None:
     An entry can't be placed once its EARLIEST leg's game starts, so the
     binding time is the soonest-starting leg. Plays past that are removed;
     plays inside NEAR_LOCK_MIN are kept but flagged by the display. When
-    tonight_only, also drop plays whose earliest game starts after tonight."""
+    tonight_only, also drop plays whose earliest game starts after tonight.
+
+    Every removal is tallied in _DROPS so an empty TOP PLAYS block can say
+    WHY it is empty -- a silent drop here reads identically to 'no edge
+    today', which is the opposite of what it means."""
+    _DROPS.clear()
+    _DROPS["built"] = len(_PLAYS)
     smap = _start_map()
     if not smap:
+        _DROPS["reasons"] = {"board has no usable start times": len(_PLAYS)}
         return
     now = datetime.datetime.now(datetime.timezone.utc)
     cutoff = _tonight_cutoff() if tonight_only else None
+    reasons: dict[str, int] = {}
     survivors = []
     for p in _PLAYS:
         keys = [name_key(pl) for pl in p.players]
-        if keys and any(k not in smap for k in keys):
+        missing = [pl for pl, k in zip(p.players, keys) if k not in smap]
+        if missing:
             # A leg whose player is absent from TODAY'S board cannot be tapped
             # in at all. Previously such legs were silently skipped when
             # computing the lock time, so a play built on yesterday's matched
             # data survived and was reported as live.
+            who = missing[0] or "(unnamed leg)"
+            _bump(reasons, f"leg not on today's board: '{who}'")
             continue
         starts = [smap[k] for k in keys]
         if starts:
             earliest = min(starts)
             mins = (earliest - now).total_seconds() / 60.0
             if mins <= 1:                       # already locked -> unplaceable
+                _bump(reasons, "already locked (earliest leg started)")
                 continue
             if cutoff and earliest >= cutoff:   # starts after tonight -> skip
+                _bump(reasons, "starts after tonight (--tonight)")
                 continue
             p.locks_in_min = mins
         survivors.append(p)
+    _DROPS["reasons"] = reasons
     _PLAYS[:] = survivors
+
+
+def _bump(counts: dict[str, int], key: str) -> None:
+    counts[key] = counts.get(key, 0) + 1
 
 
 # Leagues where the player's participation is NOT confirmed at report time
@@ -375,6 +413,11 @@ def _format_fair_pairs_mlb(pairs, top, book_legs) -> str:
             f"  pair lift {lift:.2f}x ({n} gms), pair joint={joint:.3f}{tag}:\n"
             f"      OVER {a.player} ({a.team}) {a.stat} {a.line}\n"
             f"      OVER {b.player} ({b.team}) {b.stat} {b.line}")
+        if not completions:
+            # Same wording as the provider sections: a bare pair is NOT an
+            # entry (2+ team rule), so say that rather than printing two legs
+            # that look placeable.
+            lines.append("      (no legal 3rd-team leg available to complete)")
         for ev, j3, desc, _weak, _app, _pl, _fp in completions:
             lines.append(f"      + {desc}\n"
                          f"        => P(all 3)={j3:.3f}  EV@5x={ev:+.1%}  "
@@ -563,9 +606,59 @@ def _provider_desc_to_app(desc: str, note: str = "") -> str:
         return desc  # fall back to the raw desc if the shape is unexpected
 
 
+def _flash_reject_reason(r: dict) -> str:
+    """Why this flash/discount row can't be used as an entry leg ("" = usable).
+
+    Two ways a flash row is unplaceable even though it sits on the board:
+
+      * no player name. The app is searched BY NAME, so a blank name cannot be
+        tapped in -- and because such a leg is also absent from _start_map,
+        every entry built on it is silently dropped by _apply_locks later.
+      * it belongs to a future slate. Season-opener promos (e.g. an NFL Week 1
+        line carried in August) are real, but pairing one with tonight's
+        correlated pair locks the entry up for weeks and the pair's measured
+        lift says nothing about it.
+    """
+    if not (r.get("player_display_name") or "").strip():
+        return (f"{r.get('league')} {r.get('stat_type')} -> "
+                f"{r.get('flash_sale_line_score')}: row has no player name "
+                f"(nothing to search for in the app)")
+    who = f"{r.get('player_display_name')} ({r.get('league')} {r.get('stat_type')})"
+    t = _parse_start(r.get("start_time"))
+    if t is None:
+        return f"{who}: no parsable start time"
+    now = datetime.datetime.now(datetime.timezone.utc)
+    if (t - now).total_seconds() <= 60:
+        return f"{who}: already locked"
+    if t >= _local_midnight(2):
+        return (f"{who}: starts {t.astimezone().strftime('%b %d')}, "
+                f"outside the current slate")
+    return ""
+
+
+def _usable_flashes() -> list[dict]:
+    """Board flash/discount rows that can actually be tapped in tonight.
+
+    Rejected rows are recorded in _FLASH_REJECTS with the reason so the report
+    can say 'there was a flash but it was unusable' instead of behaving as if
+    the board had none.
+    """
+    _FLASH_REJECTS.clear()
+    out = []
+    for r in _load_board():
+        if not r.get("is_discounted"):
+            continue
+        reason = _flash_reject_reason(r)
+        if reason:
+            _FLASH_REJECTS.append(reason)
+        else:
+            out.append(r)
+    return out
+
+
 def _flash_info():
-    """The board's first flash/discount line as a structured dict, or None."""
-    flashes = [r for r in _load_board() if r.get("is_discounted")]
+    """The board's first usable flash/discount line as a structured dict."""
+    flashes = _usable_flashes()
     if not flashes:
         return None
     fl = flashes[0]
@@ -624,18 +717,20 @@ def _partner_desc(l) -> str:
 
 
 def section_promos() -> str:
-    board = _load_board()
-    flashes = [r for r in board if r.get("is_discounted")]
+    flashes = _usable_flashes()
     lines = ["--- PROMO / FLASH-SALE LINEUPS ---"]
+    for why in _FLASH_REJECTS:
+        lines.append(f"  flash on the board but NOT usable -- {why}")
     if not flashes:
-        lines.append("  no flash-sale/promo lines on the board right now")
+        if not _FLASH_REJECTS:
+            lines.append("  no flash-sale/promo lines on the board right now")
         return "\n".join(lines)
 
     api = MLBStats()
     book_legs = _fresh_book_legs()
 
     for fl in flashes:
-        name = fl.get("player_display_name") or "?"
+        name = fl["player_display_name"]
         league = fl.get("league")
         team = (fl.get("player_team") or "").upper()
         flash_line = fl.get("flash_sale_line_score") or fl.get("line_score")
@@ -872,12 +967,48 @@ def _selected_plays(n: int = 5) -> list[Play]:
     return plays
 
 
+def _no_plays_diagnosis() -> list[str]:
+    """Why TOP PLAYS is empty, in the caller's own terms.
+
+    'No entries' has two very different causes that used to print the same
+    line: nothing was ever BUILT (no legal third leg exists on a --free day),
+    or entries were built and then all DROPPED as unplaceable. The first is a
+    quota/board problem you can act on; the second is usually one bad leg.
+    """
+    built = _DROPS.get("built", 0)
+    reasons = _DROPS.get("reasons") or {}
+    out = []
+    if built and reasons:
+        out.append(f"{built} entr{'y was' if built == 1 else 'ies were'} built, "
+                   f"then dropped as unplaceable:")
+        for why, cnt in sorted(reasons.items(), key=lambda kv: -kv[1]):
+            out.append(f"  {cnt} x {why}")
+    else:
+        out.append("0 candidate entries were built.")
+    # The structural cause, when it applies: with no fresh book-priced legs a
+    # same-team pair has no legal third leg except a flash, so a day with no
+    # usable flash can produce nothing at all no matter how strong the pairs.
+    if not _matched_fresh():
+        out.append("Section 1 is skipped (stale match data), so there are NO "
+                   "book-priced third legs on this run.")
+        for why in _FLASH_REJECTS:
+            out.append(f"Flash on the board but unusable -- {why}")
+        if not _FLASH_REJECTS:
+            out.append("No flash on the board either, so same-team pairs in "
+                       "Section 2 had nothing legal to complete them with.")
+        out.append("=> Re-run WITHOUT --free to restore book-priced legs.")
+    return out
+
+
 def _top_plays_block(n: int = 5) -> tuple[str, str]:
     """Formatted TOP PLAYS section + a concentration-warning string."""
     plays = _selected_plays(n)
     if not plays:
-        return ("\n== TOP PLAYS ==\n  No entries could be built today "
-                "(no placeable legs on the board).", "")
+        # sub-lines arrive pre-indented; only top-level reasons get a bullet
+        why = "\n".join(f"  {l}" if l.startswith(" ") else f"  - {l}"
+                        for l in _no_plays_diagnosis())
+        return ("\n== TOP PLAYS ==\n  No entries could be built today.\n"
+                + why, "")
 
     # Entries are player-disjoint by construction (_dedupe_plays), so this is
     # an invariant check rather than an expected warning.
@@ -950,7 +1081,8 @@ def _notify_phone(today: str, concentration: str) -> None:
             blocks.append(head + "\n" + leg_lines)
         body = "\n\n".join(blocks)
     else:
-        body = "No entries could be built today (no placeable legs on the board)."
+        body = "No entries could be built today.\n" + "\n".join(
+            l if l.startswith(" ") else f"- {l}" for l in _no_plays_diagnosis())
     if concentration:
         body += f"\n\n!! {concentration}"
     body += f"\n\n{_QUOTA_NOTE['text']}"
