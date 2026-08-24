@@ -31,6 +31,17 @@ def get_odds_api_key() -> str | None:
     return _load_local().get("odds_api_key")
 
 
+def get_parlay_api_key() -> str | None:
+    """ParlayAPI key: PARLAY_API_KEY env var, else config.local.json.
+
+    Same resolution order as the Odds API key above.
+    """
+    key = os.environ.get("PARLAY_API_KEY")
+    if key:
+        return key.strip()
+    return _load_local().get("parlay_api_key")
+
+
 def require_odds_api_key() -> str:
     key = get_odds_api_key()
     if not key:

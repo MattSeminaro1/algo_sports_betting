@@ -60,7 +60,7 @@ def _matched_fresh() -> bool:
             == datetime.date.today())
 
 FLASH_DEFAULT_PROB = 0.75  # for non-MLB flash legs we cannot model
-_QUOTA_NOTE = {"text": "Odds API: not checked (--no-scrape run)"}
+_QUOTA_NOTE = {"text": "Feed: not refreshed (--no-scrape run; reusing last match)"}
 
 
 @dataclass
@@ -999,8 +999,21 @@ def main() -> None:
         if r.returncode != 0:
             print("scrape failed; continuing with existing board", file=sys.stderr)
 
-        # Quota policy: spend the Odds API at most once per calendar day.
-        # Later runs (and --free runs) reuse that morning's matched data.
+        # ParlayAPI bills 3 credits per (book, league) regardless of slate
+        # size, so a full match costs ~48 credits against 1000/month -- there
+        # is nothing to ration. The once-a-day policy below exists only for the
+        # legacy Odds API path (--odds-api), where one slate cost ~195 of 500.
+        if "--odds-api" not in sys.argv:
+            from scanner.match import run_all_parlay
+            print("[2/3] Matching all leagues via ParlayAPI...")
+            try:
+                run_all_parlay()
+                _QUOTA_NOTE["text"] = "Source: ParlayAPI (flat 3 credits/book/league)"
+            except RuntimeError as e:
+                print(f"match failed: {e}", file=sys.stderr)
+                _QUOTA_NOTE["text"] = f"ParlayAPI: match FAILED ({e})"
+            return _build_report()
+
         from scanner.oddsapi import OddsClient
         matched = ROOT / "data" / "matched_latest.jsonl"
         matched_today = (matched.exists()
@@ -1048,6 +1061,13 @@ def main() -> None:
                     print(f"match failed: {e}", file=sys.stderr)
                     _QUOTA_NOTE["text"] = f"Odds API: match FAILED ({e}); data {_age()}"
 
+    _build_report()
+
+
+def _build_report() -> None:
+    """Sections -> report file -> phone push. Split out of main() so both the
+    ParlayAPI and legacy Odds API paths end the same way."""
+    today = datetime.date.today().isoformat()
     print("[3/3] Building report...\n")
     # Run sections (they populate _PLAYS as a side effect).
     _PLAYS.clear()

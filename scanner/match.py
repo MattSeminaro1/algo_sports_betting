@@ -281,6 +281,51 @@ def run_all(cheap: bool = True, limit_events: int | None = None) -> list[Matched
     return all_matched
 
 
+# Books used for the daily consensus. Chosen for two-sided coverage (devig
+# needs both prices) rather than brand: on a full MLB board these quote both
+# sides on ~99% of rows. Each book costs 3 credits per league, so this list
+# length IS the daily spend -- 4 books x 2 live leagues = 24 credits/day, which
+# fits the 1000/month free tier with room to spare.
+DAILY_BOOKS = ["draftkings", "bet365", "fanatics", "hardrock"]
+
+
+def run_all_parlay(books: list[str] | None = None) -> list[MatchedProp]:
+    """Match every league using ParlayAPI instead of The Odds API.
+
+    Same output file and same MatchedProp rows as run_all() -- only the source
+    changes. Costs 3 credits per (book, league) regardless of slate size, vs
+    The Odds API's (#markets x #events), so there is no per-event budgeting and
+    no reason to restrict markets.
+    """
+    from scanner.parlayapi import ParlayClient, index_props
+
+    books = books or DAILY_BOOKS
+    client = ParlayClient()
+    all_matched: list[MatchedProp] = []
+    for league, cfg in LEAGUES.items():
+        pp_rows = load_board(league=league)
+        if not pp_rows:
+            print(f"{league}: no board rows, skipping")
+            continue
+        print(f"{league}: {len(pp_rows)} board rows | {len(books)} books "
+              f"| cost {3 * len(books)} credits")
+        rows = client.props_multi(cfg["sport_key"], books)
+        if not rows:
+            print(f"{league}: no book props returned, skipping")
+            continue
+        matched = match_board(pp_rows, index_props(rows))
+        print(f"{league}: matched {len(matched)} props "
+              f"(credits remaining: {client.quota})")
+        all_matched.extend(matched)
+
+    out = ROOT / "data" / "matched_latest.jsonl"
+    with out.open("w", encoding="utf-8") as f:
+        for m in all_matched:
+            f.write(json.dumps(asdict(m)) + "\n")
+    print(f"\nTotal matched: {len(all_matched)} -> {out}")
+    return all_matched
+
+
 def run(
     league: str = "MLB",
     sport_key: str = "baseball_mlb",
@@ -346,10 +391,14 @@ if __name__ == "__main__":
                     help="use high-coverage market subsets (low quota)")
     ap.add_argument("--all-leagues", action="store_true",
                     help="match every configured league, not just MLB")
+    ap.add_argument("--odds-api", action="store_true",
+                    help="use the legacy Odds API source instead of ParlayAPI")
     args = ap.parse_args()
 
     try:
-        if args.all_leagues:
+        if not args.odds_api:
+            run_all_parlay()
+        elif args.all_leagues:
             run_all(cheap=args.cheap, limit_events=args.limit_events)
         else:
             run(
