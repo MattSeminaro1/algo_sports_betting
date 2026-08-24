@@ -307,6 +307,12 @@ def run_all_parlay(books: list[str] | None = None) -> list[MatchedProp]:
         if not pp_rows:
             print(f"{league}: no board rows, skipping")
             continue
+        # /events costs 0 credits, /props costs 3 per book -- so check for
+        # upcoming games first. NBA has 193 board rows in August and no games;
+        # without this gate that dormant league burns 12 credits to learn it.
+        if not client.list_events(cfg["sport_key"]):
+            print(f"{league}: no upcoming events, skipping (0 credits)")
+            continue
         print(f"{league}: {len(pp_rows)} board rows | {len(books)} books "
               f"| cost {3 * len(books)} credits")
         rows = client.props_multi(cfg["sport_key"], books)

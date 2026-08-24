@@ -1005,13 +1005,34 @@ def main() -> None:
         # legacy Odds API path (--odds-api), where one slate cost ~195 of 500.
         if "--odds-api" not in sys.argv:
             from scanner.match import run_all_parlay
-            print("[2/3] Matching all leagues via ParlayAPI...")
-            try:
-                run_all_parlay()
-                _QUOTA_NOTE["text"] = "Source: ParlayAPI (flat 3 credits/book/league)"
-            except RuntimeError as e:
-                print(f"match failed: {e}", file=sys.stderr)
-                _QUOTA_NOTE["text"] = f"ParlayAPI: match FAILED ({e})"
+            # --free still means "spend nothing". ParlayAPI credits are cheap
+            # but not free: ~12 per league per run, and the scheduled task
+            # fires twice a day, which overruns the 1000/month tier. The
+            # intended shape is one full match in the morning and a --free
+            # reuse at 5PM -- _matched_fresh() accepts same-day data, so
+            # Section 1 still runs.
+            age = (f"{(time.time() - MATCHED.stat().st_mtime) / 3600:.1f}h old"
+                   if MATCHED.exists() else "MISSING")
+            # Once per calendar day, same policy the Odds API path uses. The
+            # scheduled task fires twice (11AM + 5PM) off ONE action, so it
+            # cannot pass --free to only the later run; without this the
+            # morning match would be repeated at 5PM for no new information.
+            # _matched_fresh() accepts same-day data, so Section 1 still runs.
+            if free_run or (_matched_fresh() and "--force-match" not in sys.argv):
+                why = "free run" if free_run else "already matched today"
+                print(f"[2/3] No ParlayAPI usage ({why}). "
+                      f"Reusing previous match ({age}).")
+                _QUOTA_NOTE["text"] = f"ParlayAPI: NOT used ({why}; data {age})"
+            else:
+                print("[2/3] Matching all leagues via ParlayAPI...")
+                try:
+                    client_credits = run_all_parlay()
+                    _QUOTA_NOTE["text"] = (
+                        "Source: ParlayAPI (3 credits/book/league); "
+                        f"{len(client_credits)} props matched")
+                except RuntimeError as e:
+                    print(f"match failed: {e}", file=sys.stderr)
+                    _QUOTA_NOTE["text"] = f"ParlayAPI: match FAILED ({e})"
             return _build_report()
 
         from scanner.oddsapi import OddsClient
