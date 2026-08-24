@@ -2,12 +2,15 @@
 REM Daily PrizePicks scan -- invoked by the "PrizePicks Daily 5PM CT" scheduled
 REM task, and safe to double-click to run on demand.
 REM
-REM Runs the FULL job (no --free) on purpose. The task has TWO triggers (11AM
-REM and 5PM CT) off this one action, and scanner.daily now matches at most once
-REM per calendar day on its own -- so the morning run spends the credits and the
-REM evening run reuses that data. Section 1 refuses match data that isn't from
-REM today, and _matched_fresh() accepts same-day, so both runs get a live
-REM Section 1. Passing --free here would skip matching entirely and blank it.
+REM Runs the FULL job (no --free) on purpose. The task fires ONCE a day --
+REM 5PM CT Mon-Fri, 11AM CT Sat/Sun -- so every run needs a fresh match.
+REM Section 1 refuses match data that isn't from today, so passing --free would
+REM skip matching and blank it.
+REM
+REM scanner.daily also self-limits to one match per calendar day. That is a
+REM no-op for the scheduled run (one run, one match), but it means a SECOND
+REM on-demand run by double-clicking this file will REUSE the scheduled run's
+REM data rather than refresh it. Pass --force-match to override.
 REM
 REM Source is ParlayAPI (~12 credits per league per match, 1000/month free).
 REM --odds-api falls back to the old The Odds API path if the feed is down.
