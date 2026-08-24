@@ -343,12 +343,28 @@ def _model_legs(date: str) -> list:
         _MODEL_NOTE["text"] = f"model legs unavailable: pricing failed ({e})"
         return []
 
+    # A leg whose game has already started cannot complete anything. Without
+    # this the highest-probability candidate is often an afternoon game that is
+    # already underway by the 5PM run: _complete_pair takes it, _apply_locks
+    # then kills the whole entry, and the next-best LIVE leg never gets its
+    # chance. Same >1 minute threshold _apply_locks uses, so nothing is dropped
+    # here that would have survived there.
+    smap = _start_map()
+    now = datetime.datetime.now(datetime.timezone.utc)
+
+    def _live(player: str) -> bool:
+        t = smap.get(name_key(player))
+        return t is not None and (t - now).total_seconds() > 60
+
     legs = []
-    considered = unstable = too_close = 0
+    considered = unstable = too_close = started = 0
     for p in priced:
         if p.tier != "standard" or p.source != MODEL_SOURCE_OK:
             continue
         considered += 1
+        if not _live(p.player):
+            started += 1
+            continue
         if p.n_games < MODEL_MIN_GAMES or p.model_emp_gap > MODEL_MAX_EMP_GAP:
             unstable += 1
             continue
@@ -363,9 +379,10 @@ def _model_legs(date: str) -> list:
     legs.sort(key=lambda l: l.prob, reverse=True)
     _MODEL_NOTE["text"] = (
         f"Model third legs: {len(legs)} usable of {considered} standard-tier "
-        f"confirmed-hitter props ({unstable} too few games / unstable, "
-        f"{too_close} within the {MODEL_PROB_HAIRCUT:.0%} haircut of a coin "
-        f"flip). Shown p = model probability - {MODEL_PROB_HAIRCUT:.0%}, "
+        f"confirmed-hitter props ({started} already started, {unstable} too few "
+        f"games / unstable, {too_close} within the {MODEL_PROB_HAIRCUT:.0%} "
+        f"haircut of a coin flip). Shown p = model probability - "
+        f"{MODEL_PROB_HAIRCUT:.0%}, "
         f"capped at {MODEL_PROB_CAP:.0%}; these are OUR estimates, not market "
         f"prices, and force the entry to LOW confidence.")
     return legs
