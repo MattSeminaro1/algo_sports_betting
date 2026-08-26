@@ -1,3 +1,4 @@
 curl_cffi>=0.15
 playwright>=1.50
+websockets>=13.0  # Kalshi feed + the local server the browser extension pushes into
 tzdata>=2024.1  # IANA tz database (Windows ships without it) for --tonight
