@@ -56,6 +56,17 @@ class Collector:
         self.started = time.time()
         self.last_dkex_ts = 0.0
         self.last_kalshi_ts = 0.0
+        # Tracked separately from arrival time: a buffered flush after a
+        # reconnect arrives "now" while carrying prices a minute old.
+        self.buffered_seen = {"kalshi": 0, "dkex": 0}
+        self.worst_staleness = {"kalshi": 0.0, "dkex": 0.0}
+
+    def _note_timing(self, env) -> None:
+        if env.buffered:
+            self.buffered_seen[env.venue] = self.buffered_seen.get(env.venue, 0) + 1
+        s = env.staleness()
+        if s > self.worst_staleness.get(env.venue, 0.0):
+            self.worst_staleness[env.venue] = s
 
     # ---- consumers ----
 
@@ -71,6 +82,7 @@ class Collector:
             if env.venue != "kalshi":
                 continue
             self.last_kalshi_ts = time.time()
+            self._note_timing(env)
 
             # If the bus itself had to drop messages, the book is as suspect as
             # if the venue had skipped a sequence number -- same repair.
@@ -102,6 +114,7 @@ class Collector:
                 if env.venue == "dkex":
                     self.dkex.apply(env)
                     self.last_dkex_ts = time.time()
+                    self._note_timing(env)
 
     # ---- reporting ----
 
@@ -112,21 +125,29 @@ class Collector:
         k_age = (now - self.last_kalshi_ts) if self.last_kalshi_ts else None
         d_age = (now - self.last_dkex_ts) if self.last_dkex_ts else None
 
-        def fresh(age):
-            # Silence is the dangerous failure -- a dead feed looks identical
-            # to a quiet market until you price off it.
+        def fresh(age, venue):
+            # Two different failures, two different checks. Silence means a
+            # dead feed, which looks identical to a quiet market. BUFFERED
+            # means data arrived on time but was already old when it did --
+            # the reconnect-flush case, which an arrival-time check waves
+            # straight through.
             if age is None:
                 return "no data"
-            return f"{age:.0f}s ago" + (" STALE" if age > 120 else "")
+            s = f"{age:.0f}s ago"
+            if age > 120:
+                s += " STALE"
+            if self.buffered_seen.get(venue):
+                s += f" BUFFERED x{self.buffered_seen[venue]}"
+            return s
 
         two = self.dkex.two_sided()
         sp = sorted(o * 100 for _, _, o in two)
         med = f"{sp[len(sp) // 2]:.1f}c" if sp else "-"
         return (f"[{datetime.datetime.now():%H:%M:%S}] up {up / 60:.0f}m | "
                 f"logged {self.log.written} | "
-                f"kalshi {k_books} books ({fresh(k_age)}) | "
+                f"kalshi {k_books} books ({fresh(k_age, 'kalshi')}) | "
                 f"dkex {len(self.dkex.selections)} sel, {len(two)} 2-way "
-                f"median {med} ({fresh(d_age)})")
+                f"median {med} ({fresh(d_age, 'dkex')})")
 
     async def _status(self, every: float) -> None:
         while True:
@@ -212,6 +233,17 @@ class Collector:
                           "touched the price feed.")
                     print("                       Open a markets view and keep "
                           "that tab in the FOREGROUND.")
+        print("\n  feed timing (source -> ingest):")
+        for venue in ("kalshi", "dkex"):
+            n = self.buffered_seen.get(venue, 0)
+            worst = self.worst_staleness.get(venue, 0.0)
+            if worst:
+                note = f"  <-- {n} arrived buffered" if n else ""
+                print(f"    {venue:<8} worst staleness {worst:6.1f}s{note}")
+        if any(self.buffered_seen.values()):
+            print("    Buffered data arrives on time but is already old. Never")
+            print("    price off it -- check staleness(), not just age().")
+
         print(f"\nreplay with: shared.eventlog.replay()")
 
 

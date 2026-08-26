@@ -94,10 +94,38 @@ class Envelope:
         return self.ingest_ts - self.source_ts
 
     def age(self, now: float | None = None) -> float:
-        """Seconds since WE received this. The staleness the signal engine cares
-        about: what matters is how long since we last heard anything, not what
-        the venue's clock claimed."""
+        """Seconds since WE received this -- FEED LIVENESS.
+
+        Answers "is the connection alive?". Use it to detect a dead feed, which
+        is the failure that looks identical to a quiet market.
+        """
         return (now if now is not None else now_ts()) - self.ingest_ts
+
+    def staleness(self, now: float | None = None) -> float:
+        """Seconds since the VENUE produced this -- PRICE CURRENCY.
+
+        Answers "is this price still good?", which is NOT the same question as
+        age(), and conflating them is dangerous in exactly the case that
+        matters. The DKeX bridge went down during a 2026-08-26 collection run;
+        the extension buffered frames and flushed them all on reconnect, so
+        eight quotes arrived with ingest_ts of "now" and source_ts 61 seconds
+        earlier. age() called them fresh. They were a minute old.
+
+        A signal engine must check BOTH: age() to know the feed is alive, and
+        staleness() to know the price is current. A buffered replay after a
+        reconnect passes the first and fails the second.
+        """
+        return (now if now is not None else now_ts()) - self.source_ts
+
+    @property
+    def buffered(self) -> bool:
+        """True when this arrived far later than the venue produced it.
+
+        Marks data that survived a disconnect. Real feed latency is
+        milliseconds (Kalshi measured at 6ms median); anything past 5 seconds
+        means it sat in a queue somewhere.
+        """
+        return self.latency > 5.0
 
     def with_market_key(self, key: str | None) -> "Envelope":
         """Copy carrying a resolved canonical key. Used by the resolver and, on
@@ -151,6 +179,20 @@ if __name__ == "__main__":
              source_ts=now_ts() - 0.25, seq=42)
     assert e.latency > 0.2, e.latency
     assert e.age(e.ingest_ts + 3.0) == 3.0
+    assert not e.buffered, "a quarter-second is normal latency, not buffering"
+
+    # The buffered-flush trap, from a real 2026-08-26 collection run: the DKeX
+    # bridge went down, the extension buffered, and eight quotes arrived with
+    # ingest_ts of "now" and source_ts 61 seconds earlier.
+    base = now_ts()
+    stale = Envelope(venue="dkex", kind=QUOTE, venue_id="S1",
+                     source_ts=base - 61.4, ingest_ts=base,
+                     payload={"true_odds": 2.0})
+    assert stale.age(base) == 0.0, "age() sees it as just-arrived -- and that is the trap"
+    assert abs(stale.staleness(base) - 61.4) < 0.01, "staleness() must see the real age"
+    assert stale.buffered, "61s latency must be flagged as buffered"
+    # A feed-liveness check alone would wave this through.
+    assert stale.age(base) < 2.0 < stale.staleness(base)
 
     round_tripped = Envelope.from_json(e.to_json())
     assert round_tripped == e, "envelope must survive a disk round trip unchanged"
