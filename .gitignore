@@ -1,5 +1,7 @@
 # Secrets
 config.local.json
+*.pem
+*.key
 
 # Data + scraped output
 data/
