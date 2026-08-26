@@ -22,9 +22,40 @@ import collections
 import datetime
 import time
 
+from pathlib import Path
+
 from prediction.weather import (SERIES, forecast_envelopes, market_envelopes,
                                 settlement_envelopes)
 from shared.eventlog import EventLog
+
+# A settled market never changes, so re-fetching them often is pure waste.
+SETTLED_EVERY_HOURS = 12
+_STAMP = Path(__file__).resolve().parent.parent / "data" / ".weather_settled_stamp"
+
+
+def _settled_due() -> bool:
+    """True when settlements have not been captured recently.
+
+    Backed by a file rather than process state because the scheduler invokes a
+    NEW process every 30 minutes -- an in-memory flag would reset every time
+    and defeat the throttle entirely.
+    """
+    try:
+        if _STAMP.exists():
+            age_h = (time.time() - _STAMP.stat().st_mtime) / 3600.0
+            if age_h < SETTLED_EVERY_HOURS:
+                return False
+    except OSError:
+        pass
+    return True
+
+
+def _mark_settled_done() -> None:
+    try:
+        _STAMP.parent.mkdir(parents=True, exist_ok=True)
+        _STAMP.write_text(datetime.datetime.now().isoformat(), encoding="utf-8")
+    except OSError:
+        pass
 
 
 def one_pass(log: EventLog, series: list[str], with_settled: bool) -> dict:
@@ -50,9 +81,11 @@ def one_pass(log: EventLog, series: list[str], with_settled: bool) -> dict:
         print(f"  nws: {type(e).__name__}: {str(e)[:70]}")
         counts["errors"] += 1
 
-    # Settlements move slowly, so they are fetched once per run rather than
-    # on every poll -- re-logging the same resolved market adds nothing.
-    if with_settled:
+    # Settlements move slowly, so they are fetched at most once per
+    # SETTLED_EVERY_HOURS -- see _settled_due(). Re-logging 1600 resolved
+    # markets on a 30-minute schedule would add a million redundant rows a
+    # fortnight and drown the prices this exists to collect.
+    if with_settled and _settled_due():
         for s in series:
             try:
                 for env in settlement_envelopes(s):
@@ -60,6 +93,7 @@ def one_pass(log: EventLog, series: list[str], with_settled: bool) -> dict:
                     counts["settled"] += 1
             except Exception as e:
                 print(f"  {s} settled: {type(e).__name__}: {str(e)[:60]}")
+        _mark_settled_done()
 
     return dict(counts)
 
@@ -83,8 +117,10 @@ def _main() -> None:
     try:
         while True:
             t0 = time.time()
-            # Settlements only on the first pass of a session.
-            got = one_pass(log, series, with_settled=not args.no_settled and passes == 0)
+            # Settlement capture is throttled by _settled_due(), not by pass
+            # count -- the scheduler starts a new process every 30 minutes, so
+            # a per-session flag would let every one of them re-log the lot.
+            got = one_pass(log, series, with_settled=not args.no_settled)
             passes += 1
             print(f"[{datetime.datetime.now():%H:%M:%S}] pass {passes}: "
                   + "  ".join(f"{k} {v}" for k, v in sorted(got.items()))
