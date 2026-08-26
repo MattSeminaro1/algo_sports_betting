@@ -55,6 +55,8 @@ class Leg:
     n_books: int
     one_sided: bool = False  # Over-only market: prob is a vig-haircut estimate,
                              # weaker than a true two-sided devig (soccer)
+    dispersion: float | None = None  # max-min across books; None = unmeasurable
+                                     # (single book), which is not agreement
     source: str = "book"     # "book" = devigged sportsbook consensus.
                              # "model" = our own PA-adjusted distribution, used
                              # only when no book leg exists (see daily.
@@ -100,6 +102,7 @@ def load_legs() -> list[Leg]:
                 team=_norm_team(m.get("player_team", "")), stat=m.get("pp_stat", ""),
                 line=float(m.get("pp_line")), side=side, prob=round(prob, 4),
                 n_books=m.get("n_books", 0), one_sided=bool(m.get("one_sided")),
+                dispersion=m.get("dispersion"),
             ))
     return legs
 

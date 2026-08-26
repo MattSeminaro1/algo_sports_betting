@@ -97,9 +97,26 @@ _FLASH_REJECTS: list[str] = []
 _CONF_WEIGHT = {"HIGH": 1.0, "MED": 0.72, "LOW": 0.45}
 
 
+# Books quoting the same prop more than this far apart are not a consensus.
+# Chosen from the 2026-08-26 board (1885 props with 2+ books): p50 dispersion
+# 1.50c, p90 3.57c, max 14.61c. A 3c cut sits at the p90 and disqualifies the
+# 22% worst of HIGH-eligible legs rather than gutting the tier -- while
+# catching cases like a 3-book batter_walks prop whose books spanned 14.6c and
+# was labelled HIGH purely because three of them showed up.
+MAX_HIGH_DISPERSION = 0.03
+
+
 def _confidence(min_books: int = 99, has_one_sided: bool = False,
-                corr_games: int = 99, guessed_prob: bool = False) -> str:
+                corr_games: int = 99, guessed_prob: bool = False,
+                dispersion: float | None = None) -> str:
     """Trust label from concrete signals.
+
+    `dispersion` is max-min across the books that priced the leg. Book COUNT
+    alone cannot separate three books agreeing within half a cent from three
+    books six cents apart, and only the first is a consensus worth calling
+    HIGH. None means unmeasurable -- a single book, or a matched file written
+    before dispersion was recorded -- and carries no penalty, since absence of
+    evidence is not evidence of disagreement.
 
     LOW  = leans on a one-sided (Over-only soccer) estimate, a guessed flash
            prob, or a correlation lift measured on < 20 games.
@@ -110,6 +127,8 @@ def _confidence(min_books: int = 99, has_one_sided: bool = False,
     if has_one_sided or guessed_prob or corr_games < 20:
         return "LOW"
     if min_books >= 3 and corr_games >= 40:
+        if dispersion is not None and dispersion > MAX_HIGH_DISPERSION:
+            return "MED"      # enough books, but they do not agree
         return "HIGH"
     return "MED"
 
@@ -446,6 +465,12 @@ def section_edges() -> str:
     for s in recs:
         min_books = min((l.get("n_books", 0) for l in s.legs), default=0)
         one_sided = any(l.get("one_sided") for l in s.legs)
+        # An entry is only as trustworthy as its shakiest leg, so take the
+        # WORST dispersion, not the average. Legs with None (single book) are
+        # skipped rather than counted as zero -- see _confidence.
+        leg_disp = [l.get("dispersion") for l in s.legs
+                    if l.get("dispersion") is not None]
+        worst_disp = max(leg_disp) if leg_disp else None
         _PLAYS.append(Play(
             ev=s.ev_full_mult, section="edge", n_legs=len(s.legs),
             breakeven=s.breakeven_mult,
@@ -454,7 +479,8 @@ def section_edges() -> str:
                                        _dnp_note(l.get("league", ""), l.get("n_books"))))
                   for l in s.legs],
             players=[l["player"] for l in s.legs],
-            confidence=_confidence(min_books=min_books, has_one_sided=one_sided)))
+            confidence=_confidence(min_books=min_books, has_one_sided=one_sided,
+                                   dispersion=worst_disp)))
     return buf.getvalue()
 
 

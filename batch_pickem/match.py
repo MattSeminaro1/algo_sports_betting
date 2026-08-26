@@ -57,6 +57,12 @@ class MatchedProp:
     fair_prob_under: float | None
     one_sided: bool = False  # soccer-style Over-only market: haircut estimate,
                              # weaker than a true two-sided devig
+    # Spread between the books that priced this, max-min in probability.
+    # None = only one book quoted it, so disagreement is unmeasurable -- which
+    # is NOT the same as the books agreeing, and must not be read as 0.0.
+    # Absent from matched files written before 2026-08-26; consumers treat a
+    # missing value as unknown and apply no penalty.
+    dispersion: float | None = None
     books: list[str] = field(default_factory=list)
 
 
@@ -121,7 +127,7 @@ def _consensus_at_line(
             books.append(bl.book)
     if overs:
         p_over = statistics.median(overs)
-        return p_over, 1.0 - p_over, books, False
+        return p_over, 1.0 - p_over, books, False, _dispersion(overs)
 
     # one-sided fallback
     for bl in lines:
@@ -130,9 +136,23 @@ def _consensus_at_line(
             overs.append(american_to_prob(bl.over_american) * (1 - ONE_SIDED_VIG_HAIRCUT))
             books.append(bl.book)
     if not overs:
-        return None, None, [], False
+        return None, None, [], False, None
     p_over = statistics.median(overs)
-    return p_over, 1.0 - p_over, books, True
+    return p_over, 1.0 - p_over, books, True, _dispersion(overs)
+
+
+def _dispersion(probs: list[float]) -> float | None:
+    """How far apart the books are, as max-min in probability.
+
+    None when a single book quoted it -- "books agree" and "there is only one
+    book" are different states, and collapsing them to 0.0 would award perfect
+    agreement to a market nobody corroborated.
+
+    Max-min rather than the MAD used in shared/fairvalue.py: with 2-4 books a
+    median absolute deviation is degenerate, and the whole point here is to
+    catch the outlier, not to be robust to it.
+    """
+    return (max(probs) - min(probs)) if len(probs) > 1 else None
 
 
 def match_board(
@@ -184,7 +204,7 @@ def match_board(
             chosen_point = min(by_point, key=lambda pt: abs(pt - pp_line))
             chosen = by_point[chosen_point]
 
-        p_over, p_under, books, one_sided = _consensus_at_line(chosen, method)
+        p_over, p_under, books, one_sided, disp = _consensus_at_line(chosen, method)
         if p_over is None:
             continue
 
@@ -210,6 +230,7 @@ def match_board(
                 fair_prob_over=round(p_over, 4),
                 fair_prob_under=round(p_under, 4),
                 one_sided=one_sided,
+                dispersion=disp,
                 books=sorted(set(books)),
             )
         )
