@@ -1,6 +1,39 @@
-# Algo Sports Betting — PrizePicks Scanner
+# Algo Sports Betting
 
-Pipeline: **scrape PrizePicks board** → **match lines to sharp sportsbook props → devig** →
+Three capabilities, one shared brain. Every one of them reduces to the same
+question — *what is this actually worth, and what is the market charging?* —
+so the probability machinery is shared and only the venue differs.
+
+## Layout
+
+```
+shared/            <- USED BY EVERYTHING. Never imports the other two.
+  config.py          API keys (ParlayAPI, Odds API)
+  devig.py           American odds <-> probability, vig removal
+  names.py           player-name normalization + fuzzy matching
+  quotes.py          BookLine: one book's two-sided quote at one point
+  feeds/             live price sources (parlayapi.py, oddsapi.py)
+
+batch_pickem/      <- CAPABILITY 1: PrizePicks pick'em batches
+  daily.py           the 5PM report (entry point: python -m batch_pickem.daily)
+  match.py           joins PrizePicks board <-> book props, devigs
+  payouts.py         flat multiplier tables  ** verify against your app **
+  corr_*.py          correlation engine (the main edge source)
+  scrape.py          headed-Chrome board scraper
+
+prediction/        <- CAPABILITY 2 + 3: prediction markets
+  kalshi.py          Kalshi price client (public API, bots allowed)
+  (dkex, signal server, browser extension -- in progress)
+```
+
+The dependency runs one way only: `batch_pickem/ -> shared/ <- prediction/`.
+Nothing in `shared/` may import from either sibling. That rule is why `ev.py`
+stayed in `batch_pickem/` despite the generic name — it imports
+`payouts.PayoutTable`, so it is pick'em logic, not shared logic.
+
+## Capability 1 pipeline
+
+**scrape PrizePicks board** → **match lines to sharp sportsbook props → devig** →
 score legs → optimize full entries (correlation-aware).
 
 Current status:
@@ -18,16 +51,16 @@ Attaches each PrizePicks line a **no-vig consensus probability** from sharp
 sportsbooks (via The Odds API) — the sharp signal the entry optimizer turns
 into EV. Modules:
 
-- `scanner/devig.py` — American-odds math + vig removal (multiplicative / additive / power)
-- `scanner/oddsapi.py` — The Odds API v4 client (per-event player props; surfaces quota)
-- `scanner/mlb_markets.py` — PrizePicks stat → Odds API market map (unmapped stats skipped)
-- `scanner/names.py` — player-name normalization + fuzzy match across sources
-- `scanner/match.py` — joins board ↔ book props, devigs at the matched line
+- `shared/devig.py` — American-odds math + vig removal (multiplicative / additive / power)
+- `shared/feeds/oddsapi.py` — The Odds API v4 client (per-event player props; surfaces quota)
+- `batch_pickem/mlb_markets.py` — PrizePicks stat → Odds API market map (unmapped stats skipped)
+- `shared/names.py` — player-name normalization + fuzzy match across sources
+- `batch_pickem/match.py` — joins board ↔ book props, devigs at the matched line
 
 Each module self-tests offline:
 ```powershell
-.\.venv\Scripts\python -m scanner.devig
-.\.venv\Scripts\python -m scanner.names
+.\.venv\Scripts\python -m shared.devig
+.\.venv\Scripts\python -m shared.names
 ```
 
 ### Going live (needs an Odds API key)
@@ -37,8 +70,8 @@ Each module self-tests offline:
    (or set the `ODDS_API_KEY` env var). `config.local.json` is gitignored.
 3. Run the matcher (first scrape the board so `data/board_latest.jsonl` exists):
    ```powershell
-   .\.venv\Scripts\python -m scanner.scrape --leagues MLB
-   .\.venv\Scripts\python -m scanner.match
+   .\.venv\Scripts\python -m batch_pickem.scrape --leagues MLB
+   .\.venv\Scripts\python -m batch_pickem.match
    ```
    Output: `data/matched_latest.jsonl` — one row per matched prop with
    `fair_prob_over/under`, `book_line`, `line_match`, `n_books`, and the
@@ -53,22 +86,22 @@ you can watch it. Limit games with `run(limit_events=N)` while testing.
 Turns matched props into the **exact slip(s) to place** — legs, entry type,
 and stake — not orphaned "good legs." Modules:
 
-- `scanner/payouts.py` — PrizePicks Power/Flex multiplier tables. **Verify these
+- `batch_pickem/payouts.py` — PrizePicks Power/Flex multiplier tables. **Verify these
   against your own account** (they vary by region/promo); they drive every EV.
-- `scanner/ev.py` — entry EV via exact Poisson-binomial hit distribution, plus
+- `batch_pickem/ev.py` — entry EV via exact Poisson-binomial hit distribution, plus
   fractional-Kelly stake sizing (numeric, handles Flex's multi-outcome payoff).
-- `scanner/optimize.py` — searches legal leg combinations (distinct players,
+- `batch_pickem/optimize.py` — searches legal leg combinations (distinct players,
   2+ teams), values each, ranks by EV, returns diversified slips or "NO PLAY".
 
 Each self-tests offline:
 ```powershell
-.\.venv\Scripts\python -m scanner.payouts   # (no output = imports clean)
-.\.venv\Scripts\python -m scanner.ev
+.\.venv\Scripts\python -m batch_pickem.payouts   # (no output = imports clean)
+.\.venv\Scripts\python -m batch_pickem.ev
 ```
 
 Run it (after a live matcher run has produced `data/matched_latest.jsonl`):
 ```powershell
-.\.venv\Scripts\python -m scanner.optimize
+.\.venv\Scripts\python -m batch_pickem.optimize
 ```
 Output: ranked entries with EV, win probability, and a **quarter-Kelly stake %
 of bankroll**, saved to `data/recommendations_latest.jsonl`. You place manually.
@@ -96,8 +129,8 @@ python -m venv .venv
 ## Usage
 
 ```powershell
-.\.venv\Scripts\python -m scanner.scrape                # full board
-.\.venv\Scripts\python -m scanner.scrape --leagues NBA MLB
+.\.venv\Scripts\python -m batch_pickem.scrape                # full board
+.\.venv\Scripts\python -m batch_pickem.scrape --leagues NBA MLB
 ```
 
 Output:
@@ -110,15 +143,15 @@ Output:
 Prices the 90% of the board (demon/goblin) that no sportsbook quotes, using the
 free MLB Stats API — no key. Modules:
 
-- `scanner/mlb_stats.py` — player directory + per-game stat series (cached).
-- `scanner/distribution.py` — negbin/Poisson fit → P(over/under any line), plus
+- `batch_pickem/mlb_stats.py` — player directory + per-game stat series (cached).
+- `batch_pickem/distribution.py` — negbin/Poisson fit → P(over/under any line), plus
   `adjusted_line_probability` (playing-time-scaled).
-- `scanner/lineups.py` — today's confirmed lineups (batting slot → expected PAs)
+- `batch_pickem/lineups.py` — today's confirmed lineups (batting slot → expected PAs)
   and probable pitchers.
-- `scanner/price_tiers.py` — prices every confirmed prop, all tiers, with a
+- `batch_pickem/price_tiers.py` — prices every confirmed prop, all tiers, with a
   book cross-check where a sportsbook priced the same line.
 
-Run: `python -m scanner.price_tiers` → `data/priced_legs_latest.jsonl`.
+Run: `python -m batch_pickem.price_tiers` → `data/priced_legs_latest.jsonl`.
 
 **Validated:** against the sharp book on 55 confirmed-lineup hitters, the
 playing-time adjustment cut signed bias from −3.1% to **+0.4%** (eliminated) and
@@ -161,7 +194,7 @@ multipliers on fairly-priced lines.
 
 ## Daily job
 
-`python -m scanner.daily` (add `--no-scrape` to reuse existing data) produces a
+`python -m batch_pickem.daily` (add `--no-scrape` to reuse existing data) produces a
 three-section report saved to `data/reports/daily_<date>.txt`:
 
 1. **Edges + correlation rundown** — same-game pairs, team stacks, cross-game

@@ -20,10 +20,10 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from scanner.devig import devig_two_way
-from scanner.league_markets import CHEAP_MARKETS, LEAGUES, map_stat_for, markets_for
-from scanner.mlb_markets import ALL_MLB_MARKETS, map_stat
-from scanner.names import best_match, name_key
+from shared.quotes import BookLine
+from batch_pickem.league_markets import CHEAP_MARKETS, LEAGUES, map_stat_for, markets_for
+from batch_pickem.mlb_markets import ALL_MLB_MARKETS, map_stat
+from shared.names import best_match, name_key
 
 ROOT = Path(__file__).resolve().parent.parent
 BOARD_JSONL = ROOT / "data" / "board_latest.jsonl"
@@ -35,19 +35,9 @@ def _utcnow_iso() -> str:
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-@dataclass
-class BookLine:
-    book: str
-    player: str
-    market: str
-    point: float
-    over_american: float | None
-    under_american: float | None
-
-    def devigged_over(self, method: str = "multiplicative") -> float | None:
-        if self.over_american is None or self.under_american is None:
-            return None
-        return devig_two_way(self.over_american, self.under_american, method).prob_over
+# BookLine moved to shared/quotes.py -- prediction/ needs the same primitive,
+# and shared/feeds/parlayapi.py builds them, so leaving it here would have made
+# shared/ depend on batch_pickem/. Re-exported above for existing callers.
 
 
 @dataclass
@@ -136,7 +126,7 @@ def _consensus_at_line(
     # one-sided fallback
     for bl in lines:
         if bl.over_american is not None:
-            from scanner.devig import american_to_prob
+            from shared.devig import american_to_prob
             overs.append(american_to_prob(bl.over_american) * (1 - ONE_SIDED_VIG_HAIRCUT))
             books.append(bl.book)
     if not overs:
@@ -241,7 +231,7 @@ def run_all(cheap: bool = True, limit_events: int | None = None) -> list[Matched
 
     Writes ALL leagues' matches to matched_latest.jsonl (one combined file).
     """
-    from scanner.oddsapi import OddsClient
+    from shared.feeds.oddsapi import OddsClient
 
     import datetime as _dt
 
@@ -311,7 +301,7 @@ def run_all_parlay(books: list[str] | None = None) -> list[MatchedProp]:
     The Odds API's (#markets x #events), so there is no per-event budgeting and
     no reason to restrict markets.
     """
-    from scanner.parlayapi import ParlayClient, index_props
+    from shared.feeds.parlayapi import ParlayClient, index_props
 
     books = books or DAILY_BOOKS
     client = ParlayClient()
@@ -369,7 +359,7 @@ def run(
     small (e.g. limit_events=2, markets=CHEAP_MLB_MARKETS) to verify the
     plumbing before spending the monthly free quota on a full slate.
     """
-    from scanner.oddsapi import OddsClient
+    from shared.feeds.oddsapi import OddsClient
 
     markets = markets or ALL_MLB_MARKETS
     pp_rows = load_board(league=league)
@@ -413,7 +403,7 @@ if __name__ == "__main__":
     import argparse
     import sys
 
-    from scanner.mlb_markets import CHEAP_MLB_MARKETS
+    from batch_pickem.mlb_markets import CHEAP_MLB_MARKETS
 
     ap = argparse.ArgumentParser(description="Match PrizePicks board to sportsbook props")
     ap.add_argument("--limit-events", type=int, default=None,

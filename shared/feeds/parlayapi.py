@@ -25,7 +25,7 @@ results if ignored:
     normalize_market().
 
 Self-test (live, ~6 credits):
-    python -m scanner.parlayapi
+    python -m shared.feeds.parlayapi
 """
 
 from __future__ import annotations
@@ -38,8 +38,8 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import Any
 
-from scanner.config import get_parlay_api_key
-from scanner.names import name_key
+from shared.config import get_parlay_api_key
+from shared.names import name_key
 
 BASE = "https://api.parlay-api.com/v1"
 
@@ -272,7 +272,7 @@ def index_props(rows: list[dict], skip_started: bool = True) -> dict[tuple[str, 
     """
     import datetime as _dt
 
-    from scanner.match import BookLine  # local: avoid a circular import
+    from shared.quotes import BookLine  # local: avoid a circular import
 
     now = _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     index: dict[tuple[str, str], list] = defaultdict(list)

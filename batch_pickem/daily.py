@@ -10,12 +10,12 @@
      (2-pick w/ goblin pays 2x, 3-pick w/ one goblin pays 3.5x).
 
 Usage:
-  python -m scanner.daily              # full run (opens Chrome for scrape)
-  python -m scanner.daily --free       # scrape + Sections 2-3 only: costs ZERO
+  python -m batch_pickem.daily              # full run (opens Chrome for scrape)
+  python -m batch_pickem.daily --free       # scrape + Sections 2-3 only: costs ZERO
                                        # Odds API quota (Section 1 reuses the
                                        # last match, marked by its file age)
-  python -m scanner.daily --no-scrape  # reuse existing board/matched data
-  python -m scanner.daily --min-quota N  # custom quota floor for matching
+  python -m batch_pickem.daily --no-scrape  # reuse existing board/matched data
+  python -m batch_pickem.daily --min-quota N  # custom quota floor for matching
 """
 
 from __future__ import annotations
@@ -31,12 +31,12 @@ from dataclasses import dataclass
 from itertools import combinations
 from pathlib import Path
 
-from scanner import corr_bets
-from scanner.corr_bets import (Leg, load_legs, pair_joint, _hit)  # noqa: F401
-from scanner.lineups import fetch_lineups
-from scanner.mlb_stats import MLBStats, STAT_EXTRACTORS
-from scanner.names import name_key
-from scanner.payouts import (IMPLIED_GOBLIN_PROB_2PICK, IMPLIED_GOBLIN_PROB_3PICK,
+from batch_pickem import corr_bets
+from batch_pickem.corr_bets import (Leg, load_legs, pair_joint, _hit)  # noqa: F401
+from batch_pickem.lineups import fetch_lineups
+from batch_pickem.mlb_stats import MLBStats, STAT_EXTRACTORS
+from shared.names import name_key
+from batch_pickem.payouts import (IMPLIED_GOBLIN_PROB_2PICK, IMPLIED_GOBLIN_PROB_3PICK,
                              entry_multiplier)
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -337,7 +337,7 @@ def _model_legs(date: str) -> list:
     probability is ours, not the market's, and so the entry is forced to LOW
     confidence -- these rank below any real book-anchored entry.
     """
-    from scanner.price_tiers import price_board
+    from batch_pickem.price_tiers import price_board
 
     board = [r for r in _load_board() if r.get("league") == "MLB"]
     if not board:
@@ -591,7 +591,7 @@ def section_provider_correlation(date: str) -> str:
     """
     from concurrent.futures import ThreadPoolExecutor
 
-    from scanner.corr_providers import PROVIDERS
+    from batch_pickem.corr_providers import PROVIDERS
 
     board = _load_board()
     book_legs = _third_leg_pool(date)
@@ -923,7 +923,7 @@ def section_promos(date: str) -> str:
         if league == "MLB":
             series = api.stat_series(name, fl.get("stat_type") or "")
             if series:
-                from scanner.distribution import line_probability
+                from batch_pickem.distribution import line_probability
                 lp = line_probability(series, float(flash_line))
                 if lp:
                     p_flash = lp.prob_over
@@ -1021,7 +1021,7 @@ def main() -> None:
 
     if not no_scrape:
         print("[1/3] Scraping full board (Chrome window will open)...")
-        r = subprocess.run([sys.executable, "-u", "-m", "scanner.scrape"],
+        r = subprocess.run([sys.executable, "-u", "-m", "batch_pickem.scrape"],
                            cwd=str(ROOT))
         if r.returncode != 0:
             print("scrape failed; continuing with existing board", file=sys.stderr)
@@ -1031,7 +1031,7 @@ def main() -> None:
         # is nothing to ration. The once-a-day policy below exists only for the
         # legacy Odds API path (--odds-api), where one slate cost ~195 of 500.
         if "--odds-api" not in sys.argv:
-            from scanner.match import run_all_parlay
+            from batch_pickem.match import run_all_parlay
             # --free still means "spend nothing". ParlayAPI credits are cheap
             # but not free: ~12 per league per run, and the scheduled task
             # fires twice a day, which overruns the 1000/month tier. The
@@ -1062,7 +1062,7 @@ def main() -> None:
                     _QUOTA_NOTE["text"] = f"ParlayAPI: match FAILED ({e})"
             return _build_report()
 
-        from scanner.oddsapi import OddsClient
+        from shared.feeds.oddsapi import OddsClient
         matched = ROOT / "data" / "matched_latest.jsonl"
         matched_today = (matched.exists()
                          and datetime.date.fromtimestamp(matched.stat().st_mtime)
@@ -1096,7 +1096,7 @@ def main() -> None:
                                        f"floor; match data {_age()})")
             else:
                 print(f"[2/3] Matching all leagues (quota before: {remaining})...")
-                from scanner.match import run_all
+                from batch_pickem.match import run_all
                 try:
                     run_all(cheap=True)  # dormant leagues skip free
                     after = OddsClient().quota_remaining()
@@ -1294,7 +1294,7 @@ def _notify_phone(today: str, concentration: str) -> None:
     Setup: install the ntfy app, subscribe to a private topic, put
     {"ntfy_topic": "<topic>"} in config.local.json. Free, no account.
     """
-    from scanner.config import _load_local
+    from shared.config import _load_local
 
     topic = _load_local().get("ntfy_topic")
     if not topic:

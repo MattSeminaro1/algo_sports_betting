@@ -21,9 +21,9 @@ from __future__ import annotations
 import statistics
 from dataclasses import dataclass
 
-from scanner.lineups import fetch_lineups
-from scanner.mlb_stats import MLBStats
-from scanner.payouts import DEFAULT_PAYOUTS
+from batch_pickem.lineups import fetch_lineups
+from batch_pickem.mlb_stats import MLBStats
+from batch_pickem.payouts import DEFAULT_PAYOUTS
 
 MIN_SHARED_GAMES = 25
 

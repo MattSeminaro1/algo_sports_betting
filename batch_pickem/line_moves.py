@@ -1,6 +1,6 @@
 """Detect PrizePicks lines that moved since the last scrape.
 
-The board is a snapshot. The moment `scanner.scrape` finishes, every line in
+The board is a snapshot. The moment `batch_pickem.scrape` finishes, every line in
 board_latest.jsonl starts aging, and nothing tells you when PrizePicks moves a
 number before the evening run -- you find out by placing a bet at a line that
 no longer exists.
@@ -11,10 +11,10 @@ Measured head-to-head against a FRESH scrape (2026-08-23, MLB, 2032 shared
 props): 2023 lines agreed, 9 differed -- so on a fresh board the two sources
 are the same board, and a disagreement on an aged board is a real move.
 
-  python -m scanner.line_moves                  # MLB, print + save
-  python -m scanner.line_moves --league WNBA
-  python -m scanner.line_moves --matched-only   # only props we actually priced
-  python -m scanner.line_moves --notify         # ntfy push if anything moved
+  python -m batch_pickem.line_moves                  # MLB, print + save
+  python -m batch_pickem.line_moves --league WNBA
+  python -m batch_pickem.line_moves --matched-only   # only props we actually priced
+  python -m batch_pickem.line_moves --notify         # ntfy push if anything moved
 
 Exit code is 1 when a move hits a priced prop, so a scheduled task can act on
 it. Output: data/line_moves_latest.jsonl.
@@ -35,10 +35,10 @@ from collections import defaultdict
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from scanner.config import _load_local
-from scanner.league_markets import LEAGUES, map_stat_for
-from scanner.names import name_key
-from scanner.parlayapi import ParlayClient, normalize_market
+from shared.config import _load_local
+from batch_pickem.league_markets import LEAGUES, map_stat_for
+from shared.names import name_key
+from shared.feeds.parlayapi import ParlayClient, normalize_market
 
 ROOT = Path(__file__).resolve().parent.parent
 BOARD = ROOT / "data" / "board_latest.jsonl"
@@ -108,7 +108,7 @@ def detect(league: str = "MLB", client: ParlayClient | None = None) -> list[Move
     board = _board_index(league)
     if not board:
         raise RuntimeError(
-            f"no {league} rows in {BOARD.name} -- run scanner.scrape first")
+            f"no {league} rows in {BOARD.name} -- run batch_pickem.scrape first")
     client = client or ParlayClient()
     feed = client.props(LEAGUES[league]["sport_key"], "prizepicks")
     priced = _priced_keys()

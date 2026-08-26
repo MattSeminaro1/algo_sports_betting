@@ -14,7 +14,7 @@ from dataclasses import dataclass
 
 from curl_cffi import requests
 
-from scanner.names import name_key
+from shared.names import name_key
 
 BASE = "https://statsapi.mlb.com/api/v1"
 

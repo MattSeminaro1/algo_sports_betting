@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from scanner.payouts import PayoutTable
+from batch_pickem.payouts import PayoutTable
 
 
 def hit_distribution(probs: list[float]) -> list[float]:
@@ -123,7 +123,7 @@ def best_entry_type(probs: list[float], payouts: PayoutTable) -> EntryEV | None:
 
 
 if __name__ == "__main__":
-    from scanner.payouts import DEFAULT_PAYOUTS as P
+    from batch_pickem.payouts import DEFAULT_PAYOUTS as P
 
     # Two independent 60% legs, Power 2-leg @3.0x:
     #   P(both) = 0.36, return = 0.36*3 = 1.08, EV = +0.08

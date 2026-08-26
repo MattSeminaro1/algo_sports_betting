@@ -24,8 +24,8 @@ from dataclasses import asdict, dataclass, field
 from itertools import combinations
 from pathlib import Path
 
-from scanner.ev import EntryEV, best_entry_type
-from scanner.payouts import DEFAULT_PAYOUTS, PayoutTable
+from batch_pickem.ev import EntryEV, best_entry_type
+from batch_pickem.payouts import DEFAULT_PAYOUTS, PayoutTable
 
 ROOT = Path(__file__).resolve().parent.parent
 MATCHED_JSONL = ROOT / "data" / "matched_latest.jsonl"
@@ -164,7 +164,7 @@ def load_matched(path: Path = MATCHED_JSONL) -> list[dict]:
     if not path.exists():
         raise RuntimeError(
             f"No matched props at {path}. Run the matcher first: "
-            "python -m scanner.match (needs an Odds API key)."
+            "python -m batch_pickem.match (needs an Odds API key)."
         )
     with path.open(encoding="utf-8") as f:
         return [json.loads(line) for line in f]

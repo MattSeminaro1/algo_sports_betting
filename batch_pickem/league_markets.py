@@ -7,7 +7,7 @@ by the matcher (no reference = no trustworthy edge).
 
 from __future__ import annotations
 
-from scanner.mlb_markets import PP_STAT_TO_ODDS_MARKET as MLB_MAP
+from batch_pickem.mlb_markets import PP_STAT_TO_ODDS_MARKET as MLB_MAP
 
 WNBA_MAP: dict[str, str | None] = {
     "points": "player_points",

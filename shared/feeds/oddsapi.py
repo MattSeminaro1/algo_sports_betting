@@ -18,7 +18,7 @@ from typing import Any
 
 from curl_cffi import requests
 
-from scanner.config import require_odds_api_key
+from shared.config import require_odds_api_key
 
 BASE = "https://api.the-odds-api.com/v4"
 

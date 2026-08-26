@@ -1,8 +1,8 @@
 """CLI: scrape the PrizePicks board and save raw + normalized output.
 
 Usage:
-    python -m scanner.scrape                  # full board (opens a Chrome window)
-    python -m scanner.scrape --leagues NBA MLB
+    python -m batch_pickem.scrape                  # full board (opens a Chrome window)
+    python -m batch_pickem.scrape --leagues NBA MLB
 
 A visible Chrome window is required: PrizePicks' bot protection serves a
 captcha to headless browsers. The window closes itself when the scrape ends.
@@ -17,8 +17,8 @@ import time
 from collections import Counter
 from pathlib import Path
 
-from scanner.parse import normalize_snapshot
-from scanner.prizepicks import PrizePicksScraper
+from batch_pickem.parse import normalize_snapshot
+from batch_pickem.prizepicks import PrizePicksScraper
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 

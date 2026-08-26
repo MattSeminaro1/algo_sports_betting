@@ -8,7 +8,7 @@ PROVIDERS -- a league listed there lights up automatically once its board
 rows and data source both exist.
 
 Coverage:
-  MLB    -- statsapi.mlb.com game logs (in scanner.mlb_stats; wrapped here)
+  MLB    -- statsapi.mlb.com game logs (in batch_pickem.mlb_stats; wrapped here)
   WNBA   -- stats.wnba.com bulk playergamelogs (one call per day)
   TENNIS -- Sackmann open CSVs; opponents in the SAME match, pooled lifts
   Dota2  -- OpenDota pro-player match logs (per-map kills)
@@ -26,7 +26,7 @@ from pathlib import Path
 
 from curl_cffi import requests
 
-from scanner.names import name_key
+from shared.names import name_key
 
 ROOT = Path(__file__).resolve().parent.parent
 CACHE = ROOT / "data" / "corr_cache"

@@ -29,9 +29,9 @@ from dataclasses import asdict, dataclass, field
 from itertools import combinations
 from pathlib import Path
 
-from scanner.lineups import Lineups, fetch_lineups
-from scanner.mlb_stats import MLBStats, stat_group
-from scanner.payouts import DEFAULT_PAYOUTS
+from batch_pickem.lineups import Lineups, fetch_lineups
+from batch_pickem.mlb_stats import MLBStats, stat_group
+from batch_pickem.payouts import DEFAULT_PAYOUTS
 
 ROOT = Path(__file__).resolve().parent.parent
 MATCHED_JSONL = ROOT / "data" / "matched_latest.jsonl"

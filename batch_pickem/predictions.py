@@ -17,9 +17,9 @@ from __future__ import annotations
 import statistics
 from dataclasses import dataclass
 
-from scanner.devig import american_to_prob
-from scanner.kalshi import KalshiMarket, SERIES, fetch_series_markets
-from scanner.oddsapi import OddsClient
+from shared.devig import american_to_prob
+from prediction.kalshi import KalshiMarket, SERIES, fetch_series_markets
+from shared.feeds.oddsapi import OddsClient
 
 
 @dataclass

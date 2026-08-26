@@ -21,10 +21,10 @@ import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from scanner.distribution import adjusted_line_probability, line_probability
-from scanner.lineups import Lineups, fetch_lineups
-from scanner.mlb_stats import MLBStats, stat_group
-from scanner.names import name_key
+from batch_pickem.distribution import adjusted_line_probability, line_probability
+from batch_pickem.lineups import Lineups, fetch_lineups
+from batch_pickem.mlb_stats import MLBStats, stat_group
+from shared.names import name_key
 
 ROOT = Path(__file__).resolve().parent.parent
 BOARD_JSONL = ROOT / "data" / "board_latest.jsonl"

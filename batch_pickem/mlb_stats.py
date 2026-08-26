@@ -18,7 +18,7 @@ from typing import Callable
 
 from curl_cffi import requests
 
-from scanner.names import name_key
+from shared.names import name_key
 
 BASE = "https://statsapi.mlb.com/api/v1"
 ROOT = Path(__file__).resolve().parent.parent
