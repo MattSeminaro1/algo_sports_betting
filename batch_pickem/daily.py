@@ -1049,6 +1049,9 @@ DEFAULT_QUOTA_FLOOR = 0
 def main() -> None:
     no_scrape = "--no-scrape" in sys.argv
     free_run = "--free" in sys.argv
+    # Parsed once here so the override is visible next to the other flags,
+    # rather than being re-derived from sys.argv deep inside the match branch.
+    force_match = "--force-match" in sys.argv
     quota_floor = DEFAULT_QUOTA_FLOOR
     if "--min-quota" in sys.argv:
         quota_floor = int(sys.argv[sys.argv.index("--min-quota") + 1])
@@ -1076,12 +1079,17 @@ def main() -> None:
             # Section 1 still runs.
             age = (f"{(time.time() - MATCHED.stat().st_mtime) / 3600:.1f}h old"
                    if MATCHED.exists() else "MISSING")
-            # Once per calendar day, same policy the Odds API path uses. The
-            # scheduled task fires twice (11AM + 5PM) off ONE action, so it
-            # cannot pass --free to only the later run; without this the
-            # morning match would be repeated at 5PM for no new information.
-            # _matched_fresh() accepts same-day data, so Section 1 still runs.
-            if free_run or (_matched_fresh() and "--force-match" not in sys.argv):
+            # Once per calendar day by default, to ration credits. That policy
+            # is about frugality, not correctness: reusing a morning match for
+            # an evening slate prices tonight's games off hours-old book lines.
+            #
+            # --force-match OVERRIDES EVERYTHING, including --free. It used to
+            # sit behind free_run in the same condition, so --free silently won
+            # and the run reused stale data while believing it had been told to
+            # refresh. run_daily.cmd hardcodes --force-match precisely so the
+            # scheduled run is always fresh, and that guarantee has to survive
+            # someone later adding --free to the task action.
+            if not force_match and (free_run or _matched_fresh()):
                 why = "free run" if free_run else "already matched today"
                 print(f"[2/3] No ParlayAPI usage ({why}). "
                       f"Reusing previous match ({age}).")
@@ -1103,18 +1111,20 @@ def main() -> None:
         matched_today = (matched.exists()
                          and datetime.date.fromtimestamp(matched.stat().st_mtime)
                          == datetime.date.today())
-        force = "--force-match" in sys.argv
-
         def _age() -> str:
             if not matched.exists():
                 return "MISSING"
             return f"{(time.time() - matched.stat().st_mtime) / 3600:.1f}h old"
 
-        if free_run:
+        # Same precedence as the ParlayAPI branch above: --force-match beats
+        # --free. Keeping the two paths consistent matters because the only
+        # way to notice they had diverged would be a stale report that looked
+        # fine.
+        if free_run and not force_match:
             print(f"[2/3] FREE RUN: no Odds API usage. "
                   f"Section 1 uses previous matched data ({_age()}).")
             _QUOTA_NOTE["text"] = f"Odds API: NOT used (free run; match data {_age()})"
-        elif matched_today and not force:
+        elif matched_today and not force_match:
             print(f"[2/3] Already matched today ({_age()}); once-a-day policy "
                   "-> no Odds API usage. Override with --force-match.")
             _QUOTA_NOTE["text"] = (f"Odds API: NOT used (already spent today; "
