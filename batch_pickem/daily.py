@@ -32,7 +32,8 @@ from itertools import combinations
 from pathlib import Path
 
 from batch_pickem import corr_bets
-from batch_pickem.corr_bets import (Leg, load_legs, pair_joint, _hit)  # noqa: F401
+from batch_pickem.corr_bets import (Leg, load_legs, pair_joint,
+                                    pooled_same_team_lift, _hit)  # noqa: F401
 from batch_pickem.lineups import fetch_lineups
 from batch_pickem.mlb_stats import MLBStats, STAT_EXTRACTORS
 from shared.names import name_key
@@ -524,15 +525,20 @@ def section_fair_line_correlation(date: str, top: int = 10) -> str:
     for a, b in combinations(legs, 2):
         if a.team != b.team or a.player == b.player:
             continue
+        # Shared history gates the pair; its magnitude does not price it.
+        # Split-half r = 0.027 -- see corr_bets.pooled_same_team_lift.
         pj = pair_joint(api, a, b, min_shared=25)
-        if pj is None or pj[0] <= 1.05:
+        if pj is None:
             continue
-        lift, n = pj
+        measured, n = pj
+        lift, pooled_n = pooled_same_team_lift(api, a.stat, a.side, b.stat, b.side)
+        if lift <= 1.05:
+            continue
         # anchor on real book marginals when matched; else assume 50%-each
         joint, anchored = _anchor_joint(book_over, lift, 0.25 * lift,
                                         a.player, a.stat, a.line,
                                         b.player, b.stat, b.line)
-        pairs.append((lift, n, joint, a, b, anchored))
+        pairs.append((lift, pooled_n, joint, a, b, anchored, measured, n))
     pairs.sort(reverse=True, key=lambda x: x[0])
 
     # Same-team pairs can't be submitted alone (2+ team rule): every entry
@@ -548,8 +554,9 @@ def _format_fair_pairs_mlb(pairs, top, book_legs) -> str:
              "    entries below are complete 3-picks at the standard 5x. Breakeven",
              "    joint = 0.200; only play if the app displays >= the breakeven mult.\n"]
     if not pairs:
-        lines.append("  no qualifying pairs (need lift > 1.05 on 25+ shared games)")
-    for lift, n, joint, a, b, anchored in pairs[:top]:
+        lines.append("  no qualifying pairs (need pooled lift > 1.05 for the "
+                     "stat combo, on 25+ shared games for the pair)")
+    for lift, n, joint, a, b, anchored, measured, pair_n in pairs[:top]:
         best_third = next((t for t in book_legs
                            if _eligible_third(t, a.team, [a.player, b.player])), None)
         # completion = (ev, j3, display_desc, weak, app_leg_str, player)
@@ -576,7 +583,10 @@ def _format_fair_pairs_mlb(pairs, top, book_legs) -> str:
         completions.sort(reverse=True, key=lambda c: c[0])
         tag = " (book-anchored)" if anchored else ""
         lines.append(
-            f"  pair lift {lift:.2f}x ({n} gms), pair joint={joint:.3f}{tag}:\n"
+            f"  pooled lift {lift:.2f}x ({n} pair-games) "
+            f"[this pair measured {measured:.2f}x on {pair_n} gms -- shown for "
+            f"reference, NOT used: pair-specific lifts do not replicate], "
+            f"pair joint={joint:.3f}{tag}:\n"
             f"      OVER {a.player} ({a.team}) {a.stat} {a.line}\n"
             f"      OVER {b.player} ({b.team}) {b.stat} {b.line}")
         if not completions:

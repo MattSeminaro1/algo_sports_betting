@@ -151,6 +151,11 @@ _POOL_LINES = {"hits": 0.5, "total bases": 1.5, "hits+runs+rbis": 1.5,
                "pitcher strikeouts": 5.5}
 _pooled_cache: dict[tuple, tuple[float, int]] = {}
 
+# Pooled-lift sample floor, in pair-games. Below this the pooled estimate is
+# itself too noisy to trust and the combination falls back to independence.
+# Matches the threshold pooled_cross_team_lift() has always used.
+POOL_MIN_PAIR_GAMES = 200
+
 
 def pooled_cross_team_lift(api: MLBStats, stat_a: str, side_a: str,
                            stat_b: str, side_b: str) -> tuple[float, int]:
@@ -228,6 +233,102 @@ def pooled_cross_team_lift(api: MLBStats, stat_a: str, side_a: str,
     return result
 
 
+def pooled_same_team_lift(api: MLBStats, stat_a: str, side_a: str,
+                          stat_b: str, side_b: str) -> tuple[float, int]:
+    """Average same-game lift for TEAMMATES, pooled across every cached pair.
+
+    WHY POOLED RATHER THAN PER-PAIR
+    -------------------------------
+    Measured 2026-08-26 on 4543 teammate pairs with 30+ shared games each, split
+    chronologically in half: the split-half correlation of pair-specific lift is
+    r = +0.027. A pair's measured lift carries essentially NO information about
+    its own future lift. Selecting the strongest-correlated pairs from history
+    yields 1.170 next period against 1.111 for the weakest -- a six-hundredths
+    separation on a statistic the old code was reporting as values like 2.75.
+
+    Those lifts were facts about the sample, not about the players, and every EV
+    built on one was overstated. shrink at SHRINK_K=30 left 41% weight on the
+    empirical estimate at n=21; with reliability 0.027 the correct weight is
+    approximately zero.
+
+    What IS real is the average: mean lift 1.107 in the first half and 1.136 in
+    the second, stable across both. Teammates genuinely correlate by roughly
+    11-14%. So estimate that average per (stat, side) combination -- Hits/Hits
+    need not behave like Runs/RBIs -- and use it for every pair.
+
+    Mirrors pooled_cross_team_lift(); the only structural difference is that
+    this keeps same-team pairs and that one skips them.
+
+    Returns (lift, pooled_n), falling back to (1.0, n) below the sample floor.
+    """
+    key = ("SAME",) + tuple(sorted([(stat_a.lower(), side_a),
+                                    (stat_b.lower(), side_b)]))
+    if key in _pooled_cache:
+        return _pooled_cache[key]
+
+    line_a = _POOL_LINES.get(stat_a.lower())
+    line_b = _POOL_LINES.get(stat_b.lower())
+    if line_a is None or line_b is None:
+        return (1.0, 0)
+
+    directory = api.directory()
+    by_id = {v["id"]: v for v in directory.values() if v.get("id")}
+    import glob as _glob
+    import os as _os
+    group_a = stat_group(stat_a) or "hitting"
+    group_b = stat_group(stat_b) or "hitting"
+
+    def cached_players(group: str) -> list[dict]:
+        out = []
+        for f in _glob.glob(str(ROOT / "data" / "mlb_cache" / f"gamelog_*_{group}_*.json")):
+            pid = int(_os.path.basename(f).split("_")[1])
+            p = by_id.get(pid)
+            if p and p.get("team_id"):
+                out.append(p)
+        return out
+
+    pa_players = cached_players(group_a)
+    pb_players = cached_players(group_b)
+    series_a = {p["id"]: api.gamepk_stat_series(p["fullName"], stat_a) or {}
+                for p in pa_players}
+    series_b = {p["id"]: api.gamepk_stat_series(p["fullName"], stat_b) or {}
+                for p in pb_players}
+
+    tot_joint = tot_expected = 0.0
+    tot_n = 0
+    for pa in pa_players:
+        sa = series_a.get(pa["id"], {})
+        if not sa:
+            continue
+        for pb in pb_players:
+            # SAME team, different player -- the mirror of the cross-team filter.
+            if pb["id"] == pa["id"] or pb.get("team_id") != pa.get("team_id"):
+                continue
+            sb = series_b.get(pb["id"], {})
+            shared = set(sa) & set(sb)
+            n = len(shared)
+            if n < 3:
+                continue
+            ha = sum(1 for g in shared if _hit(sa[g], line_a, side_a))
+            hb = sum(1 for g in shared if _hit(sb[g], line_b, side_b))
+            if ha == 0 or hb == 0:
+                continue
+            joint = sum(1 for g in shared
+                        if _hit(sa[g], line_a, side_a) and _hit(sb[g], line_b, side_b))
+            tot_joint += joint
+            tot_expected += (ha / n) * (hb / n) * n
+            tot_n += n
+
+    # Sample floor: below this the pooled estimate is itself noise, and the
+    # honest answer is independence rather than a number we cannot support.
+    if tot_expected <= 0 or tot_n < POOL_MIN_PAIR_GAMES:
+        result = (1.0, tot_n)
+    else:
+        result = (tot_joint / tot_expected, tot_n)
+    _pooled_cache[key] = result
+    return result
+
+
 def _mk_slip(kind: str, legs: list[Leg], lift: float, mult: float, note: str) -> Slip:
     indep = 1.0
     for l in legs:
@@ -287,18 +388,28 @@ def recommend(date: str | None = None, top: int = 5) -> list[Slip]:
     for a, b in combinations(mlb, 2):
         if a.player == b.player or a.team != b.team:
             continue
+        # Pair history still gates -- it confirms these two actually appear in
+        # the same games -- but its MAGNITUDE is not used. Split-half r = 0.027
+        # (see pooled_same_team_lift): a pair's measured lift does not predict
+        # its own future lift, so trading on it was fitting the sample.
         pj = pair_joint(api, a, b)
-        if pj is None or pj[0] <= 1.02:
-            continue  # only stack pairs with measured positive lift
-        lift, n = pj
+        if pj is None:
+            continue                      # no shared history: not a real stack
+        measured, n = pj
+        lift, pooled_n = pooled_same_team_lift(api, a.stat, a.side, b.stat, b.side)
+        if lift <= 1.02:
+            continue      # this stat combination shows no pooled correlation
         third = next((t for t in third_pool
                       if t.team != a.team and t.player not in (a.player, b.player)), None)
         if not third:
             continue
-        pair_slip_lift = lift  # third leg independent
+        # The measured value is reported so an extreme pair is visible, and so
+        # the gap between it and the pooled value is obvious rather than hidden.
         slips.append(_mk_slip(
-            "team_stack_3", [a, b, third], pair_slip_lift, mult3,
-            f"team stack (lift {lift:.2f}x on {n} games) + independent third"))
+            "team_stack_3", [a, b, third], lift, mult3,
+            f"team stack (pooled lift {lift:.2f}x on {pooled_n} pair-games; "
+            f"this pair measured {measured:.2f}x on {n} but pair-specific "
+            f"lifts do not replicate) + independent third"))
 
     # --- C: cross-game 2-picks, pure mispricing (baseline) ---
     best = sorted(legs, key=lambda l: l.prob, reverse=True)[:8]
