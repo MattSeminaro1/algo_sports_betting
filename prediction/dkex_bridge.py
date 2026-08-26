@@ -38,8 +38,8 @@ import json
 import time
 from pathlib import Path
 
+from prediction.dkex_parse import DkexMarkets, parse_frame
 from shared.bus import Bus
-from shared.envelope import QUOTE, make
 
 HOST = "127.0.0.1"
 PORT = 8787
@@ -60,6 +60,8 @@ class DkexBridge:
         self.frames = 0
         self.published = 0
         self.clients = 0
+        self.parse_errors = 0
+        self.state = DkexMarkets()
         # Discovery bookkeeping: what kinds of traffic, from which endpoints.
         self.by_kind: collections.Counter = collections.Counter()
         self.by_url: collections.Counter = collections.Counter()
@@ -74,18 +76,21 @@ class DkexBridge:
             print(f"  capturing raw frames -> {path}")
         return self._fh
 
-    def _to_envelope(self, frame: dict):
-        """Captured frame -> Envelope, or None.
+    def _to_envelopes(self, frame: dict) -> list:
+        """Captured frame -> Envelopes (possibly none).
 
-        Intentionally minimal until the wire format is known. Returning None
-        for everything in capture mode is correct: publishing frames we cannot
-        interpret would put junk in the event log under a market_key we made up.
+        Most captured traffic is not market data -- geocomply pings, Datadog
+        RUM, sportradar widgets -- so returning [] is the common case.
         """
-        if not self.capture:
-            # Placeholder for the real parser, written once discovery tells us
-            # the field names. Kept explicit so the gap is obvious.
-            return None
-        return None
+        try:
+            return parse_frame(frame)
+        except Exception as e:
+            # A parser bug must not take down capture; the raw frame is still
+            # written to the discovery file and can be reprocessed later.
+            self.parse_errors += 1
+            if self.parse_errors <= 3:
+                print(f"  parse error ({type(e).__name__}: {str(e)[:100]})")
+            return []
 
     async def _handle(self, ws) -> None:
         self.clients += 1
@@ -111,9 +116,10 @@ class DkexBridge:
                         json.dumps(frame, separators=(",", ":")) + "\n")
                     self._fh.flush()
 
-                env = self._to_envelope(frame)
-                if env is not None and self.bus is not None:
-                    self.bus.publish(env)
+                for env in self._to_envelopes(frame):
+                    if self.bus is not None:
+                        self.bus.publish(env)
+                    self.state.apply(env)
                     self.published += 1
         except Exception as e:
             print(f"  extension connection error: {type(e).__name__}: {str(e)[:120]}")
@@ -133,6 +139,20 @@ class DkexBridge:
         print("  busiest endpoints:")
         for u, n in self.by_url.most_common(12):
             print(f"    {n:>6}  {u}")
+
+        print(f"\n  price updates parsed: {self.published}"
+              + (f"  ({self.parse_errors} parse errors)" if self.parse_errors else ""))
+        two = self.state.two_sided()
+        if two:
+            sp = sorted(o * 100 for _, _, o in two)
+            print(f"  two-way markets: {len(two)}   spread median "
+                  f"{sp[len(sp) // 2]:.1f}c  (min {sp[0]:.1f}c, max {sp[-1]:.1f}c)")
+            print("  tightest:")
+            for mid, sels, over in two[:6]:
+                sides = "  vs  ".join(
+                    f"{s['label']} {s['american']} ({s['implied'] * 100:.1f}%)"
+                    for s in sels)
+                print(f"    {over * 100:5.1f}c  {sides}")
 
     def close(self) -> None:
         if self._fh:
