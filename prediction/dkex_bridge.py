@@ -38,7 +38,8 @@ import json
 import time
 from pathlib import Path
 
-from prediction.dkex_parse import DkexMarkets, parse_frame
+from prediction.dkex_parse import (PRICE_REST_HOST, PRICE_WS_HOST, DkexMarkets,
+                                   parse_frame)
 from shared.bus import Bus
 
 HOST = "127.0.0.1"
@@ -62,6 +63,10 @@ class DkexBridge:
         self.clients = 0
         self.parse_errors = 0
         self.state = DkexMarkets()
+        # Counted separately so "extension isn't running" and "extension is
+        # running but the page isn't streaming prices" are distinguishable.
+        # Both look like zero prices, and they need opposite fixes.
+        self.price_frames = 0
         # Discovery bookkeeping: what kinds of traffic, from which endpoints.
         self.by_kind: collections.Counter = collections.Counter()
         self.by_url: collections.Counter = collections.Counter()
@@ -106,6 +111,8 @@ class DkexBridge:
 
                 self.by_kind[frame.get("kind", "?")] += 1
                 url = frame.get("url") or ""
+                if PRICE_WS_HOST in url or PRICE_REST_HOST in url:
+                    self.price_frames += 1
                 if url:
                     # Group by path, not full URL -- query strings explode the
                     # counts and hide the handful of endpoints that matter.
@@ -140,8 +147,17 @@ class DkexBridge:
         for u, n in self.by_url.most_common(12):
             print(f"    {n:>6}  {u}")
 
-        print(f"\n  price updates parsed: {self.published}"
+        print(f"\n  frames from price hosts: {self.price_frames} of {self.frames}")
+        print(f"  price updates parsed: {self.published}"
               + (f"  ({self.parse_errors} parse errors)" if self.parse_errors else ""))
+        if self.frames and not self.price_frames:
+            print("  >> Extension IS connected but the page never touched the")
+            print("     price feed. Open a game/markets view on DKeX and keep")
+            print("     that tab in the FOREGROUND -- Chrome throttles background")
+            print("     tabs and the app drops its price socket when idle.")
+        elif self.price_frames and not self.published:
+            print("  >> Price-host traffic arrived but nothing parsed -- the wire")
+            print("     format has probably changed. Inspect the capture file.")
         two = self.state.two_sided()
         if two:
             sp = sorted(o * 100 for _, _, o in two)
