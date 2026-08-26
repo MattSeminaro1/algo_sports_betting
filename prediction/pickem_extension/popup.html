@@ -1,0 +1,29 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <style>
+    body { font: 13px system-ui, sans-serif; width: 260px; margin: 0; padding: 12px; }
+    h1 { font-size: 13px; margin: 0 0 8px; }
+    .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+           margin-right: 6px; vertical-align: middle; background: #bbb; }
+    .on { background: #1a7f37; } .off { background: #cf222e; }
+    table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+    td { padding: 2px 0; }
+    td.n { text-align: right; font-variant-numeric: tabular-nums; }
+    .hint { margin-top: 10px; color: #555; line-height: 1.4; }
+    code { background: #f2f2f2; padding: 1px 3px; border-radius: 3px; }
+  </style>
+</head>
+<body>
+  <h1><span id="dot" class="dot"></span><span id="state">checking…</span></h1>
+  <table>
+    <tr><td>frames sent</td><td class="n" id="sent">–</td></tr>
+    <tr><td>buffered</td><td class="n" id="buffered">–</td></tr>
+    <tr><td>dropped</td><td class="n" id="dropped">–</td></tr>
+    <tr><td>reconnects</td><td class="n" id="connects">–</td></tr>
+  </table>
+  <div class="hint" id="hint"></div>
+  <script src="popup.js"></script>
+</body>
+</html>

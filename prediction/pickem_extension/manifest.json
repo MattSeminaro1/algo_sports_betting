@@ -1,0 +1,34 @@
+{
+  "manifest_version": 3,
+  "name": "PrizePicks Capture (read-only)",
+  "version": "0.1.0",
+  "description": "Observes the PrizePicks slip you are building and the entries you place, forwarding them to a local analysis process. Never builds or submits an entry.",
+  "permissions": ["storage"],
+  "host_permissions": ["http://127.0.0.1:8788/*"],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://app.prizepicks.com/*",
+        "https://*.prizepicks.com/*"
+      ],
+      "js": ["hook.js"],
+      "world": "MAIN",
+      "run_at": "document_start",
+      "all_frames": true
+    },
+    {
+      "matches": [
+        "https://app.prizepicks.com/*",
+        "https://*.prizepicks.com/*"
+      ],
+      "js": ["relay.js"],
+      "world": "ISOLATED",
+      "run_at": "document_start",
+      "all_frames": true
+    }
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "PrizePicks Capture"
+  }
+}
