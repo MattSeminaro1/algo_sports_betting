@@ -223,6 +223,19 @@ def _bump(counts: dict[str, int], key: str) -> None:
     counts[key] = counts.get(key, 0) + 1
 
 
+def _leg_placeable(player: str, smap: dict, now) -> bool:
+    """True when a leg on `player` can still be tapped into the app.
+
+    Deliberately mirrors _apply_locks' rule (missing from the board, or the
+    game already started), so a lineup ranked with this cannot be deleted
+    later for a reason that was visible while ranking.
+    """
+    t = smap.get(name_key(player))
+    if t is None:                     # not on today's board -> nothing to tap
+        return False
+    return (t - now).total_seconds() / 60.0 > 1
+
+
 # Leagues where the player's participation is NOT confirmed at report time
 # (soccer lineups post ~1h pre-match, esports rosters can sub, etc.) -> a leg
 # can void/refund if the player doesn't play. Not a loss, but it wrecks a
@@ -886,6 +899,20 @@ def section_promos(date: str) -> str:
     api = MLBStats()
     book_legs = _third_leg_pool(date)
 
+    # Rank promo lineups on partners that can still be PLACED. Partners used to
+    # come straight from the pool, so a flash whose best partner's game had
+    # already started produced a top candidate that _apply_locks then deleted.
+    # Because only cands[0] is registered as a Play, that removed the WHOLE
+    # flash from TOP PLAYS -- and so from the phone push -- even when a live
+    # partner was available. On 2026-08-25 that buried Paul Skenes (flash 6 ->
+    # 3.5 K, model p=0.89) behind a Bobby Witt leg whose game began at 6:07 PM,
+    # while a guessed-0.75 flash ranked first. Filtering here also stops the
+    # printed lineups from advertising legs that can no longer be tapped.
+    smap = _start_map()
+    if smap:  # empty map = board has no start times; don't filter on nothing
+        now = datetime.datetime.now(datetime.timezone.utc)
+        book_legs = [l for l in book_legs if _leg_placeable(l.player, smap, now)]
+
     for fl in flashes:
         name = fl["player_display_name"]
         league = fl.get("league")
@@ -1114,9 +1141,14 @@ def _build_report() -> None:
     report = "\n".join(parts)
     out = REPORTS / f"daily_{today}.txt"
     out.write_text(report, encoding="utf-8")
+    # Push BEFORE printing. The phone summary is the only part of this run the
+    # user actually sees, and printing is the fragile step: stdout is a
+    # redirected log file under run_daily.cmd, so one un-encodable player name
+    # kills the process (2026-08-25, "Laura Juskaite"). Printing must never be
+    # able to swallow the notification.
+    _notify_phone(today, concentration)
     print(report)
     print(f"\nSaved -> {out}")
-    _notify_phone(today, concentration)
 
 
 def _dedupe_plays(plays: list[Play]) -> list[Play]:
