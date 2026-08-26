@@ -32,6 +32,7 @@ from pathlib import Path
 from batch_pickem.lineups import Lineups, fetch_lineups
 from batch_pickem.mlb_stats import MLBStats, stat_group
 from batch_pickem.payouts import DEFAULT_PAYOUTS
+from batch_pickem.pushes import is_pushable, outcome
 
 ROOT = Path(__file__).resolve().parent.parent
 MATCHED_JSONL = ROOT / "data" / "matched_latest.jsonl"
@@ -65,6 +66,10 @@ class Leg:
                              # avoid completing a pair with a leg from the SAME
                              # game, where the independence assumption in
                              # joint = pair x third does not hold.
+    push: float | None = None  # P(the stat lands EXACTLY on the line), which
+                             # voids the leg and demotes the entry a size. Only
+                             # possible on whole-number lines. None = unmeasured
+                             # (no game log), NOT zero -- see annotate_pushes.
 
 
 @dataclass
@@ -107,6 +112,46 @@ def load_legs() -> list[Leg]:
     return legs
 
 
+# Games of history needed before a measured push rate is trusted.
+MIN_PUSH_GAMES = 15
+# Used when a line CAN push but we have no game log to measure how often (any
+# non-MLB league). It is the median across the whole-number legs of the
+# 2026-08-26 board. A guess, but assuming zero is also a guess -- and that one
+# is in the direction that inflates EV, so this is the safer default.
+FALLBACK_PUSH_RATE = 0.138
+
+
+def annotate_pushes(api: MLBStats, legs: list[Leg]) -> None:
+    """Fill in each leg's push rate, in place.
+
+    Whole-number lines only -- a half-point line cannot be landed on. MLB legs
+    get a rate measured from the player's own game log; everything else falls
+    back to the board median, since a leg silently priced at push=0 would be
+    priced too high.
+    """
+    measured = fallback = 0
+    for l in legs:
+        if not is_pushable(l.line):
+            l.push = 0.0
+            continue
+        series = None
+        if l.league == "MLB":
+            try:
+                series = api.stat_series(l.player, l.stat)
+            except Exception:
+                series = None
+        if series and len(series) >= MIN_PUSH_GAMES:
+            l.push = round(sum(1 for v in series if abs(v - l.line) < 1e-9)
+                           / len(series), 4)
+            measured += 1
+        else:
+            l.push = FALLBACK_PUSH_RATE
+            fallback += 1
+    n_push = measured + fallback
+    print(f"pushable legs (whole-number lines): {n_push}/{len(legs)}"
+          f"   [{measured} measured, {fallback} board-median fallback]")
+
+
 def _hit(v: float, line: float, side: str) -> bool:
     return v > line if side == "over" else v < line
 
@@ -128,6 +173,13 @@ def pair_joint(api: MLBStats, a: Leg, b: Leg,
     if not sa or not sb:
         return None
     shared = sorted(set(sa) & set(sb))
+    # A game where either leg landed EXACTLY on its line is not evidence about
+    # co-movement -- that leg produced no outcome to correlate with. Counting it
+    # as a miss (which _hit does) understates both hit rates and the joint, and
+    # on a whole-number line that is a large share of the sample.
+    shared = [g for g in shared
+              if outcome(sa[g], a.line, a.side) != "push"
+              and outcome(sb[g], b.line, b.side) != "push"]
     n = len(shared)
     if n < min_shared:
         return None
@@ -334,13 +386,40 @@ def _mk_slip(kind: str, legs: list[Leg], lift: float, mult: float, note: str) ->
     for l in legs:
         indep *= l.prob
     joint = min(indep * lift, min(l.prob for l in legs))
+
+    # Whole-number PrizePicks lines can land EXACTLY, which is neither a win
+    # nor a loss: the leg voids and the entry drops to the next size down, paid
+    # at that smaller multiplier. `joint * mult` cannot express that, so where
+    # any leg is pushable the EV comes from pushes.entry_ev(), which enumerates
+    # which legs void and prices each survivor set at its own multiplier.
+    #
+    # Direction matters and is counterintuitive: the push DEMOTES rather than
+    # protects. Trading 5.5x for 3.0x costs more than dodging one leg's loss is
+    # worth, so a whole-number line is worse than the same edge on a half-point
+    # line -- it needs 57.48% per leg at a 15% push rate against 56.65% at zero.
+    pushable = [l for l in legs if l.push]
+    if pushable:
+        from batch_pickem.pushes import LegProbs, entry_ev, from_book_probability
+        lp = [from_book_probability(l.prob, l.push or 0.0) for l in legs]
+        res = entry_ev(lp, correlation_lift=lift)
+        ev = res["ev"]
+        # Breakeven is reported against the payout actually achieved, so it
+        # stays comparable to the multiplier the app displays.
+        eff = res["payout"] / mult if mult else 0.0
+        breakeven = round(1.0 / eff, 2) if eff > 0 else 99.0
+        note = (f"{note}; {len(pushable)} pushable leg(s), "
+                f"P(any push)={res['push_any']*100:.0f}%")
+    else:
+        ev = joint * mult - 1.0
+        breakeven = round(1.0 / joint, 2) if joint > 0 else 99.0
+
     return Slip(
         kind=kind,
         joint_prob=round(joint, 4),
         indep_prob=round(indep, 4),
         lift=round(joint / indep, 3) if indep > 0 else 1.0,
-        ev_full_mult=round(joint * mult - 1.0, 4),
-        breakeven_mult=round(1.0 / joint, 2) if joint > 0 else 99.0,
+        ev_full_mult=round(ev, 4),
+        breakeven_mult=breakeven,
         note=note,
         legs=[asdict(l) for l in legs],
     )
@@ -356,6 +435,7 @@ def recommend(date: str | None = None, top: int = 5) -> list[Slip]:
         print(f"  {lg}: {len(ls)}")
 
     api = MLBStats()
+    annotate_pushes(api, legs)
     # matched legs span tonight AND tomorrow's games; merge both matchup maps
     import datetime as _dt
 

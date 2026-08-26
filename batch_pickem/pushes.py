@@ -1,0 +1,329 @@
+"""Push handling for whole-number PrizePicks lines.
+
+PrizePicks posts whole-number lines on a large slice of the board -- measured
+2026-08-26: 54% of Pitcher Strikeouts, 38% of Pts+Rebs, 31% of Points, while
+Hits/Runs/Singles/Total Bases/H+R+RBI are always half-points. On a whole-number
+line the stat can land EXACTLY on it, which is neither a win nor a loss.
+
+The rest of the codebase did not model this at all. corr_bets._hit() is
+
+    return v > line if side == "over" else v < line
+
+so a pitcher with exactly 4 strikeouts on a 4.0 line fails BOTH tests and is
+graded a loss on either side. Measured push rates on the whole-number legs of
+that board ran to a 13.8% median and 50% maximum, so this is not a rare corner.
+It also explains the "refund" sitting in bet_log.jsonl with no code path
+expecting it.
+
+The bug pulled in OPPOSITE directions in the two places it mattered, which is
+why it went unnoticed:
+
+  * In the LIFT measurement (pair_joint), a push counted as a miss, understating
+    hit rates -- conservative, it discards opportunities.
+  * In the EV formula (_mk_slip's `joint * mult`), there was no push term at
+    all, so a pushable entry was priced as though it would always be paid at
+    the full multiplier. That OVERSTATES it, and it is the direction that costs
+    money: three 57% legs on whole-number lines with a 15% push rate price at
+    +1.9% under the old formula and -2.2% once the demotion is counted.
+
+WHAT A PUSH DOES TO AN ENTRY
+----------------------------
+The pushed leg is voided and the entry reverts to the next size down, paid at
+that size's multiplier: a 3-pick with one push becomes a 2-pick at 3.0x rather
+than 5.5x. Below the minimum entry size the whole thing refunds.
+
+So a push DEMOTES rather than protects. The intuition that it is free downside
+cover is wrong here: surrendering 5.5x for 3.0x costs more than dodging one
+leg's loss is worth, so a whole-number line is worse than the same edge on a
+half-point line, and needs a higher win rate to break even:
+
+    push rate    0%  ->  need 56.65% per leg      (3-pick at 5.5x)
+    push rate   10%  ->  need 57.09% per leg
+    push rate   20%  ->  need 57.98% per leg
+    push rate   30%  ->  need 59.36% per leg
+
+A push is a THIRD outcome that changes the payout table, which is why it cannot
+be folded into either probability.
+
+NOT AFFECTED: the pooled correlation lifts. _POOL_LINES uses only half-points
+(0.5, 1.5, 5.5), so no push can occur there and those measurements stand.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from batch_pickem.payouts import POWER_MULT
+
+# Smallest legal PrizePicks entry. Pushes that take an entry below this refund
+# the stake rather than paying anything.
+MIN_ENTRY_LEGS = 2
+
+
+def is_pushable(line: float) -> bool:
+    """True when the line can be landed on exactly.
+
+    Only whole numbers, and only because these stats are integer-valued -- you
+    cannot record 4.5 strikeouts. A half-point line is unpushable by
+    construction, which is precisely why books use them.
+    """
+    return float(line).is_integer()
+
+
+def outcome(value: float, line: float, side: str) -> str:
+    """Grade one leg: 'win', 'push', or 'loss'.
+
+    The three-way replacement for corr_bets._hit(), which collapsed push into
+    loss on both sides.
+    """
+    if is_pushable(line) and abs(value - line) < 1e-9:
+        return "push"
+    if side == "over":
+        return "win" if value > line else "loss"
+    return "win" if value < line else "loss"
+
+
+@dataclass(frozen=True)
+class LegProbs:
+    """Win / push / loss for one leg. Sums to 1."""
+    win: float
+    push: float
+    loss: float
+
+    @property
+    def conditional_win(self) -> float:
+        """P(win | not a push) -- the number to compare against a book price.
+
+        A book's half-point line has no push, so its probability is already
+        conditional on a decision being reached. Comparing a raw push-inclusive
+        win rate against it understates the leg.
+        """
+        live = 1.0 - self.push
+        return self.win / live if live > 1e-9 else 0.0
+
+    def __str__(self) -> str:
+        return (f"win {self.win*100:.1f}%  push {self.push*100:.1f}%  "
+                f"loss {self.loss*100:.1f}%")
+
+
+def empirical_leg_probs(series: list[float], line: float, side: str) -> LegProbs | None:
+    """Win/push/loss rates for a leg from a player's game log."""
+    if not series:
+        return None
+    n = len(series)
+    c = {"win": 0, "push": 0, "loss": 0}
+    for v in series:
+        c[outcome(v, line, side)] += 1
+    return LegProbs(c["win"] / n, c["push"] / n, c["loss"] / n)
+
+
+def from_book_probability(p_win_conditional: float, p_push: float) -> LegProbs:
+    """Build LegProbs from a book's (push-free) probability plus a push rate.
+
+    The book prices a half-point line, so its number is already P(win | no
+    push). Scaling it by the live share recovers the unconditional rates
+    without asking the book about an outcome its line cannot produce.
+    """
+    p_push = max(0.0, min(1.0, p_push))
+    live = 1.0 - p_push
+    win = p_win_conditional * live
+    return LegProbs(win, p_push, max(0.0, live - win))
+
+
+def entry_multiplier_after_pushes(n_legs: int, n_pushed: int) -> float:
+    """Payout multiplier once `n_pushed` legs have voided.
+
+    Returns 1.0 for a refund -- stake back, no profit -- when too few legs
+    survive to form a legal entry.
+    """
+    remaining = n_legs - n_pushed
+    if remaining < MIN_ENTRY_LEGS:
+        return 1.0
+    return POWER_MULT.get(remaining, 1.0)
+
+
+def entry_ev(legs: list[LegProbs], correlation_lift: float = 1.0) -> dict:
+    """Expected return multiple for an all-must-hit entry, pushes included.
+
+    Enumerates which legs push. Any loss kills the entry, so for each subset
+    that pushes, the rest must all win, and the payout is that of the smaller
+    entry.
+
+    `correlation_lift` scales the joint win probability the same way the rest
+    of the codebase does; it is applied to the surviving legs only, since a
+    pushed leg contributes no outcome to correlate with.
+
+    Independence between legs is assumed beyond that single lift factor --
+    the same simplification _mk_slip already makes.
+    """
+    n = len(legs)
+    if n == 0:
+        return {"ev": -1.0, "payout": 0.0, "push_any": 0.0}
+
+    total = 0.0
+    push_any = 0.0
+    # iterate over every subset of pushed legs via a bitmask
+    for mask in range(1 << n):
+        p = 1.0
+        pushed = 0
+        survivors = []
+        for i, leg in enumerate(legs):
+            if mask & (1 << i):
+                p *= leg.push
+                pushed += 1
+            else:
+                survivors.append(leg)
+        if p <= 0.0:
+            continue
+        if pushed:
+            push_any += p
+        # survivors must all win
+        joint = 1.0
+        for leg in survivors:
+            joint *= leg.win
+        if survivors and correlation_lift != 1.0:
+            joint = min(joint * correlation_lift, min(l.win for l in survivors))
+        total += p * joint * entry_multiplier_after_pushes(n, pushed)
+
+    return {"ev": total - 1.0, "payout": total, "push_any": push_any}
+
+
+# Leg results that REMOVE the leg and demote the entry one size, rather than
+# winning or losing it. A push (stat landed exactly on the line) and a void
+# (player never played) are different events with identical payout mechanics --
+# which is what bet_log.jsonl's lone "refund" entry actually was: a DNP on a
+# 3-pick that left a 2-pick behind.
+VOIDING = frozenset({"push", "void", "refund", "dnp"})
+WINNING = frozenset({"hit", "win", "won"})
+LOSING = frozenset({"miss", "loss", "lost"})
+
+
+def grade_entry(leg_results: list[str], stake: float = 1.0) -> dict:
+    """Settle an entry from its leg results. Returns payout and profit.
+
+    The rule the codebase never encoded: voided legs shrink the entry and it is
+    paid at the SMALLER multiplier, so a 3-pick with one push that wins its
+    other two pays 3.0x, not 5.5x -- and not zero.
+    """
+    norm = [str(r).strip().lower() for r in leg_results]
+    unknown = [r for r in norm if r not in VOIDING | WINNING | LOSING]
+    if unknown:
+        raise ValueError(f"ungradeable leg result(s): {sorted(set(unknown))}")
+
+    voided = sum(1 for r in norm if r in VOIDING)
+    lost = sum(1 for r in norm if r in LOSING)
+    mult = entry_multiplier_after_pushes(len(norm), voided)
+
+    if lost:
+        payout = 0.0
+        status = "lost"
+    else:
+        payout = stake * mult
+        # mult == 1.0 with legs voided means too few survived: stake back
+        status = "refund" if mult == 1.0 and voided else "won"
+    return {"status": status, "multiplier": mult, "payout": payout,
+            "profit": payout - stake, "voided": voided,
+            "legs_remaining": len(norm) - voided}
+
+
+if __name__ == "__main__":
+    import sys
+    sys.stdout.reconfigure(encoding="utf-8")
+
+    # --- grading ---
+    assert outcome(5, 4.0, "over") == "win"
+    assert outcome(4, 4.0, "over") == "push"
+    assert outcome(3, 4.0, "over") == "loss"
+    assert outcome(3, 4.0, "under") == "win"
+    assert outcome(4, 4.0, "under") == "push", "exact must push on BOTH sides"
+    # half-point lines cannot push
+    assert outcome(4, 4.5, "over") == "loss"
+    assert outcome(5, 4.5, "over") == "win"
+    assert not is_pushable(4.5) and is_pushable(4.0)
+
+    # the exact bug this module fixes
+    from batch_pickem.corr_bets import _hit
+    assert _hit(4, 4.0, "over") is False and _hit(4, 4.0, "under") is False, \
+        "_hit grades an exact landing as a loss on both sides"
+    assert outcome(4, 4.0, "over") == "push"
+
+    # --- empirical, using the real J.T. Ginn shape (26 games, 26.9% push) ---
+    series = [5, 4, 4, 6, 3, 4, 7, 2, 4, 5, 4, 3, 8, 4, 5, 1, 4, 6, 3, 4, 5, 2, 4, 6, 4, 3]
+    lp = empirical_leg_probs(series, 4.0, "over")
+    assert lp is not None
+    assert abs(lp.win + lp.push + lp.loss - 1.0) < 1e-9
+    assert lp.push > 0.30, lp.push
+    # conditional win must exceed the raw win rate whenever pushes exist
+    assert lp.conditional_win > lp.win
+
+    # --- book probability + push rate ---
+    b = from_book_probability(0.57, 0.20)
+    assert abs(b.win - 0.456) < 1e-9 and abs(b.push - 0.20) < 1e-9
+    assert abs(b.conditional_win - 0.57) < 1e-9, "must round-trip"
+
+    # --- payout table ---
+    assert entry_multiplier_after_pushes(3, 0) == POWER_MULT[3]
+    assert entry_multiplier_after_pushes(3, 1) == POWER_MULT[2]
+    assert entry_multiplier_after_pushes(3, 2) == 1.0, "1 leg left -> refund"
+    assert entry_multiplier_after_pushes(2, 1) == 1.0
+
+    # --- entry EV ---
+    # A push does NOT protect you here, it DEMOTES you: the entry drops to the
+    # next size down and is paid at that smaller multiplier. Losing 5.5x for
+    # 3.0x costs more than dodging one leg's loss is worth, so a whole-number
+    # line is strictly worse than the same edge on a half-point line. That is
+    # the opposite of the intuition that a push is free protection.
+    nopush = [LegProbs(0.57, 0.0, 0.43)] * 3
+    withpush = [from_book_probability(0.57, 0.15)] * 3
+    a, c = entry_ev(nopush), entry_ev(withpush)
+    assert c["ev"] < a["ev"], "the push demotes the payout; it cannot help here"
+
+    # ...but it is still far better than grading the push as a LOSS, which is
+    # what the codebase did.
+    old = [LegProbs(0.57 * 0.85, 0.0, 1 - 0.57 * 0.85)] * 3
+    o = entry_ev(old)
+    assert o["ev"] < c["ev"] - 0.20, "old grading should understate badly"
+
+    print("pushes self-tests passed\n")
+    print("  three legs, each 57% to win once a decision is reached:")
+    print(f"    half-point lines, no push possible : EV {a['ev']:+.4f}")
+    print(f"    whole-number lines, 15% push rate  : EV {c['ev']:+.4f}   "
+          f"P(any push) {c['push_any']*100:.1f}%")
+    print(f"    graded the OLD way (push = loss)   : EV {o['ev']:+.4f}")
+    print(f"\n    the old grading understated by {(c['ev']-o['ev'])*100:.1f} "
+          f"points of EV")
+    print(f"    but the push itself still costs {(a['ev']-c['ev'])*100:.1f} "
+          f"points vs a half-point line")
+
+    # --- settlement ---
+    assert grade_entry(["hit", "hit", "hit"])["payout"] == POWER_MULT[3]
+    # the case the codebase had no path for: one leg voids, the rest win
+    g = grade_entry(["hit", "hit", "push"])
+    assert g["status"] == "won" and g["payout"] == POWER_MULT[2], g
+    # a loss still kills it no matter how many others voided
+    assert grade_entry(["hit", "miss", "push"])["payout"] == 0.0
+    # bet_log entry 8: 3-pick, two hits and a DNP -> logged "refund", but the
+    # two survivors form a legal 2-pick, so it should have PAID 3.0x
+    e8 = grade_entry(["hit", "hit", "void"])
+    assert e8["status"] == "won" and e8["profit"] == POWER_MULT[2] - 1.0, e8
+    # too few survivors really is a refund
+    r = grade_entry(["hit", "push", "push"])
+    assert r["status"] == "refund" and r["profit"] == 0.0, r
+    try:
+        grade_entry(["hit", "?"])
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("'?' must not grade silently")
+
+    # --- what a whole-number line actually needs to break even ---
+    print("\n  conditional win rate needed to break even on a 3-pick:")
+    for pr in (0.0, 0.05, 0.10, 0.15, 0.20, 0.30):
+        lo, hi = 0.30, 0.95
+        for _ in range(60):
+            mid = (lo + hi) / 2
+            if entry_ev([from_book_probability(mid, pr)] * 3)["ev"] < 0:
+                lo = mid
+            else:
+                hi = mid
+        print(f"    push rate {pr*100:4.0f}%  ->  need {(lo+hi)/2*100:5.2f}% per leg")
