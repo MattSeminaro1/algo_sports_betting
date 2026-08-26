@@ -18,11 +18,22 @@
   const BRIDGE = "ws://127.0.0.1:8787";
   const MAX_BUFFER = 5000;      // frames held while disconnected
 
+  // Market data expires. On 2026-08-26 a series of bridge restarts left this
+  // buffer holding ~40 minutes of quotes, and flushing them on reconnect made
+  // a 12:51 price look current at 13:15 -- which read downstream as a 7-cent
+  // gap against Kalshi that did not exist. A stale price is worse than no
+  // price, because absence is obvious and staleness is not.
+  //
+  // Frames older than this are dropped rather than delivered. The bridge still
+  // records what it receives; it simply never receives quotes that expired
+  // while it was down.
+  const MAX_BUFFER_AGE_MS = 30000;
+
   let sock = null;
   let connected = false;
   let backoff = 1000;
   const buffer = [];
-  const stats = { sent: 0, buffered: 0, dropped: 0, connects: 0 };
+  const stats = { sent: 0, buffered: 0, dropped: 0, expired: 0, connects: 0 };
 
   function publishStats() {
     try {
@@ -43,14 +54,25 @@
       connected = true;
       backoff = 1000;
       stats.connects += 1;
-      // Drain anything captured before the bridge was up. Ordering is kept:
-      // these were observed first, so they must be delivered first.
+      // Drain what was captured while the bridge was down -- but only what is
+      // still current. Ordering is kept among survivors: they were observed in
+      // this order, so they must be delivered in it.
+      const cutoff = Date.now() - MAX_BUFFER_AGE_MS;
+      let expired = 0;
       while (buffer.length && sock.readyState === WebSocket.OPEN) {
-        sock.send(buffer.shift());
+        const item = buffer.shift();
+        if (item.ts < cutoff) {
+          expired += 1;
+          continue;
+        }
+        sock.send(item.line);
         stats.sent += 1;
       }
+      stats.expired += expired;
+      stats.buffered = buffer.length;
       publishStats();
-      console.log("[dkex-capture] bridge connected");
+      console.log("[dkex-capture] bridge connected" +
+                  (expired ? ` (dropped ${expired} expired frames)` : ""));
     });
 
     sock.addEventListener("close", () => {
@@ -88,15 +110,19 @@
       return;
     }
 
+    // Buffered entries carry their capture time so expiry can be judged on
+    // flush -- the raw frame's own `ts`, not when we happened to queue it.
+    const item = { ts: (d && d.ts) || Date.now(), line };
+
     if (connected && sock && sock.readyState === WebSocket.OPEN) {
       try {
         sock.send(line);
         stats.sent += 1;
       } catch (_) {
-        buffer.push(line);
+        buffer.push(item);
       }
     } else if (buffer.length < MAX_BUFFER) {
-      buffer.push(line);
+      buffer.push(item);
       stats.buffered = buffer.length;
     } else {
       // Bounded so a long outage cannot grow the tab's memory without limit.

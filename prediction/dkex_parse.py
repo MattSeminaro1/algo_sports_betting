@@ -48,6 +48,12 @@ PRICE_REST_HOST = "sportsbook-nash.draftkings.com"
 
 UNICODE_MINUS = "−"
 
+# A genuine two-way market's implied probabilities sum to just over 1.00 -- the
+# excess is the overround. Bounds are generous on the high side because a
+# briefly stale side can widen it, and tight on the low side because anything
+# under 1.00 would be arbitrage and is far more likely to be bad data.
+TWO_WAY_MIN, TWO_WAY_MAX = 0.98, 1.15
+
 
 def normalize_american(s: Any) -> str | None:
     """'−144' (U+2212) -> '-144'. Returns None when absent."""
@@ -76,6 +82,26 @@ def _parse_iso(ts: Any) -> float | None:
         return None
 
 
+def market_id_from_selection(sel_id: str) -> str:
+    """Recover the market id embedded in a selection id.
+
+    Selection ids look like `0QA363693995#2260119931_13L84240Q1...`, where the
+    digits between the `0QA` prefix and the `#` are the market id -- verified
+    against records that carried `marketId` explicitly.
+
+    This matters because DKeX's in-play deltas OMIT marketId (observed
+    2026-08-26, TB @ DET). Without recovering it, every streamed selection has
+    a blank market and nothing can ever be paired into a two-way market, even
+    though both sides are arriving.
+    """
+    if not sel_id:
+        return ""
+    head = sel_id.split("#", 1)[0]
+    if head.startswith("0QA"):
+        head = head[3:]
+    return head if head.isdigit() else ""
+
+
 def selection_payload(sel: dict) -> dict | None:
     """One selection -> price payload, or None if it carries no usable price."""
     true_odds = sel.get("trueOdds")
@@ -91,7 +117,9 @@ def selection_payload(sel: dict) -> dict | None:
     disp = sel.get("displayOdds") or {}
     participants = sel.get("participants") or []
     return {
-        "market_id": str(sel.get("marketId") or ""),
+        # Fall back to the id-embedded market when the delta omits marketId.
+        "market_id": (str(sel.get("marketId") or "")
+                      or market_id_from_selection(str(sel.get("id") or ""))),
         "label": sel.get("label"),
         "outcome_type": sel.get("outcomeType"),
         "true_odds": true_odds,
@@ -208,13 +236,33 @@ class DkexMarkets:
         self.updated: dict[str, float] = {}
 
     def apply(self, env: Envelope) -> None:
+        """Merge an update into state -- do NOT replace.
+
+        DKeX's socket sends PARTIAL updates: a price tick carries the selection
+        id and new odds but omits static fields. Observed live on 2026-08-26
+        during TB @ DET, where in-play updates arrived with outcomeType and
+        marketId absent, while the pre-game REST snapshot had carried both.
+
+        Replacing wholesale wiped those fields on the first tick, so two_sided()
+        could never pair a market again and the game silently vanished from the
+        readout while frames kept flowing. Merging keeps whatever the fuller
+        message established and lets each update change only what it carries.
+        """
         if env.venue != VENUE:
             return
         if env.payload.get("removed"):
             self.selections.pop(env.venue_id, None)
             self.updated.pop(env.venue_id, None)
             return
-        self.selections[env.venue_id] = env.payload
+        existing = self.selections.get(env.venue_id)
+        if existing is None:
+            self.selections[env.venue_id] = dict(env.payload)
+        else:
+            # None means "not in this message", never "cleared" -- these fields
+            # are static per selection, so absence carries no information.
+            merged = dict(existing)
+            merged.update({k: v for k, v in env.payload.items() if v is not None})
+            self.selections[env.venue_id] = merged
         self.updated[env.venue_id] = env.ingest_ts
 
     def markets(self) -> dict[str, list[dict]]:
@@ -233,15 +281,23 @@ class DkexMarkets:
         them is meaningless -- that produced a nonsense -95c "spread" in the
         first analysis pass.
         """
-        PAIRS = ({"Home", "Away"}, {"Over", "Under"}, {"Yes", "No"})
         out = []
         for mid, sels in self.markets().items():
             if len(sels) != 2:
                 continue
-            types = {s.get("outcome_type") for s in sels}
-            if not any(types == p for p in PAIRS):
-                continue
             total = sum(s["implied"] for s in sels)
+            # Judge by the SHAPE OF THE PRICES, not by outcome_type. In-play
+            # deltas omit outcomeType entirely, so a type-based rule silently
+            # drops every live market -- which is exactly what hid TB @ DET on
+            # 2026-08-26 while both sides were arriving.
+            #
+            # Two complementary sides of a two-way market sum to just over 1.00
+            # (the overround IS that excess). A player's "1+ HR" and "2+ HR"
+            # sit under one market and sum to ~0.05, and a stale/mis-tagged
+            # pair can sum to 1.8 -- both are excluded by the same test, which
+            # is what the old outcome_type rule was really approximating.
+            if not (TWO_WAY_MIN <= total <= TWO_WAY_MAX):
+                continue
             out.append((mid, sels, total - 1.0))
         return sorted(out, key=lambda x: x[2])
 
@@ -309,7 +365,38 @@ if __name__ == "__main__":
 
     st.apply(changed)                     # S_HOME reprices 1.694915 -> 1.8
     assert len(st.selections) == 2, "reprice must replace, not add a third side"
-    assert abs(st.two_sided()[0][2] - (1 / 1.8 + 1 / 2.380952 - 1)) < 1e-9
+    # 1/1.8 + 1/2.380952 = 0.9756 -- BELOW 1.0, which is arbitrage and cannot
+    # happen in a real market, so the plausibility check rejects it. That is
+    # correct behaviour; the synthetic reprice was the unrealistic part.
+    assert st.two_sided() == [], "a sub-1.00 sum must be rejected as impossible"
+
+    # A realistic reprice keeps the pair intact.
+    st.apply(make(VENUE, QUOTE, "S_HOME", {"market_id": "M1", "label": "LA Angels",
+                                           "outcome_type": "Home", "true_odds": 1.65,
+                                           "implied": 1 / 1.65}))
+    assert len(st.two_sided()) == 1
+    assert abs(st.two_sided()[0][2] - (1 / 1.65 + 1 / 2.380952 - 1)) < 1e-9
+
+    # --- market id recovered from the selection id ---
+    assert market_id_from_selection("0QA363693995#2260119931_13L84240Q1") == "363693995"
+    assert market_id_from_selection("363970060#123") == "363970060"
+    assert market_id_from_selection("garbage") == ""
+    assert market_id_from_selection("") == ""
+
+    # --- UNTYPED in-play deltas must still pair (the TB @ DET case) ---
+    # Live updates omit outcomeType AND marketId; only the id carries the link.
+    live = DkexMarkets()
+    for sid, odds, label in (("0QA363970060#1_x", 1.515152, "TB Rays"),
+                             ("0QA363970060#2_x", 2.857143, "DET Tigers")):
+        live.apply(make(VENUE, QUOTE, sid, {
+            "market_id": market_id_from_selection(sid), "label": label,
+            "outcome_type": None, "points": None,
+            "true_odds": odds, "implied": 1 / odds, "american": None,
+            "participant": label}))
+    ts_live = live.two_sided()
+    assert len(ts_live) == 1, f"untyped live pair must still pair: {ts_live}"
+    assert ts_live[0][0] == "363970060", ts_live[0][0]
+    assert abs(ts_live[0][2] - 0.01) < 0.002, ts_live[0][2]
 
     # Milestone-style pairs are not two-sided and must be excluded.
     st2 = DkexMarkets()
