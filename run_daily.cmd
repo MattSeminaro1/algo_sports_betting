@@ -22,6 +22,14 @@ REM not" -- a headless-looking visit poisons .browser_profile with a captcha.
 cd /d "%~dp0"
 if not exist "data\logs" mkdir "data\logs"
 
+REM stdout is redirected to the log below, so Python picks the LOCALE encoding
+REM (cp1252) for it, not UTF-8. Player names routinely carry characters cp1252
+REM cannot encode -- "Laura Juskaite" with the Lithuanian diacritics broke the
+REM 2026-08-25 run -- and printing the report then dies with UnicodeEncodeError
+REM AFTER the report file is written but BEFORE the ntfy push, so the run looks
+REM silently skipped. Force UTF-8 on the redirected streams.
+set PYTHONIOENCODING=utf-8
+
 for /f %%d in ('powershell -NoProfile -Command "Get-Date -Format yyyy-MM-dd"') do set DAY=%%d
 
 echo ================================================================ >> "data\logs\daily_%DAY%.log"
