@@ -212,6 +212,25 @@ class ParlayClient:
                   f"incomplete. Narrow by markets= to recover the rest.")
         return rows
 
+    def game_lines(self, sport_key: str, markets: str = "h2h",
+                   bookmakers: str | None = None) -> list[dict]:
+        """Moneyline / spread / total quotes across every book. 1 credit.
+
+        Far cheaper than /props (3 credits per book) because one call returns
+        every bookmaker at once, so polling this through a slate is affordable.
+
+        GOTCHA: passing regions= alongside bookmakers= silently returns ZERO
+        events -- no error, just an empty list. Neither is needed here, so
+        neither is sent.
+
+        Returns the raw event list; prices are DECIMAL odds.
+        """
+        params: dict[str, Any] = {"markets": markets}
+        if bookmakers:
+            params["bookmakers"] = bookmakers
+        data, _ = self._get(f"/sports/{sport_key}/odds", **params)
+        return data if isinstance(data, list) else []
+
     def props_multi(self, sport_key: str,
                     books: list[str] | None = None) -> list[dict]:
         """Prop rows across the consensus books. 3 credits PER BOOK.
@@ -229,6 +248,34 @@ class ParlayClient:
             if rows:
                 out.extend(rows)
         return out
+
+
+def h2h_quotes(event: dict) -> tuple[str, str, dict[str, tuple[float, float]]]:
+    """One /odds event -> (team_a, team_b, {book: (dec_a, dec_b)}).
+
+    Shaped for shared.fairvalue.consensus(). Books quoting only one side are
+    dropped: a one-sided price cannot be devigged, only guessed at, and a guess
+    in a consensus is worse than an absence.
+    """
+    home = event.get("home_team") or ""
+    away = event.get("away_team") or ""
+    out: dict[str, tuple[float, float]] = {}
+    for bm in event.get("bookmakers") or []:
+        key = bm.get("key")
+        if not key:
+            continue
+        for mk in bm.get("markets") or []:
+            if mk.get("key") != "h2h":
+                continue
+            prices = {o.get("name"): o.get("price")
+                      for o in (mk.get("outcomes") or [])}
+            a, b = prices.get(away), prices.get(home)
+            if a and b:
+                try:
+                    out[key] = (float(a), float(b))
+                except (TypeError, ValueError):
+                    pass
+    return away, home, out
 
 
 def normalize_market(market_key: str, line: float | None) -> str | None:
