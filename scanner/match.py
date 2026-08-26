@@ -210,7 +210,13 @@ def match_board(
                 pp_is_discounted=bool(row.get("is_discounted")),
                 book_line=chosen_point,
                 line_match=(chosen_point == pp_line),
-                n_books=len(books),
+                # DISTINCT books, not price quotes. _consensus_at_line appends
+                # one entry per quote, and a book can quote the same point
+                # twice, so len(books) overcounted: on 2026-08-25, 44 of 2027
+                # rows claiming "3+ books" had only 2 distinct ones. That is
+                # the exact threshold _confidence() gates HIGH on, so the
+                # inflation showed up as a false trust label on the report.
+                n_books=len(set(books)),
                 fair_prob_over=round(p_over, 4),
                 fair_prob_under=round(p_under, 4),
                 one_sided=one_sided,
@@ -284,9 +290,17 @@ def run_all(cheap: bool = True, limit_events: int | None = None) -> list[Matched
 # Books used for the daily consensus. Chosen for two-sided coverage (devig
 # needs both prices) rather than brand: on a full MLB board these quote both
 # sides on ~99% of rows. Each book costs 3 credits per league, so this list
-# length IS the daily spend -- 4 books x 2 live leagues = 24 credits/day, which
+# length IS the daily spend -- 3 books x 2 live leagues = 18 credits/day, which
 # fits the 1000/month free tier with room to spare.
-DAILY_BOOKS = ["draftkings", "bet365", "fanatics", "hardrock"]
+#
+# ORDER MATTERS: books[0] is the probe book in run_all_parlay, so the widest
+# coverage goes first. Measured over the 8135 matched props of 2026-08-25:
+# bet365 89.4%, draftkings 53.2%, fanatics 35.0%, hardrock 5.5%.
+#
+# hardrock dropped 2026-08-25 -- 5.5% coverage costs the same 3 credits as
+# bet365's 89.4%, and it rarely supplied the SECOND opinion on a prop that
+# didn't already have one, which is the only thing extra books buy us.
+DAILY_BOOKS = ["bet365", "draftkings", "fanatics"]
 
 
 def run_all_parlay(books: list[str] | None = None) -> list[MatchedProp]:
@@ -307,18 +321,29 @@ def run_all_parlay(books: list[str] | None = None) -> list[MatchedProp]:
         if not pp_rows:
             print(f"{league}: no board rows, skipping")
             continue
-        # /events costs 0 credits, /props costs 3 per book -- so check for
-        # upcoming games first. NBA has 193 board rows in August and no games;
-        # without this gate that dormant league burns 12 credits to learn it.
+        # /events costs 0 credits, so a genuinely empty league is free to spot.
         if not client.list_events(cfg["sport_key"]):
             print(f"{league}: no upcoming events, skipping (0 credits)")
             continue
+        # The events check is necessary but NOT sufficient: ParlayAPI lists
+        # NBA events in August that no book actually prices, so on 2026-08-25
+        # the gate passed and the full fan-out spent 12 credits to learn there
+        # were no props -- a third of that day's total spend. Probe the widest
+        # book alone first and only commit the rest once props are known to
+        # exist, capping the waste on a dormant league at 3 credits.
+        probe = books[0]
+        try:
+            rows = client.props(cfg["sport_key"], probe)
+        except RuntimeError as e:
+            print(f"  {probe}: {e}")
+            rows = []
+        if not rows:
+            print(f"{league}: no props from {probe}, skipping "
+                  f"(3 credits spent, {3 * (len(books) - 1)} saved)")
+            continue
         print(f"{league}: {len(pp_rows)} board rows | {len(books)} books "
               f"| cost {3 * len(books)} credits")
-        rows = client.props_multi(cfg["sport_key"], books)
-        if not rows:
-            print(f"{league}: no book props returned, skipping")
-            continue
+        rows.extend(client.props_multi(cfg["sport_key"], books[1:]))
         matched = match_board(pp_rows, index_props(rows))
         print(f"{league}: matched {len(matched)} props "
               f"(credits remaining: {client.quota})")
