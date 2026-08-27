@@ -12,7 +12,7 @@
         "https://app.prizepicks.com/*",
         "https://*.prizepicks.com/*"
       ],
-      "js": ["relay.js"],
+      "js": ["relay.js", "dom.js"],
       "world": "ISOLATED",
       "run_at": "document_start",
       "all_frames": true

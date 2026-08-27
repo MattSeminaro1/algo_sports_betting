@@ -132,6 +132,29 @@
     if ((stats.sent + stats.dropped) % 200 === 0) publishStats();
   }, false);
 
+  // Direct channel for other ISOLATED-world scripts (dom.js).
+  //
+  // Deliberately NOT window.postMessage: postMessage crosses worlds -- that is
+  // exactly how hook.js reaches us from the MAIN world -- so using it here
+  // would broadcast everything we read off the page back INTO the page, where
+  // the site's own scripts could see it. An isolated-world global cannot be
+  // reached from the page at all, so this keeps DOM reads one-way.
+  window.__pickemSend = (obj) => {
+    try {
+      const line = JSON.stringify(Object.assign({ [TAG]: true, ts: Date.now() },
+                                                obj));
+      if (connected && sock && sock.readyState === WebSocket.OPEN) {
+        sock.send(line);
+        stats.sent += 1;
+      } else if (buffer.length < MAX_BUFFER) {
+        buffer.push({ ts: Date.now(), line });
+        stats.buffered = buffer.length;
+      } else {
+        stats.dropped += 1;
+      }
+    } catch (_) { /* reading the page must never throw into it */ }
+  };
+
   connect();
   console.log("[pickem-capture] relay active on " + location.host);
 })();

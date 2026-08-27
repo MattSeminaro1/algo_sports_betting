@@ -234,12 +234,40 @@ def report(legs: list[PricedLeg], mult: float | None) -> str:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("legs", nargs="+", help="'side player / stat / line'")
+    ap.add_argument("legs", nargs="*", help="'side player / stat / line'")
     ap.add_argument("--mult", type=float, default=None,
                     help="multiplier the app displays (overrides the table)")
+    ap.add_argument("--from-page", action="store_true",
+                    help="price the slip the extension read off the screen")
     args = ap.parse_args()
 
-    legs = [parse_leg(t) for t in args.legs]
+    if args.from_page:
+        from prediction.pickem_slip import load_latest
+        got = load_latest()
+        if not got:
+            print("no slip captured. Build one on PrizePicks with the bridge "
+                  "and extension running.")
+            return
+        slip, frame = got
+        legs = [PricedLeg(side=l.side, player=l.player, stat=l.stat,
+                          line=l.line) for l in slip.legs]
+        if not legs:
+            print("a slip was captured but no legs could be read from it:")
+            for w in slip.warnings:
+                print(f"  ! {w}")
+            print("\nraw text follows -- paste it back if the parse is wrong:")
+            print((frame.get("text") or "")[:1200])
+            return
+        for w in slip.warnings:
+            print(f"! {w}")
+        # The DISPLAYED multiplier beats the table. Tonight proved the table
+        # cannot be inferred: 6.0x where it said 5.5x, and 3.6x on a promo.
+        if args.mult is None and slip.multiplier:
+            args.mult = slip.multiplier
+    elif args.legs:
+        legs = [parse_leg(t) for t in args.legs]
+    else:
+        ap.error("give legs, or --from-page to read the slip on screen")
     matched = _load_matched()
     for l in legs:
         price_leg(l, matched)

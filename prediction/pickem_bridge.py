@@ -42,6 +42,7 @@ VENUE = "prizepicks"
 
 ROOT = Path(__file__).resolve().parent.parent
 CAPTURE_DIR = ROOT / "data" / "pickem_capture"
+SLIP_DIR = ROOT / "data" / "pickem_slips"
 
 # PrizePicks' own API hosts. Everything else the page talks to -- analytics,
 # session, CDN -- is noise for our purposes.
@@ -57,6 +58,8 @@ class PickemBridge:
         self.published = 0
         self.clients = 0
         self.heartbeats = 0
+        self.slips = 0
+        self._slip_fh = None
         self.by_kind: collections.Counter = collections.Counter()
         self.by_url: collections.Counter = collections.Counter()
         # Endpoints that look like they carry an entry/slip, surfaced so the
@@ -71,6 +74,22 @@ class PickemBridge:
             self._fh = path.open("a", encoding="utf-8")
             print(f"  capturing raw frames -> {path}")
         return self._fh
+
+    def _write_slip(self, frame: dict) -> None:
+        """Append a slip snapshot, and keep the newest one at a fixed path.
+
+        The fixed path is what price_slip reads: "the slip on screen right now"
+        needs no timestamp hunting, and a slip is superseded the moment it is
+        edited.
+        """
+        SLIP_DIR.mkdir(parents=True, exist_ok=True)
+        if self._slip_fh is None:
+            path = SLIP_DIR / f"slips_{time.strftime('%Y%m%d')}.jsonl"
+            self._slip_fh = path.open("a", encoding="utf-8")
+        self._slip_fh.write(json.dumps(frame, separators=(",", ":")) + "\n")
+        self._slip_fh.flush()
+        (SLIP_DIR / "slip_latest.json").write_text(
+            json.dumps(frame, indent=2), encoding="utf-8")
 
     def _classify(self, url: str, body: str) -> None:
         """Note endpoints whose payload smells like a slip or a placed entry.
@@ -97,6 +116,16 @@ class PickemBridge:
 
                 kind = frame.get("kind", "?")
                 self.by_kind[kind] += 1
+                if kind == "dom_slip":
+                    # The slip being built, read off the rendered page because
+                    # it never crosses the network. Kept in its own file: it is
+                    # a handful of frames among tens of thousands of streamed
+                    # quotes, and it is the only one worth reading live.
+                    self.slips += 1
+                    self._write_slip(frame)
+                    m = frame.get("multiplier")
+                    print(f"  SLIP: {frame.get('n_side_tokens')} legs"
+                          f"{f', {m}x displayed' if m else ''}")
                 if kind == "hook_installed":
                     # Heartbeat, not page traffic. Counted separately so the
                     # report can tell "hook is alive but the page is quiet"
@@ -139,6 +168,9 @@ class PickemBridge:
             print("  the extension was loaded -- content scripts do not inject")
             print("  into existing tabs. Reload the PrizePicks tab.")
             return
+        if self.slips:
+            print(f"  {self.slips} slip snapshot(s) read off the page -> "
+                  f"{SLIP_DIR / 'slip_latest.json'}")
         if self.heartbeats and not traffic:
             print("  Hook IS alive (heartbeats arriving) but the page sent no")
             print("  fetch/XHR/WebSocket traffic. The board was already loaded,")
@@ -164,6 +196,9 @@ class PickemBridge:
         if self._fh:
             self._fh.close()
             self._fh = None
+        if self._slip_fh:
+            self._slip_fh.close()
+            self._slip_fh = None
 
 
 async def serve(bridge: PickemBridge, host: str = HOST, port: int = PORT,
