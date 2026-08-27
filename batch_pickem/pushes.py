@@ -188,6 +188,54 @@ def entry_ev(legs: list[LegProbs], correlation_lift: float = 1.0) -> dict:
     return {"ev": total - 1.0, "payout": total, "push_any": push_any}
 
 
+# Stats that do NOT take integer values, so the exact correspondence below does
+# not hold for them. Fantasy scores carry halves, so "landing on" a whole line
+# is not the only way to push and a half-point-away line is not a neighbouring
+# outcome. Matched by substring against the PrizePicks stat name.
+NON_INTEGER_STATS = ("fantasy", "score")
+
+
+def integer_valued(stat: str) -> bool:
+    """True when the stat can only take whole values (hits, strikeouts, rebs)."""
+    s = (stat or "").lower()
+    return not any(k in s for k in NON_INTEGER_STATS)
+
+
+def exact_side_prob(pp_line: float, side: str, book_line: float,
+                    book_p_over: float, stat: str = "") -> float | None:
+    """P(PrizePicks side hits) from a book line, EXACTLY, or None.
+
+    A book half a point away from a whole PrizePicks line is not a rounding
+    error to be tolerated -- for an integer stat it prices one side of the PP
+    line perfectly and the other not at all. Writing the events out:
+
+        PP over L   is  X > L     <=>  X >= L+1
+        PP under L  is  X < L     <=>  X <= L-1
+        push        is  X == L
+
+        book at L-0.5:  over is X >= L    (NOT the PP over: off by the push)
+                        under is X <= L-1 (EXACTLY the PP under)
+        book at L+0.5:  over is X >= L+1  (EXACTLY the PP over)
+                        under is X <= L   (NOT the PP under: off by the push)
+
+    So the near side is exact and the far side is overstated by precisely
+    P(push). Returning None for the far side is the point: without a push rate
+    that side is not preferable, and quietly using the book's number inflates
+    it by the full push probability -- which on this board runs to a 13.8%
+    median. That is enough to lift a 45% leg over the 56.65% 3-pick bar.
+    """
+    d = book_line - pp_line
+    if abs(d) < 1e-9:                       # same line: both sides valid
+        return book_p_over if side == "over" else 1.0 - book_p_over
+    if not (is_pushable(pp_line) and integer_valued(stat)):
+        return None                          # not the whole-number case
+    if abs(d + 0.5) < 1e-9 and side == "under":     # book sits below
+        return 1.0 - book_p_over
+    if abs(d - 0.5) < 1e-9 and side == "over":      # book sits above
+        return book_p_over
+    return None
+
+
 # Leg results that REMOVE the leg and demote the entry one size, rather than
 # winning or losing it. A push (stat landed exactly on the line) and a void
 # (player never played) are different events with identical payout mechanics --
@@ -294,6 +342,27 @@ if __name__ == "__main__":
           f"points of EV")
     print(f"    but the push itself still costs {(a['ev']-c['ev'])*100:.1f} "
           f"points vs a half-point line")
+
+    # --- exact side correspondence ---
+    # book at 3.5 against a PP line of 4.0, P(over 3.5) = 0.60
+    assert exact_side_prob(4.0, "under", 3.5, 0.60, "Pitcher Strikeouts") == 0.40
+    assert exact_side_prob(4.0, "over", 3.5, 0.60, "Pitcher Strikeouts") is None
+    # book at 4.5 against the same PP line
+    assert exact_side_prob(4.0, "over", 4.5, 0.42, "Pitcher Strikeouts") == 0.42
+    assert exact_side_prob(4.0, "under", 4.5, 0.42, "Pitcher Strikeouts") is None
+    # exact line: both sides fine
+    assert exact_side_prob(4.5, "over", 4.5, 0.55, "Hits") == 0.55
+    assert abs(exact_side_prob(4.5, "under", 4.5, 0.55, "Hits") - 0.45) < 1e-9
+    # half-point PP line with a half-off book line is a DIFFERENT line
+    assert exact_side_prob(4.5, "over", 4.0, 0.55, "Hits") is None
+    # fantasy scores are not integer-valued, so the correspondence must not fire
+    assert exact_side_prob(15.0, "under", 14.5, 0.6, "Hitter Fantasy Score") is None
+    assert not integer_valued("Hitter Fantasy Score") and integer_valued("Rebounds")
+
+    # the far side, had we used the book's number, would have been overstated
+    # by exactly the push probability
+    p_over_35, p_over_45 = 0.60, 0.42
+    assert abs((p_over_35 - p_over_45) - 0.18) < 1e-9, "push = gap between rungs"
 
     # --- settlement ---
     assert grade_entry(["hit", "hit", "hit"])["payout"] == POWER_MULT[3]

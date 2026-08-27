@@ -36,6 +36,7 @@ from batch_pickem.corr_bets import (Leg, load_legs, pair_joint,
                                     pooled_same_team_lift, _hit)  # noqa: F401
 from batch_pickem.lineups import fetch_lineups
 from batch_pickem.mlb_stats import MLBStats, STAT_EXTRACTORS
+from batch_pickem.pushes import exact_side_prob
 from shared.names import name_key
 from batch_pickem.payouts import (IMPLIED_GOBLIN_PROB_2PICK, IMPLIED_GOBLIN_PROB_3PICK,
                              entry_multiplier)
@@ -537,7 +538,8 @@ def section_fair_line_correlation(date: str, top: int = 10) -> str:
         # anchor on real book marginals when matched; else assume 50%-each
         joint, anchored = _anchor_joint(book_over, lift, 0.25 * lift,
                                         a.player, a.stat, a.line,
-                                        b.player, b.stat, b.line)
+                                        b.player, b.stat, b.line,
+                                        a.side, b.side)
         pairs.append((lift, pooled_n, joint, a, b, anchored, measured, n))
     pairs.sort(reverse=True, key=lambda x: x[0])
 
@@ -739,24 +741,44 @@ def _book_over_probs() -> dict:
     return out
 
 
-def _book_prob(book_over: dict, player: str, stat: str, pp_line: float):
-    """Devigged P(over) for a leg, but only if the book prices a line within
-    tolerance of the PP line (a devig is valid AT the book's line, not a ladder
-    away). Returns None otherwise."""
+def _book_prob(book_over: dict, player: str, stat: str, pp_line: float,
+               side: str = "over"):
+    """Devigged P(`side` hits) for a leg, or None if the book cannot price it.
+
+    Was: return P(over) whenever the book's line sat within 0.5 of the PP line.
+    That tolerance only ever admitted one situation -- a whole PP line against a
+    half-point book line (measured: 37 legs, and zero cases of a half-point PP
+    line matched half-off) -- and in that situation the book prices exactly ONE
+    side of the PP line. Handing back P(over) regardless overstated the far side
+    by the full push probability: Ryan Gusto's PP over 4.0 was being priced at
+    the book's P(K >= 4) = 54.5% when the event is P(K >= 5).
+
+    pushes.exact_side_prob does the correspondence and returns None for the side
+    the book cannot speak to, which is the honest answer -- callers already fall
+    back when a leg is unpriced.
+    """
     entries = book_over.get((name_key(player), (stat or "").lower()))
     if not entries:
         return None
     bl, po = min(entries, key=lambda e: abs(e[0] - pp_line))
-    return po if abs(bl - pp_line) <= BOOK_LINE_TOLERANCE else None
+    if abs(bl - pp_line) > BOOK_LINE_TOLERANCE:
+        return None
+    return exact_side_prob(pp_line, side, bl, po, stat)
 
 
 def _anchor_joint(book_over: dict, lift: float, fallback: float,
-                  a_player, a_stat, a_line, b_player, b_stat, b_line):
-    """joint = P(over_a) * P(over_b) * lift (capped at min marginal) using real
-    devigged book marginals; falls back to `fallback` when a leg isn't priced
-    near its line. Returns (joint, anchored?)."""
-    pa = _book_prob(book_over, a_player, a_stat, a_line)
-    pb = _book_prob(book_over, b_player, b_stat, b_line)
+                  a_player, a_stat, a_line, b_player, b_stat, b_line,
+                  a_side: str = "over", b_side: str = "over"):
+    """joint = P(a) * P(b) * lift (capped at min marginal) using real devigged
+    book marginals; falls back to `fallback` when a leg isn't priced at its
+    line. Returns (joint, anchored?).
+
+    Both current callers build OVER legs only, so the sides default to over --
+    but they are passed explicitly now, because _book_prob's answer depends on
+    the side whenever the PP line is a whole number.
+    """
+    pa = _book_prob(book_over, a_player, a_stat, a_line, a_side)
+    pb = _book_prob(book_over, b_player, b_stat, b_line, b_side)
     if pa is None or pb is None:
         return fallback, False
     return round(min(pa * pb * lift, min(pa, pb)), 4), True
@@ -766,7 +788,8 @@ def _book_anchored_joint(p, book_over: dict) -> tuple[float, bool]:
     """Book-anchor a provider PairPick's joint (see _anchor_joint)."""
     return _anchor_joint(book_over, p.lift, p.joint,
                          p.a_player, p.a_stat, p.a_line,
-                         p.b_player, p.b_stat, p.b_line)
+                         p.b_player, p.b_stat, p.b_line,
+                         getattr(p, "side", "over"), getattr(p, "side", "over"))
 
 
 def _provider_desc_to_app(desc: str, note: str = "") -> str:
