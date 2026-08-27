@@ -31,6 +31,10 @@
   }
 
   // ---------------------------------------------------------------- WebSocket
+  // Kept so the heartbeat can report whether our subclass is still installed --
+  // a page that reassigns window.WebSocket after us would silently un-hook it.
+  let CapturingWebSocketRef = null;
+
   const NativeWS = window.WebSocket;
   if (NativeWS) {
     // `class extends` rather than a wrapper function so `instanceof WebSocket`
@@ -74,7 +78,10 @@
         return super.send(data);   // always delegate, whatever capture did
       }
     }
-    try { window.WebSocket = CapturingWebSocket; } catch (_) {}
+    try {
+      window.WebSocket = CapturingWebSocket;
+      CapturingWebSocketRef = CapturingWebSocket;
+    } catch (_) {}
   }
 
   // --------------------------------------------------------------------- fetch
@@ -155,5 +162,28 @@
     try { window.EventSource = CapturingEventSource; } catch (_) {}
   }
 
-  emit("hook_installed", { url: String(location.href) });
+  // Heartbeat, not just a one-shot announcement.
+  //
+  // hook.js and relay.js both run at document_start, so a single emit here can
+  // land before the relay has registered its message listener -- postMessage is
+  // not buffered, so that frame is simply lost and the bridge shows a connected
+  // extension sending nothing, which is indistinguishable from a broken hook.
+  // The manifest now loads relay first, and these repeats make the ordering
+  // irrelevant either way.
+  //
+  // The heartbeat then keeps answering the question the first frame answered:
+  // capture is alive, the page just is not talking. A silent bridge is
+  // ambiguous; a bridge receiving heartbeats and nothing else is not.
+  let beats = 0;
+  const beat = () => {
+    emit("hook_installed", {
+      url: String(location.href),
+      beat: beats,
+      wsHooked: window.WebSocket === CapturingWebSocketRef,
+    });
+    beats += 1;
+    if (beats < 4) setTimeout(beat, beats * 500);
+    else setTimeout(beat, 30000);   // slow heartbeat for the rest of the session
+  };
+  beat();
 })();

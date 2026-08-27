@@ -7,12 +7,13 @@
   "host_permissions": ["http://127.0.0.1:8788/*"],
   "content_scripts": [
     {
+      "comment": "relay MUST be listed before hook: both run at document_start, and hook's first emit is lost if the relay's message listener is not registered yet",
       "matches": [
         "https://app.prizepicks.com/*",
         "https://*.prizepicks.com/*"
       ],
-      "js": ["hook.js"],
-      "world": "MAIN",
+      "js": ["relay.js"],
+      "world": "ISOLATED",
       "run_at": "document_start",
       "all_frames": true
     },
@@ -21,8 +22,8 @@
         "https://app.prizepicks.com/*",
         "https://*.prizepicks.com/*"
       ],
-      "js": ["relay.js"],
-      "world": "ISOLATED",
+      "js": ["hook.js"],
+      "world": "MAIN",
       "run_at": "document_start",
       "all_frames": true
     }

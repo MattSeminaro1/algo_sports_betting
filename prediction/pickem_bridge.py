@@ -56,6 +56,7 @@ class PickemBridge:
         self.api_frames = 0
         self.published = 0
         self.clients = 0
+        self.heartbeats = 0
         self.by_kind: collections.Counter = collections.Counter()
         self.by_url: collections.Counter = collections.Counter()
         # Endpoints that look like they carry an entry/slip, surfaced so the
@@ -94,7 +95,17 @@ class PickemBridge:
                 except json.JSONDecodeError:
                     frame = {"kind": "unparseable", "data": str(raw)[:2000]}
 
-                self.by_kind[frame.get("kind", "?")] += 1
+                kind = frame.get("kind", "?")
+                self.by_kind[kind] += 1
+                if kind == "hook_installed":
+                    # Heartbeat, not page traffic. Counted separately so the
+                    # report can tell "hook is alive but the page is quiet"
+                    # apart from "nothing is capturing at all" -- those need
+                    # completely different fixes and look identical otherwise.
+                    self.heartbeats += 1
+                    if self.heartbeats == 1:
+                        print(f"  hook alive in the page: {frame.get('url', '')[:80]}"
+                              f"  wsHooked={frame.get('wsHooked')}")
                 url = str(frame.get("url") or "")
                 if url:
                     self.by_url[url.split("?")[0][:80]] += 1
@@ -119,10 +130,20 @@ class PickemBridge:
             print(f"  extension disconnected; {self.frames} frames")
 
     def report(self) -> None:
-        print(f"\n--- {self.frames} frames, {self.api_frames} from PrizePicks APIs ---")
+        traffic = self.frames - self.heartbeats
+        print(f"\n--- {self.frames} frames ({traffic} page traffic, "
+              f"{self.heartbeats} heartbeat), {self.api_frames} from PP APIs ---")
         if not self.frames:
-            print("  NOTHING CAPTURED. Extension not loaded, or no PrizePicks tab.")
+            print("  NOTHING CAPTURED, and no heartbeat either. The hook is not")
+            print("  running in the page. Usual cause: the tab was open before")
+            print("  the extension was loaded -- content scripts do not inject")
+            print("  into existing tabs. Reload the PrizePicks tab.")
             return
+        if self.heartbeats and not traffic:
+            print("  Hook IS alive (heartbeats arriving) but the page sent no")
+            print("  fetch/XHR/WebSocket traffic. The board was already loaded,")
+            print("  or the app serves it from cache. Navigate between sports or")
+            print("  build a slip to force real requests.")
         print("  by kind:")
         for k, n in self.by_kind.most_common():
             print(f"    {k:<18} {n}")
