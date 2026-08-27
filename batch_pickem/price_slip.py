@@ -48,6 +48,12 @@ BOARD = ROOT / "data" / "board_latest.jsonl"
 # wrongly -- the mistake that produced most of this project's false signals.
 MAX_QUOTE_AGE_MIN = 240
 
+# How far a book's line may sit from the PrizePicks line and still be usable.
+# Only 0.5 is ever admissible, and only on a whole PP line over an integer
+# stat, where exact_side_prob turns the offset into an exact price for one
+# side. Anything further is a different event.
+BOOK_LINE_TOLERANCE = 0.5
+
 
 @dataclass
 class PricedLeg:
@@ -60,11 +66,30 @@ class PricedLeg:
     n_books: int = 0
     dispersion: float | None = None
     book_line: float | None = None
+    push_from_books: bool = False   # push derived from two straddling rungs,
+                                    # which is exact -- not an assumed rate
+    # True while `prob` is still the book's CONDITIONAL number (P(win | no
+    # push)), which is what a devig at a pushable line gives. Normalised to
+    # unconditional once the push rate is known -- see attach_push_rates.
+    _conditional: bool = False
     note: str = ""
 
     @property
     def priced(self) -> bool:
         return self.prob is not None
+
+    @property
+    def conditional(self) -> float | None:
+        """P(win | a decision is reached) -- the number to compare to the bar."""
+        if self.prob is None:
+            return None
+        live = 1.0 - self.push
+        return self.prob / live if live > 1e-9 else None
+
+    def as_probs(self) -> LegProbs:
+        """Three-way outcome. `prob` is unconditional by this point."""
+        return LegProbs(self.prob, self.push,
+                        max(0.0, 1.0 - self.prob - self.push))
 
 
 def _load_matched() -> list[dict]:
@@ -93,29 +118,60 @@ def price_leg(leg: PricedLeg, matched: list[dict]) -> PricedLeg:
         leg.note = "no book prices this player/stat"
         return leg
 
-    # nearest book line to the PP line
-    m = min(cands, key=lambda r: abs(float(r["book_line"]) - leg.line))
-    bl = float(m["book_line"])
-    leg.book_line = bl
-    leg.n_books = m.get("n_books", 0)
-    leg.dispersion = m.get("dispersion")
+    # Book lines available for this player/stat, deduped.
+    rungs = {}
+    for m in cands:
+        rungs.setdefault(float(m["book_line"]), m)
 
-    p = exact_side_prob(leg.line, leg.side, bl, float(m["fair_prob_over"]),
-                        leg.stat)
-    if p is None:
-        if abs(bl - leg.line) < 1e-9:
-            leg.note = "book line matches but side could not be priced"
-        elif is_pushable(leg.line) and integer_valued(leg.stat):
-            near = "under" if bl < leg.line else "over"
-            leg.note = (f"book at {bl:g} prices only the {near.upper()} of a "
-                        f"{leg.line:g} line; this side needs a push rate")
-        else:
-            leg.note = f"book line {bl:g} is a different event from {leg.line:g}"
+    # PUSH, DERIVED. On a whole PP line L, a book quoting BOTH L-0.5 and L+0.5
+    # pins the push exactly: P(X == L) = P(X > L-0.5) - P(X > L+0.5). That beats
+    # any assumed rate, so it is taken whenever both rungs exist.
+    if float(leg.line).is_integer() and integer_valued(leg.stat):
+        lo, hi = leg.line - 0.5, leg.line + 0.5
+        if lo in rungs and hi in rungs:
+            gap = (float(rungs[lo]["fair_prob_over"])
+                   - float(rungs[hi]["fair_prob_over"]))
+            if 0.0 <= gap < 0.9:
+                leg.push = round(gap, 4)
+                leg.push_from_books = True
+
+    # Pick the rung that can price THIS SIDE, not merely the nearest one.
+    # On a whole PP line the two sides are priced by DIFFERENT rungs -- the
+    # book below prices the under, the book above prices the over -- so taking
+    # the nearest returned None for whichever side it could not speak to, even
+    # when the other rung was sitting right there.
+    for bl in sorted(rungs, key=lambda b: abs(b - leg.line)):
+        if abs(bl - leg.line) > BOOK_LINE_TOLERANCE:
+            continue
+        m = rungs[bl]
+        p = exact_side_prob(leg.line, leg.side, bl,
+                            float(m["fair_prob_over"]), leg.stat)
+        if p is None:
+            continue
+        leg.prob = p
+        # A straddling rung gives the PP side's probability OUTRIGHT: the
+        # book's "under 4.5" IS "PP under 5", with the push sitting outside
+        # both. An EXACT line match instead gives the book's own devig, which
+        # is conditional on that book's line not pushing. Flag which it is so
+        # the push is not applied twice.
+        leg._conditional = abs(bl - leg.line) < 1e-9
+        leg.book_line = bl
+        leg.n_books = m.get("n_books", 0)
+        leg.dispersion = m.get("dispersion")
+        if m.get("one_sided"):
+            leg.note = "one-sided market: vig-haircut estimate, weaker than a devig"
         return leg
 
-    leg.prob = p
-    if m.get("one_sided"):
-        leg.note = "one-sided market: vig-haircut estimate, weaker than a devig"
+    # nothing could price this side; say which rungs exist and why they cannot
+    near = min(rungs, key=lambda b: abs(b - leg.line))
+    leg.book_line = near
+    leg.n_books = rungs[near].get("n_books", 0)
+    if float(leg.line).is_integer() and integer_valued(leg.stat):
+        want = leg.line + 0.5 if leg.side == "over" else leg.line - 0.5
+        leg.note = (f"{leg.side.upper()} {leg.line:g} needs a book line at "
+                    f"{want:g}; have {sorted(rungs)}")
+    else:
+        leg.note = (f"no book line at {leg.line:g}; have {sorted(rungs)}")
     return leg
 
 
@@ -124,17 +180,15 @@ def attach_push_rates(legs: list[PricedLeg]) -> None:
     from batch_pickem.corr_bets import FALLBACK_PUSH_RATE, MIN_PUSH_GAMES
     api = None
     for l in legs:
-        if not (is_pushable(l.line) and integer_valued(l.stat)):
+        if l.push_from_books:
+            # already pinned exactly by two straddling book rungs
+            l.note = _join(l.note, f"push {l.push*100:.1f}% from the book's "
+                                   f"{l.line-0.5:g}/{l.line+0.5:g} rungs")
+            continue
+        if not is_pushable(l.line, l.stat):
             l.push = 0.0
             continue
-        series = None
-        try:
-            if api is None:
-                from batch_pickem.mlb_stats import MLBStats
-                api = MLBStats()
-            series = api.stat_series(l.player, l.stat)
-        except Exception:
-            series = None
+        series = _series_for(l)
         if series and len(series) >= MIN_PUSH_GAMES:
             l.push = round(sum(1 for v in series if abs(v - l.line) < 1e-9)
                            / len(series), 4)
@@ -144,6 +198,51 @@ def attach_push_rates(legs: list[PricedLeg]) -> None:
             l.push = FALLBACK_PUSH_RATE
             l.note = _join(l.note, f"push {l.push*100:.0f}% assumed "
                                    f"(board median, no game log)")
+    _to_unconditional(legs)
+
+
+_wnba_logs = None
+
+
+def _series_for(leg: PricedLeg) -> list[float] | None:
+    """Per-game values for a leg, from whichever league provider has them.
+
+    Only MLB was consulted before, so a WNBA leg silently fell through to the
+    board-median push rate -- a number measured on a different league's board.
+    That matters: a too-HIGH push flatters an entry, because push mass comes out
+    of the losing side and is paid at the demoted multiplier instead of zero.
+    """
+    global _wnba_logs
+    try:
+        from batch_pickem.mlb_stats import MLBStats
+        s = MLBStats().stat_series(leg.player, leg.stat)
+        if s:
+            return s
+    except Exception:
+        pass
+    try:
+        from batch_pickem.corr_providers import WNBAProvider
+        prov = WNBAProvider()
+        if _wnba_logs is None:
+            _wnba_logs = prov._logs()
+        d = prov._series(_wnba_logs, leg.player, leg.stat)
+        if d:
+            return list(d.values())
+    except Exception:
+        pass
+    return None
+
+
+def _to_unconditional(legs: list[PricedLeg]) -> None:
+    """Normalise every priced leg's `prob` to an OUTRIGHT win probability.
+
+    Must run after push rates are known. Without this the two sources of `prob`
+    mean different things and any joint calculation mixes them silently.
+    """
+    for l in legs:
+        if l.prob is not None and l._conditional and l.push:
+            l.prob = round(l.prob * (1.0 - l.push), 6)
+        l._conditional = False
 
 
 def _join(a: str, b: str) -> str:
@@ -180,7 +279,8 @@ def report(legs: list[PricedLeg], mult: float | None) -> str:
                f"{'P(hit)':>8} {'push':>6} {'bks':>4}  note")
     out.append("-" * 108)
     for l in legs:
-        p = f"{l.prob*100:7.1f}%" if l.priced else "      --"
+        # show the conditional rate: that is what the per-leg bar compares to
+        p = f"{l.conditional*100:7.1f}%" if l.priced else "      --"
         pu = f"{l.push*100:5.0f}%" if l.push else "     -"
         out.append(f"{l.side:<6} {l.player[:22]:<22} {l.stat[:22]:<22} "
                    f"{l.line:6g} {p} {pu} {l.n_books:4d}  {l.note[:40]}")
@@ -199,8 +299,9 @@ def report(legs: list[PricedLeg], mult: float | None) -> str:
                    f"pass --mult with what the app displays")
         return "\n".join(out)
 
-    lps = [from_book_probability(l.prob, l.push) for l in legs]
-    res = entry_ev(lps)
+    # `prob` is OUTRIGHT by this point, so LegProbs is built directly.
+    # from_book_probability() would scale it by (1 - push) a second time.
+    res = entry_ev([l.as_probs() for l in legs])
     # entry_ev prices the standard ladder; rescale if the app shows something else
     base = POWER_MULT.get(n, m)
     scale = m / base if base else 1.0
@@ -209,7 +310,7 @@ def report(legs: list[PricedLeg], mult: float | None) -> str:
 
     indep = 1.0
     for l in legs:
-        indep *= l.prob * (1 - l.push)
+        indep *= l.prob
     breakeven = 1.0 / indep if indep > 0 else float("inf")
 
     out.append("")
