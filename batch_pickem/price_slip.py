@@ -227,7 +227,13 @@ def _series_for(leg: PricedLeg) -> list[float] | None:
             _wnba_logs = prov._logs()
         d = prov._series(_wnba_logs, leg.player, leg.stat)
         if d:
-            return list(d.values())
+            # CHRONOLOGICAL. The provider returns {game_id: value}, and dict
+            # order is whatever the API happened to emit -- fine for a push
+            # rate, which is order-free, but silently wrong for anything that
+            # slices a "last N games" window. Unsorted, Juskaite's last 10 read
+            # 10% over where the real last 10 are 50%. stats.wnba.com GAME_IDs
+            # sort chronologically.
+            return [v for _, v in sorted(d.items())]
     except Exception:
         pass
     return None

@@ -137,6 +137,152 @@ def evaluate() -> dict:
     return out
 
 
+# ---------------------------------------------------------------- leg detail
+#
+# Two levels, kept apart deliberately. Clicking a leg must never spend
+# ParlayAPI credits -- the budget is ~1000/month and a refresh is 3 per book per
+# league, so an idle click habit would drain it. So `detail` works entirely
+# from data already on disk, and `refresh` is a separate, explicit action that
+# reports what it cost.
+
+def _quantiles(vals: list[float]) -> dict:
+    import statistics
+    s = sorted(vals)
+    q = statistics.quantiles(s, n=4) if len(s) >= 4 else [s[0], s[len(s)//2], s[-1]]
+    return {"min": s[0], "p25": q[0], "median": statistics.median(s),
+            "p75": q[2], "max": s[-1], "mean": statistics.mean(s)}
+
+
+def leg_detail(player: str, stat: str, line: float) -> dict:
+    """Everything already known about one leg. Costs nothing."""
+    from batch_pickem.price_slip import _series_for
+    from batch_pickem.pushes import exact_side_prob, outcome
+    from shared.names import name_key
+
+    out: dict = {"player": player, "stat": stat, "line": line}
+
+    # --- every book rung on this player/stat ---
+    nk = name_key(player)
+    rungs = {}
+    for m in _load_matched():
+        if (name_key(m.get("player") or "") != nk
+                or (m.get("pp_stat") or "").lower() != stat.lower()
+                or m.get("fair_prob_over") is None
+                or m.get("book_line") is None):
+            continue
+        bl = float(m["book_line"])
+        rungs.setdefault(bl, {
+            "book_line": bl, "p_over": float(m["fair_prob_over"]),
+            "n_books": m.get("n_books", 0), "dispersion": m.get("dispersion"),
+            "one_sided": bool(m.get("one_sided")), "league": m.get("league"),
+        })
+    out["rungs"] = [rungs[k] for k in sorted(rungs)]
+    out["league"] = next((r["league"] for r in out["rungs"] if r.get("league")), None)
+
+    # --- exact three-way decomposition where the rungs allow it ---
+    dec = {}
+    for side in ("over", "under"):
+        for bl in sorted(rungs, key=lambda b: abs(b - line)):
+            p = exact_side_prob(line, side, bl, rungs[bl]["p_over"], stat)
+            if p is not None:
+                dec[side] = {"prob": p, "from_line": bl}
+                break
+    lo, hi = line - 0.5, line + 0.5
+    if float(line).is_integer() and lo in rungs and hi in rungs:
+        dec["push"] = {"prob": rungs[lo]["p_over"] - rungs[hi]["p_over"],
+                       "from_line": f"{lo:g}/{hi:g}", "exact": True}
+    out["decomposition"] = dec
+
+    # --- the player's own games, and whether recent form differs ---
+    vals = _series_for(PricedLeg(side="over", player=player, stat=stat, line=line))
+    if vals:
+        n = len(vals)
+        form = []
+        for k in (n, 20, 10, 5):
+            if k > n:
+                continue
+            w = vals[-k:]
+            c = {"win": 0, "push": 0, "loss": 0}
+            for v in w:
+                c[outcome(v, line, "over", stat)] += 1
+            form.append({"window": "season" if k == n else f"last {k}",
+                         "n": k, "over": c["win"] / k, "push": c["push"] / k,
+                         "under": c["loss"] / k,
+                         "median": _quantiles(w)["median"]})
+        out["form"] = form
+        out["dist"] = _quantiles(vals)
+        out["recent"] = vals[-12:]
+        # The check that caught a stale season median earlier tonight: does the
+        # book agree with recent form, or is one of them describing a player who
+        # no longer exists?
+        #
+        # Compared against the smallest window with at least 10 games, not the
+        # newest one. A last-5 window swings 20 points per game, so it flags
+        # disagreements that are pure noise -- Juskaite's last 5 read 80% over
+        # against a 42.6% book price, which says more about n=5 than about the
+        # book.
+        if len(form) >= 2:
+            out["drift"] = form[-1]["over"] - form[0]["over"]
+            book_over = dec.get("over", {}).get("prob")
+            usable = [f for f in form if f["n"] >= 10]
+            ref = usable[-1] if usable else None
+            if book_over is not None and ref:
+                out["book_vs_recent"] = book_over - ref["over"]
+                out["compared_to"] = ref["window"]
+    return out
+
+
+_SPORT_KEY = {"MLB": "baseball_mlb", "WNBA": "basketball_wnba",
+              "NBA": "basketball_nba", "NFL": "americanfootball_nfl",
+              "NHL": "icehockey_nhl", "WORLD CUP": "soccer_fifa_world_cup"}
+_refresh_lock = threading.Lock()
+
+
+def refresh_books(player: str, stat: str, line: float, league: str | None) -> dict:
+    """Pull FRESH book quotes for this leg's league. SPENDS CREDITS.
+
+    ParlayAPI charges 3 credits per book per league against a ~1000/month
+    budget, so this is never triggered by a click -- only by an explicit button,
+    and it reports what it spent.
+    """
+    from batch_pickem.league_markets import map_stat_for
+    from batch_pickem.match import DAILY_BOOKS
+    from shared.feeds.parlayapi import ParlayClient, index_props
+    from shared.names import name_key
+
+    sport = _SPORT_KEY.get((league or "").upper())
+    if not sport:
+        return {"error": f"no ParlayAPI sport key for league {league!r}"}
+    market = map_stat_for((league or "").upper(), stat)
+    if not market:
+        return {"error": f"no book market maps to the stat {stat!r}"}
+
+    with _refresh_lock:                    # never two paid pulls at once
+        c = ParlayClient()
+        rows, errs = [], []
+        for b in DAILY_BOOKS:
+            try:
+                rows.extend(c.props(sport, b))
+            except Exception as e:  # noqa: BLE001
+                errs.append(f"{b}: {type(e).__name__}: {str(e)[:80]}")
+        idx = index_props(rows)
+
+    quotes = []
+    for bl in idx.get((name_key(player), market), []):
+        po = bl.devigged_over()
+        quotes.append({"book_line": bl.point, "p_over": po,
+                       "book": getattr(bl, "book", None),
+                       "over": getattr(bl, "over", None),
+                       "under": getattr(bl, "under", None)})
+    quotes.sort(key=lambda q: (q["book_line"] if q["book_line"] is not None else 0))
+    return {"player": player, "stat": stat, "line": line, "league": league,
+            "sport_key": sport, "market": market, "books": DAILY_BOOKS,
+            "credits_spent": 3 * len(DAILY_BOOKS),
+            "quota_remaining": getattr(c.quota, "remaining", None),
+            "rows": len(rows), "quotes": quotes, "errors": errs,
+            "fetched_at": time.time()}
+
+
 def _worker(stop: threading.Event) -> None:
     last_mtime = None
     while not stop.is_set():
@@ -193,6 +339,21 @@ PAGE = """<!doctype html>
           background:var(--card);border-radius:0 8px 8px 0;font-size:13px}
   .note{font-size:11px;color:var(--dim)}
   .wrap{overflow-x:auto}
+  tr.leg{cursor:pointer}
+  tr.leg:hover td{background:color-mix(in srgb,var(--accent) 8%,transparent)}
+  .detail{background:color-mix(in srgb,var(--accent) 5%,transparent)}
+  .detail td{padding:12px 8px}
+  button{font:inherit;font-size:12px;padding:5px 11px;border-radius:7px;
+         border:1px solid var(--line);background:var(--card);color:var(--fg);
+         cursor:pointer}
+  button:hover{border-color:var(--accent)}
+  button[disabled]{opacity:.5;cursor:default}
+  .spend{border-color:var(--warn)}
+  .mini{width:auto;font-size:12px;margin-top:8px}
+  .mini th,.mini td{padding:3px 12px 3px 0;border:0}
+  .bars{display:flex;gap:2px;align-items:flex-end;height:34px;margin-top:4px}
+  .bars i{flex:1;background:var(--accent);opacity:.55;min-height:2px;border-radius:1px}
+  .bars i.hit{opacity:1}
 </style>
 <h1>Slip Monitor</h1>
 <div class="sub" id="sub">connecting…</div>
@@ -254,17 +415,122 @@ function render(d){
     };
     const push=l.sides.over&&l.sides.over.push;
     const note=(l.sides[chosen||"over"]||{}).note||"";
-    h+=`<tr><td><b>${l.player}</b></td><td>${l.stat}</td>
+    const key=`${l.player}|${l.stat}|${l.line}`;
+    h+=`<tr class="leg" data-key="${encodeURIComponent(key)}">
+        <td><b>${l.player}</b></td><td>${l.stat}</td>
         <td class="num">${l.line}</td>${cell("over")}${cell("under")}
         <td class="num">${push?pct(push):"—"}</td>
         <td class="num dim">${bar?pct(bar):"—"}</td>
-        <td class="note">${note}</td></tr>`;
+        <td class="note">${note}</td></tr>
+        <tr class="detail" id="d-${i}" style="display:none"><td colspan="8"
+          id="dc-${i}"><span class="dim">loading…</span></td></tr>`;
   });
   h+=`</tbody></table><div class="note" style="margin-top:8px">
-     Percentages are conditional on a decision being reached (pushes removed).
-     Green clears the per-leg bar for this entry size; a push demotes the entry
-     one size rather than refunding.</div></div>`;
+     Click a leg for the full picture. Percentages are conditional on a decision
+     being reached (pushes removed). Green clears the per-leg bar for this entry
+     size; a push demotes the entry one size rather than refunding.</div></div>`;
   root.innerHTML=h;
+  root.querySelectorAll("tr.leg").forEach((tr,i)=>{
+    tr.onclick=()=>toggle(i, decodeURIComponent(tr.dataset.key));
+  });
+  // keep an expanded row open across the 1s refresh
+  if(openLeg!=null && openHtml){
+    const c=document.getElementById("dc-"+openLeg);
+    if(c){ c.innerHTML=openHtml; document.getElementById("d-"+openLeg).style.display=""; }
+  }
+}
+
+let openLeg=null, openHtml=null;
+async function toggle(i,key){
+  const row=document.getElementById("d-"+i);
+  if(openLeg===i){ row.style.display="none"; openLeg=null; openHtml=null; return; }
+  if(openLeg!=null){ const p=document.getElementById("d-"+openLeg); if(p) p.style.display="none"; }
+  openLeg=i; row.style.display="";
+  const [player,stat,line]=key.split("|");
+  const c=document.getElementById("dc-"+i);
+  c.innerHTML='<span class="dim">analysing…</span>';
+  const q=`player=${encodeURIComponent(player)}&stat=${encodeURIComponent(stat)}&line=${line}`;
+  try{
+    const d=await (await fetch("/api/detail?"+q)).json();
+    openHtml=detailHtml(d,q,i); c.innerHTML=openHtml;
+  }catch(e){ c.innerHTML='<span class="bad">detail failed</span>'; }
+}
+
+function detailHtml(d,q,i){
+  if(d.error) return `<span class="bad">${d.error}</span>`;
+  let h="";
+  const dec=d.decomposition||{};
+  h+=`<b>${d.player} — ${d.stat} ${d.line}</b>`
+   + (d.league?` <span class="dim">· ${d.league}</span>`:"")+`<br>`;
+
+  if(d.rungs&&d.rungs.length){
+    h+=`<table class="mini"><tr><th>book line</th><th>P(over)</th><th>books</th>
+        <th>dispersion</th></tr>`;
+    d.rungs.forEach(r=>{h+=`<tr><td>${r.book_line}</td><td>${pct(r.p_over)}</td>
+      <td>${r.n_books}</td><td>${r.dispersion!=null?(r.dispersion*100).toFixed(1)+"c":"—"}</td></tr>`});
+    h+=`</table>`;
+  } else h+=`<span class="dim">no book prices this player/stat</span><br>`;
+
+  if(dec.over||dec.under){
+    h+=`<div style="margin-top:10px"><b>Exact decomposition of ${d.line}</b><table class="mini">`;
+    if(dec.over)  h+=`<tr><td>MORE</td><td>${pct(dec.over.prob)}</td>
+                      <td class="dim">from book ${dec.over.from_line}</td></tr>`;
+    if(dec.push)  h+=`<tr><td>PUSH</td><td>${pct(dec.push.prob)}</td>
+                      <td class="dim">exact, from rungs ${dec.push.from_line}</td></tr>`;
+    if(dec.under) h+=`<tr><td>LESS</td><td>${pct(dec.under.prob)}</td>
+                      <td class="dim">from book ${dec.under.from_line}</td></tr>`;
+    h+=`</table></div>`;
+  }
+
+  if(d.form){
+    h+=`<div style="margin-top:10px"><b>Own games</b><table class="mini">
+        <tr><th>window</th><th>n</th><th>over</th><th>push</th><th>under</th><th>median</th></tr>`;
+    d.form.forEach(f=>{h+=`<tr><td>${f.window}</td><td>${f.n}</td>
+      <td>${pct(f.over)}</td><td>${pct(f.push)}</td><td>${pct(f.under)}</td>
+      <td>${f.median}</td></tr>`});
+    h+=`</table>`;
+    if(d.recent){
+      const mx=Math.max(...d.recent,d.line);
+      h+=`<div class="bars">`+d.recent.map(v=>
+        `<i class="${v>d.line?'hit':''}" style="height:${Math.max(2,v/mx*34)}px"
+            title="${v}"></i>`).join("")+`</div>
+          <div class="note">last ${d.recent.length} games · solid = over ${d.line}</div>`;
+    }
+    if(d.book_vs_recent!=null){
+      const gap=Math.abs(d.book_vs_recent);
+      h+=`<div class="note" style="margin-top:6px">book vs ${d.compared_to||"recent"}:
+        <b class="${gap>0.15?'warn':''}">${sgn(d.book_vs_recent)}</b>
+        ${gap>0.15?" — they disagree. One is stale: either form has moved since the season sample, or the book knows something about tonight (matchup, minutes, injury). Check before trusting either.":" — consistent"}</div>`;
+    }
+    h+=`</div>`;
+  } else h+=`<div class="note" style="margin-top:8px">no game log available for this player/stat</div>`;
+
+  h+=`<div style="margin-top:12px">
+      <button class="spend" onclick="doRefresh(${i},'${q}','${d.league||""}')">
+        Fetch fresh book prices (spends credits)</button>
+      <span class="note" id="r-${i}"> · uses ParlayAPI: 3 credits per book</span></div>`;
+  return h;
+}
+
+async function doRefresh(i,q,league){
+  const s=document.getElementById("r-"+i);
+  s.textContent=" · fetching…";
+  try{
+    const d=await (await fetch(`/api/refresh?${q}&league=${encodeURIComponent(league)}`,
+                               {method:"POST"})).json();
+    if(d.error){ s.innerHTML=` · <span class="bad">${d.error}</span>`; return; }
+    let t=` · spent ${d.credits_spent} credits`
+        + (d.quota_remaining!=null?`, ${d.quota_remaining} left`:"")
+        + ` · ${d.rows} rows from ${d.books.join(", ")}`;
+    if(d.quotes&&d.quotes.length){
+      t+=`<table class="mini"><tr><th>line</th><th>P(over)</th></tr>`
+       + d.quotes.map(x=>`<tr><td>${x.book_line}</td><td>${pct(x.p_over)}</td></tr>`).join("")
+       + `</table>`;
+    } else t+=` · <span class="warn">no quotes returned for this player/market</span>`;
+    if(d.errors&&d.errors.length) t+=`<div class="note bad">${d.errors.join("<br>")}</div>`;
+    s.innerHTML=t;
+    openHtml=document.getElementById("dc-"+i).innerHTML;
+  }catch(e){ s.innerHTML=' · <span class="bad">refresh failed</span>'; }
 }
 async function tick(){
   try{ render(await (await fetch("/api/slip",{cache:"no-store"})).json()); }
@@ -276,17 +542,55 @@ tick(); setInterval(tick, 1000);
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
+    def _json(self, obj, code=200):
+        body = json.dumps(obj, default=str).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _args(self):
+        from urllib.parse import parse_qs, urlparse
+        q = parse_qs(urlparse(self.path).query)
+        return {k: v[0] for k, v in q.items()}
+
+    def do_POST(self):  # noqa: N802
+        # Credit-spending lives behind POST so nothing can trigger it by
+        # navigation, prefetch or a refresh of the page.
+        if not self.path.startswith("/api/refresh"):
+            return self._json({"error": "not found"}, 404)
+        a = self._args()
+        try:
+            res = refresh_books(a.get("player", ""), a.get("stat", ""),
+                                float(a.get("line", 0)), a.get("league"))
+        except Exception as e:  # noqa: BLE001
+            res = {"error": f"{type(e).__name__}: {e}"}
+        self._json(res)
+
     def do_GET(self):  # noqa: N802
         if self.path.startswith("/api/slip"):
             with _lock:
-                body = json.dumps(_state).encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Cache-Control", "no-store")
-        else:
-            body = PAGE.encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
+                return self._json(_state)
+        if self.path.startswith("/api/detail"):
+            a = self._args()
+            try:
+                return self._json(leg_detail(a.get("player", ""),
+                                             a.get("stat", ""),
+                                             float(a.get("line", 0))))
+            except Exception as e:  # noqa: BLE001
+                return self._json({"error": f"{type(e).__name__}: {e}"})
+        if self.path.startswith("/api/"):
+            # Anything else under /api/ is an error, not the page. Without this
+            # a GET to /api/refresh returned 200 and the HTML, which made the
+            # POST-only rule look weaker than it is -- no credits could ever be
+            # spent that way, but a caller could not tell that from the reply.
+            return self._json({"error": "unknown endpoint; /api/refresh is POST"},
+                              404)
+        body = PAGE.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
