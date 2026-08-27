@@ -1,0 +1,252 @@
+"""Price a PrizePicks slip against sportsbook consensus, before you place it.
+
+    python -m batch_pickem.price_slip \
+        "under CJ Abrams / Hitter Fantasy Score / 7" \
+        "over Randy Dobnak / Pitcher Strikeouts / 2.5"
+
+Each leg is "side player / stat / line". The entry multiplier is looked up from
+the measured payout table, or given with --mult when the app displays something
+else (promos, correlated entries).
+
+WHAT THIS DOES THAT THE DAILY REPORT DOES NOT
+---------------------------------------------
+The daily report ranks a board. This prices the specific entry you are about to
+submit, including the three things that decide whether it is actually +EV:
+
+  * the exact side correspondence on whole-number lines (pushes.exact_side_prob)
+  * the push demotion, priced against the real payout ladder
+  * staleness -- a book price from before first pitch is not evidence about a
+    game already in progress, and this says so rather than quietly using it
+
+IT WILL USUALLY SAY PASS. On the measured board no standard leg clears the
+55.03% per-leg bar on its own, so an entry of standard legs is normally -EV.
+That is the finding, not a failure of the tool.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import json
+import statistics
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+from batch_pickem.payouts import POWER_MULT, void_ladder
+from batch_pickem.pushes import (LegProbs, entry_ev, exact_side_prob,
+                                 from_book_probability, integer_valued,
+                                 is_pushable)
+from shared.names import name_key
+
+ROOT = Path(__file__).resolve().parent.parent
+MATCHED = ROOT / "data" / "matched_latest.jsonl"
+BOARD = ROOT / "data" / "board_latest.jsonl"
+
+# A book quote taken before a game started says nothing about a game already
+# under way. Beyond this the leg is reported as unpriced rather than priced
+# wrongly -- the mistake that produced most of this project's false signals.
+MAX_QUOTE_AGE_MIN = 240
+
+
+@dataclass
+class PricedLeg:
+    side: str
+    player: str
+    stat: str
+    line: float
+    prob: float | None = None
+    push: float = 0.0
+    n_books: int = 0
+    dispersion: float | None = None
+    book_line: float | None = None
+    note: str = ""
+
+    @property
+    def priced(self) -> bool:
+        return self.prob is not None
+
+
+def _load_matched() -> list[dict]:
+    if not MATCHED.exists():
+        return []
+    return [json.loads(l) for l in
+            MATCHED.read_text(encoding="utf-8").splitlines() if l.strip()]
+
+
+def _quote_age_minutes() -> float | None:
+    if not MATCHED.exists():
+        return None
+    mtime = datetime.datetime.fromtimestamp(MATCHED.stat().st_mtime)
+    return (datetime.datetime.now() - mtime).total_seconds() / 60.0
+
+
+def price_leg(leg: PricedLeg, matched: list[dict]) -> PricedLeg:
+    """Attach a book probability to one leg, or explain why it has none."""
+    key = (name_key(leg.player), leg.stat.strip().lower())
+    cands = [m for m in matched
+             if (name_key(m.get("player") or ""),
+                 (m.get("pp_stat") or "").lower()) == key
+             and m.get("fair_prob_over") is not None
+             and m.get("book_line") is not None]
+    if not cands:
+        leg.note = "no book prices this player/stat"
+        return leg
+
+    # nearest book line to the PP line
+    m = min(cands, key=lambda r: abs(float(r["book_line"]) - leg.line))
+    bl = float(m["book_line"])
+    leg.book_line = bl
+    leg.n_books = m.get("n_books", 0)
+    leg.dispersion = m.get("dispersion")
+
+    p = exact_side_prob(leg.line, leg.side, bl, float(m["fair_prob_over"]),
+                        leg.stat)
+    if p is None:
+        if abs(bl - leg.line) < 1e-9:
+            leg.note = "book line matches but side could not be priced"
+        elif is_pushable(leg.line) and integer_valued(leg.stat):
+            near = "under" if bl < leg.line else "over"
+            leg.note = (f"book at {bl:g} prices only the {near.upper()} of a "
+                        f"{leg.line:g} line; this side needs a push rate")
+        else:
+            leg.note = f"book line {bl:g} is a different event from {leg.line:g}"
+        return leg
+
+    leg.prob = p
+    if m.get("one_sided"):
+        leg.note = "one-sided market: vig-haircut estimate, weaker than a devig"
+    return leg
+
+
+def attach_push_rates(legs: list[PricedLeg]) -> None:
+    """Measure each pushable leg's push rate from the player's game log."""
+    from batch_pickem.corr_bets import FALLBACK_PUSH_RATE, MIN_PUSH_GAMES
+    api = None
+    for l in legs:
+        if not (is_pushable(l.line) and integer_valued(l.stat)):
+            l.push = 0.0
+            continue
+        series = None
+        try:
+            if api is None:
+                from batch_pickem.mlb_stats import MLBStats
+                api = MLBStats()
+            series = api.stat_series(l.player, l.stat)
+        except Exception:
+            series = None
+        if series and len(series) >= MIN_PUSH_GAMES:
+            l.push = round(sum(1 for v in series if abs(v - l.line) < 1e-9)
+                           / len(series), 4)
+            l.note = _join(l.note, f"push {l.push*100:.0f}% measured "
+                                   f"({len(series)}g)")
+        else:
+            l.push = FALLBACK_PUSH_RATE
+            l.note = _join(l.note, f"push {l.push*100:.0f}% assumed "
+                                   f"(board median, no game log)")
+
+
+def _join(a: str, b: str) -> str:
+    return f"{a}; {b}" if a else b
+
+
+def parse_leg(text: str) -> PricedLeg:
+    """'under CJ Abrams / Hitter Fantasy Score / 7'"""
+    parts = [p.strip() for p in text.split("/")]
+    if len(parts) != 3:
+        raise ValueError(f"expected 'side player / stat / line', got: {text!r}")
+    head, stat, line = parts
+    side, _, player = head.partition(" ")
+    side = side.strip().lower()
+    if side not in ("over", "under"):
+        raise ValueError(f"side must be over/under, got {side!r} in {text!r}")
+    return PricedLeg(side=side, player=player.strip(), stat=stat,
+                     line=float(line))
+
+
+def report(legs: list[PricedLeg], mult: float | None) -> str:
+    n = len(legs)
+    out: list[str] = []
+    age = _quote_age_minutes()
+    out.append(f"book quotes: {MATCHED.name}, {age:.0f} min old"
+               if age is not None else "book quotes: none on disk")
+    if age is not None and age > MAX_QUOTE_AGE_MIN:
+        out.append(f"  ** STALE ({age/60:.1f}h). Games in progress are not "
+                   f"described by pre-game prices. Re-run the match for a "
+                   f"live decision. **")
+    out.append("")
+
+    out.append(f"{'side':<6} {'player':<22} {'stat':<22} {'line':>6} "
+               f"{'P(hit)':>8} {'push':>6} {'bks':>4}  note")
+    out.append("-" * 108)
+    for l in legs:
+        p = f"{l.prob*100:7.1f}%" if l.priced else "      --"
+        pu = f"{l.push*100:5.0f}%" if l.push else "     -"
+        out.append(f"{l.side:<6} {l.player[:22]:<22} {l.stat[:22]:<22} "
+                   f"{l.line:6g} {p} {pu} {l.n_books:4d}  {l.note[:40]}")
+
+    unpriced = [l for l in legs if not l.priced]
+    if unpriced:
+        out.append("")
+        out.append(f"{len(unpriced)} of {n} legs have no usable book price.")
+        out.append("An entry EV cannot be computed from a partial slip -- the")
+        out.append("missing legs are not 50/50 by default, they are unknown.")
+        return "\n".join(out)
+
+    m = mult if mult is not None else POWER_MULT.get(n)
+    if m is None:
+        out.append(f"\nno payout multiplier known for a {n}-leg entry; "
+                   f"pass --mult with what the app displays")
+        return "\n".join(out)
+
+    lps = [from_book_probability(l.prob, l.push) for l in legs]
+    res = entry_ev(lps)
+    # entry_ev prices the standard ladder; rescale if the app shows something else
+    base = POWER_MULT.get(n, m)
+    scale = m / base if base else 1.0
+    payout = res["payout"] * scale
+    ev = payout - 1.0
+
+    indep = 1.0
+    for l in legs:
+        indep *= l.prob * (1 - l.push)
+    breakeven = 1.0 / indep if indep > 0 else float("inf")
+
+    out.append("")
+    out.append(f"entry: {n}-pick at {m:g}x"
+               + (" (from the payout table)" if mult is None else " (as displayed)"))
+    out.append(f"  P(all legs hit, no push) : {indep*100:.2f}%")
+    out.append(f"  P(any leg pushes)        : {res['push_any']*100:.1f}%")
+    out.append(f"  expected return          : {payout:.4f}x")
+    out.append(f"  EV                       : {ev*100:+.1f}%")
+    out.append(f"  breakeven multiplier     : {breakeven:.2f}x  "
+               f"(app shows {m:g}x)")
+    out.append("")
+    verdict = "PLACE" if ev > 0 else "PASS"
+    out.append(f"  >>> {verdict}"
+               + ("" if ev > 0 else f" -- needs {breakeven:.2f}x to break even"))
+    if any(l.push for l in legs):
+        out.append("      a push demotes the entry a size (3-pick -> 3.0x, "
+                   "2-pick -> 1.5x); it does not refund")
+    return "\n".join(out)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("legs", nargs="+", help="'side player / stat / line'")
+    ap.add_argument("--mult", type=float, default=None,
+                    help="multiplier the app displays (overrides the table)")
+    args = ap.parse_args()
+
+    legs = [parse_leg(t) for t in args.legs]
+    matched = _load_matched()
+    for l in legs:
+        price_leg(l, matched)
+    attach_push_rates(legs)
+    print(report(legs, args.mult))
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
+    main()
