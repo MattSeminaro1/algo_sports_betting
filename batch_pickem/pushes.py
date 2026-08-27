@@ -53,10 +53,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from batch_pickem.payouts import POWER_MULT
+from batch_pickem.payouts import POWER_MULT, void_ladder
 
-# Smallest legal PrizePicks entry. Pushes that take an entry below this refund
-# the stake rather than paying anything.
+# Smallest entry you can PLACE. Not the smallest an entry can become: voids can
+# reduce one below this, and it keeps playing rather than refunding.
 MIN_ENTRY_LEGS = 2
 
 
@@ -133,13 +133,19 @@ def from_book_probability(p_win_conditional: float, p_push: float) -> LegProbs:
 def entry_multiplier_after_pushes(n_legs: int, n_pushed: int) -> float:
     """Payout multiplier once `n_pushed` legs have voided.
 
-    Returns 1.0 for a refund -- stake back, no profit -- when too few legs
-    survive to form a legal entry.
+    CORRECTED 2026-08-26 against real captured entries. This previously returned
+    1.0 -- a refund -- whenever fewer than MIN_ENTRY_LEGS survived, on the
+    assumption that an entry too small to place must return the stake. The
+    API's own full_payout_multipliers says otherwise:
+
+        3-pick: [[6.0], [3.0, 0.0, 0.0], [1.5, 0.0, 0.0]]
+
+    Two voids leave one leg paying 1.5x, and the trailing zeros mean it pays
+    NOTHING if that leg loses. The stake stays at risk. Treating it as a refund
+    understated the upside and, more importantly, pretended a losing outcome was
+    impossible. See payouts.void_ladder.
     """
-    remaining = n_legs - n_pushed
-    if remaining < MIN_ENTRY_LEGS:
-        return 1.0
-    return POWER_MULT.get(remaining, 1.0)
+    return void_ladder(n_legs, n_pushed)
 
 
 def entry_ev(legs: list[LegProbs], correlation_lift: float = 1.0) -> dict:
@@ -260,18 +266,22 @@ def grade_entry(leg_results: list[str], stake: float = 1.0) -> dict:
 
     voided = sum(1 for r in norm if r in VOIDING)
     lost = sum(1 for r in norm if r in LOSING)
+    remaining = len(norm) - voided
     mult = entry_multiplier_after_pushes(len(norm), voided)
 
     if lost:
         payout = 0.0
         status = "lost"
+    elif remaining < 1:
+        # every leg voided: nothing left to decide, stake genuinely returned
+        payout = stake
+        status = "refund"
     else:
         payout = stake * mult
-        # mult == 1.0 with legs voided means too few survived: stake back
-        status = "refund" if mult == 1.0 and voided else "won"
+        status = "won"
     return {"status": status, "multiplier": mult, "payout": payout,
             "profit": payout - stake, "voided": voided,
-            "legs_remaining": len(norm) - voided}
+            "legs_remaining": remaining}
 
 
 if __name__ == "__main__":
@@ -309,11 +319,16 @@ if __name__ == "__main__":
     assert abs(b.win - 0.456) < 1e-9 and abs(b.push - 0.20) < 1e-9
     assert abs(b.conditional_win - 0.57) < 1e-9, "must round-trip"
 
-    # --- payout table ---
-    assert entry_multiplier_after_pushes(3, 0) == POWER_MULT[3]
+    # --- payout table, against the captured full_payout_multipliers ---
+    # 3-pick: [[6.0], [3.0, 0.0, 0.0], [1.5, 0.0, 0.0]]
+    assert entry_multiplier_after_pushes(3, 0) == 6.0
+    assert entry_multiplier_after_pushes(3, 1) == 3.0, "reduced to a 2-pick"
+    assert entry_multiplier_after_pushes(3, 2) == 1.5, "lone survivor PAYS 1.5x"
+    # 2-pick: [[3.0], [1.5, 0.0, 0.0]]
+    assert entry_multiplier_after_pushes(2, 0) == 3.0
+    assert entry_multiplier_after_pushes(2, 1) == 1.5
+    # a reduced entry pays the standard rate for its new size
     assert entry_multiplier_after_pushes(3, 1) == POWER_MULT[2]
-    assert entry_multiplier_after_pushes(3, 2) == 1.0, "1 leg left -> refund"
-    assert entry_multiplier_after_pushes(2, 1) == 1.0
 
     # --- entry EV ---
     # A push does NOT protect you here, it DEMOTES you: the entry drops to the
@@ -365,19 +380,25 @@ if __name__ == "__main__":
     assert abs((p_over_35 - p_over_45) - 0.18) < 1e-9, "push = gap between rungs"
 
     # --- settlement ---
-    assert grade_entry(["hit", "hit", "hit"])["payout"] == POWER_MULT[3]
+    assert grade_entry(["hit", "hit", "hit"])["payout"] == 6.0
     # the case the codebase had no path for: one leg voids, the rest win
     g = grade_entry(["hit", "hit", "push"])
-    assert g["status"] == "won" and g["payout"] == POWER_MULT[2], g
+    assert g["status"] == "won" and g["payout"] == 3.0, g
     # a loss still kills it no matter how many others voided
     assert grade_entry(["hit", "miss", "push"])["payout"] == 0.0
     # bet_log entry 8: 3-pick, two hits and a DNP -> logged "refund", but the
     # two survivors form a legal 2-pick, so it should have PAID 3.0x
     e8 = grade_entry(["hit", "hit", "void"])
-    assert e8["status"] == "won" and e8["profit"] == POWER_MULT[2] - 1.0, e8
-    # too few survivors really is a refund
+    assert e8["status"] == "won" and e8["profit"] == 2.0, e8
+    # a lone survivor keeps PLAYING -- it does not refund
     r = grade_entry(["hit", "push", "push"])
-    assert r["status"] == "refund" and r["profit"] == 0.0, r
+    assert r["status"] == "won" and r["payout"] == 1.5, r
+    # ...and it can still lose the stake outright
+    l1 = grade_entry(["miss", "push", "push"])
+    assert l1["status"] == "lost" and l1["payout"] == 0.0, l1
+    # only an entry with nothing left to decide is a true refund
+    allv = grade_entry(["push", "push", "push"])
+    assert allv["status"] == "refund" and allv["profit"] == 0.0, allv
     try:
         grade_entry(["hit", "?"])
     except ValueError:

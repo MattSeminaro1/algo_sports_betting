@@ -18,16 +18,63 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 # ---- POWER: {num_legs: all_correct_multiplier} ----
-# 3-leg: user's app displayed 5.5x on two separate all-standard-ish 3-leg
-# Power entries (2026-07-08 and 07-09, Texas). Published tables say 5x; the
-# observed display wins. Keep verifying displays against this table.
+# MEASURED from real entries captured off the account on 2026-08-26 (see
+# data/pickem_capture). These are not published tables or app screenshots but
+# the API's own `payouts` field on placed wagers:
+#
+#   wager 1749646963  2-pick  $20 -> $60   payouts {"2": {multiplier: 3}}
+#   wager 1749645064  3-pick  $20 -> $120  payouts {"3": {multiplier: 6}}
+#
+# The 3-leg entry was 6.0x, not the 5.5x previously recorded here. The 5.5x
+# observation (2026-07-08) came from an entry containing Olson + Albies, both
+# Braves -- and the API exposes a `correlated_entry` flag, false on all three
+# entries captured tonight. So 6.0x is the uncorrelated standard and 5.5x was
+# most likely a same-team reduction. Stated as the most consistent reading of
+# two observations, not as a verified rule: a same-team 3-pick should be
+# re-checked against its displayed multiplier before being trusted at 6.0x.
+#
+# 1 is a real rung. It is not an entry you can place, but it is what a larger
+# entry becomes after legs void, and it PAYS rather than refunding -- see
+# VOID_LADDER.
 POWER_MULT: dict[int, float] = {
+    1: 1.5,
     2: 3.0,
-    3: 5.5,
+    3: 6.0,
     4: 10.0,
     5: 20.0,
     6: 37.5,
 }
+
+# 3-pick multiplier seen on an entry containing a same-team pair (2026-07-08).
+# Kept because it is the only evidence about how correlation is priced.
+CORRELATED_3PICK_MULT = 5.5
+
+# ---- what an entry becomes when legs VOID (push or DNP) ----
+# From `full_payout_multipliers` on the captured wagers. The outer index is the
+# number of legs voided; the entry is paid at the rung for its surviving size:
+#
+#   3-pick: [[6.0], [3.0, 0.0, 0.0], [1.5, 0.0, 0.0]]
+#   2-pick: [[3.0], [1.5, 0.0, 0.0]]
+#
+# Two things this settles, both of which the codebase had wrong:
+#
+#   1. A reduced entry pays the STANDARD rate for its new size -- a 3-pick with
+#      one void pays 3.0x, exactly what a 2-pick pays. So the ladder is just
+#      POWER_MULT[surviving legs] and needs no separate table.
+#   2. Dropping below two legs is NOT a refund. A lone survivor pays 1.5x if it
+#      wins and ZERO if it loses -- the stake stays at risk. That is strictly
+#      worse than a refund on the downside and better on the upside, and it is
+#      the opposite of what a "refund" assumption implies.
+#
+# Promotions break the clean halving: promo entry 1749648988 laddered 3.6 ->
+# 1.65 rather than 3.6 -> 1.8. So when an entry's own multipliers are known,
+# read them; this table is the fallback, not the authority.
+def void_ladder(n_legs: int, n_voided: int) -> float:
+    """Multiplier for an entry of `n_legs` after `n_voided` legs void."""
+    remaining = n_legs - n_voided
+    if remaining < 1:
+        return 1.0            # everything voided: stake genuinely returned
+    return POWER_MULT.get(remaining, 1.0)
 
 # ---- FLEX: {num_legs: {num_correct: multiplier}} ----
 # Any #correct not listed pays 0.
