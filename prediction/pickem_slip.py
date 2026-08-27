@@ -36,19 +36,27 @@ ROOT = Path(__file__).resolve().parent.parent
 SLIP_LATEST = ROOT / "data" / "pickem_slips" / "slip_latest.json"
 
 SIDE_MAP = {"more": "over", "over": "over", "less": "under", "under": "under"}
-# "20 Pts+Rebs+Asts", "0.5 Runs", "2.5 Pitcher Strikeouts"
-LINE_STAT_RE = re.compile(r"^(\d+(?:\.\d+)?)\s+(.{2,40})$")
+# The line and stat render with NO separator: "5.5Hitter FS", "0.5Runs".
+# Tolerate an optional space so both layouts parse.
+LINE_STAT_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*([A-Za-z][^\n]{1,39})$")
 MULT_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*x$", re.I)
 MONEY_RE = re.compile(r"^\$\s*(\d+(?:\.\d+)?)$")
-# "3 Picks", "2 Picks"
-PICKS_RE = re.compile(r"^(\d+)\s+picks?$", re.I)
-# league/team subtitle: "WNBA - SEA", "MLB - ATH"
-TEAM_RE = re.compile(r"^[A-Z0-9]{2,10}\s*[-–]\s*[A-Z0-9]{2,5}$")
+# "2 Players Selected" is what the panel actually says; "N Picks" kept as a
+# fallback in case the wording differs by entry type.
+PICKS_RE = re.compile(r"^(\d+)\s+(?:players?\s+selected|picks?)$", re.I)
+# team/position subtitle: "MLBATH - OF", "WNBA - SEA", "MLBMIN - IF"
+TEAM_RE = re.compile(r"^[A-Z0-9]{2,12}\s*[-–]\s*[A-Za-z0-9]{1,5}$")
+# matchup row: "vs MIN 20m 2s", "@ ATH 20m 2s"
+MATCHUP_RE = re.compile(r"^(?:vs\.?|@)\s+\w+", re.I)
+# chrome the panel prints around the legs
+CHROME = {"current lineup", "clear", "power play", "flex play", "place entry",
+          "minimum guarantee", "1st place pays", "2 correct pays",
+          "remove", "edit"}
 
 
 @dataclass
 class SlipLeg:
-    side: str
+    side: str | None          # None when the selection marker was not found
     player: str
     stat: str
     line: float
@@ -68,43 +76,119 @@ class Slip:
     @property
     def complete(self) -> bool:
         return bool(self.legs) and all(
-            l.player and l.stat and l.line is not None for l in self.legs)
+            l.player and l.stat and l.line is not None and l.side
+            for l in self.legs)
 
 
-def parse_text(text: str) -> Slip:
-    """Turn the slip panel's innerText into legs."""
+# Attribute values that positively mark a chosen button, in priority order.
+# aria state is checked first because it is semantic and stable; class-name
+# matching is a fallback because those names are generated.
+_ARIA_TRUE = ("aria-pressed", "aria-checked", "aria-selected")
+_SELECTED_WORDS = ("selected", "active", "chosen", "picked", "is-on", "checked")
+
+
+def _looks_selected(s: dict) -> bool | None:
+    """True/False if a marker is found, None if this element carries no signal."""
+    attrs = {**(s.get("parent_attrs") or {}), **(s.get("attrs") or {})}
+    for k in _ARIA_TRUE:
+        if k in attrs:
+            return str(attrs[k]).lower() == "true"
+    blob = " ".join(f"{k}={v}" for k, v in attrs.items()
+                    if k in ("class", "data-selected", "data-state",
+                             "data-active", "data-checked")).lower()
+    if blob:
+        if any(w in blob for w in _SELECTED_WORDS):
+            return True
+        return False if "class" in attrs else None
+    return None
+
+
+def _selected_sides(sides: list[dict]) -> list[str | None]:
+    """Which side is chosen for each leg, from the captured markers.
+
+    Side tokens arrive in document order, two per leg (More then Less), so they
+    pair up. Within a pair, prefer an explicit marker; if neither is marked but
+    they differ in styling, the one that differs from the pair's default is the
+    chosen one -- a highlighted button is exactly what a selection looks like.
+    Returns None for a pair that gives no usable signal, rather than a guess.
+    """
+    out: list[str | None] = []
+    for a, b in zip(sides[0::2], sides[1::2]):
+        sa, sb = _looks_selected(a), _looks_selected(b)
+        if sa is True and sb is not True:
+            out.append(SIDE_MAP.get(a.get("text", "").lower()))
+            continue
+        if sb is True and sa is not True:
+            out.append(SIDE_MAP.get(b.get("text", "").lower()))
+            continue
+        # no explicit marker: fall back to a visual difference
+        ka = (a.get("style") or {})
+        kb = (b.get("style") or {})
+        keys = ("backgroundColor", "color", "borderColor", "fontWeight")
+        diff = [k for k in keys if ka.get(k) != kb.get(k)]
+        if not diff:
+            out.append(None)
+            continue
+        # the selected control is the one whose background is not transparent
+        for tok, other in ((a, b), (b, a)):
+            bg = (tok.get("style") or {}).get("backgroundColor", "")
+            obg = (other.get("style") or {}).get("backgroundColor", "")
+            if bg and bg != obg and "rgba(0, 0, 0, 0)" not in bg:
+                out.append(SIDE_MAP.get(tok.get("text", "").lower()))
+                break
+        else:
+            out.append(None)
+    return out
+
+
+def _is_chrome(s: str) -> bool:
+    low = s.lower().strip()
+    return low in CHROME or low.startswith("you must hit") \
+        or low.startswith("in the event of")
+
+
+def parse_text(text: str, sides: list[dict] | None = None) -> Slip:
+    """Turn the slip panel's innerText into legs.
+
+    The panel renders a leg as:
+
+        Lawrence Butler          <- player
+        MLBATH - OF              <- team/position
+        vs MIN 20m 2s            <- matchup + countdown
+        5.5Hitter FS             <- line and stat, NO separator
+        More                     <- both sides always render
+        Less
+
+    so the "<line><stat>" row anchors a leg, not the side token -- the side
+    tokens come in pairs and say nothing about which was chosen. `sides` (from
+    dom.js) carries the selection markers; without it the side is left None
+    rather than guessed, because guessing inverts the leg and its EV.
+    """
     lines = [l.strip() for l in (text or "").split("\n")]
     lines = [l for l in lines if l]
     slip = Slip()
 
-    # locate side tokens; each anchors one leg
-    idx_sides = [i for i, l in enumerate(lines)
-                 if l.lower() in SIDE_MAP]
+    picked = _selected_sides(sides) if sides else []
 
-    for i in idx_sides:
-        side = SIDE_MAP[lines[i].lower()]
+    # each "<line><stat>" row is one leg
+    anchors = [i for i, l in enumerate(lines)
+               if LINE_STAT_RE.match(l) and not PICKS_RE.match(l)
+               and not MULT_RE.match(l) and not _is_chrome(l)
+               and not MATCHUP_RE.match(l)]
 
-        # the "<line> <stat>" row is normally just after the side token;
-        # fall back to just before it if the layout differs
-        line_val = stat = None
-        for j in list(range(i + 1, min(i + 4, len(lines)))) + \
-                 list(range(i - 1, max(i - 4, -1), -1)):
-            m = LINE_STAT_RE.match(lines[j])
-            if m and not PICKS_RE.match(lines[j]):
-                line_val, stat = float(m.group(1)), m.group(2).strip()
-                break
-        if line_val is None:
-            slip.warnings.append(f"no line/stat found near '{lines[i]}' (#{i})")
-            continue
+    for n, i in enumerate(anchors):
+        m = LINE_STAT_RE.match(lines[i])
+        line_val, stat = float(m.group(1)), m.group(2).strip()
 
-        # player name: nearest preceding line that is not a team subtitle,
-        # a side token, a money figure or a line/stat row
+        # player name: nearest preceding line that is not a subtitle, matchup,
+        # side token, money figure, multiplier or panel chrome
         player = None
-        for j in range(i - 1, max(i - 6, -1), -1):
+        for j in range(i - 1, max(i - 8, -1), -1):
             cand = lines[j]
             if (cand.lower() in SIDE_MAP or TEAM_RE.match(cand)
-                    or MONEY_RE.match(cand) or MULT_RE.match(cand)
-                    or LINE_STAT_RE.match(cand) or PICKS_RE.match(cand)):
+                    or MATCHUP_RE.match(cand) or MONEY_RE.match(cand)
+                    or MULT_RE.match(cand) or LINE_STAT_RE.match(cand)
+                    or PICKS_RE.match(cand) or _is_chrome(cand)):
                 continue
             if len(cand) < 2 or len(cand) > 40:
                 continue
@@ -114,6 +198,12 @@ def parse_text(text: str) -> Slip:
             slip.warnings.append(f"no player name found above '{lines[i]}'")
             continue
 
+        side = picked[n] if n < len(picked) else None
+        if side is None:
+            slip.warnings.append(
+                f"side not determined for {player} {stat} {line_val:g} "
+                f"-- both More and Less render, and no selection marker was "
+                f"found in the captured attributes")
         slip.legs.append(SlipLeg(side=side, player=player, stat=stat,
                                  line=line_val))
 
@@ -139,7 +229,7 @@ def load_latest() -> tuple[Slip, dict] | None:
     if not SLIP_LATEST.exists():
         return None
     frame = json.loads(SLIP_LATEST.read_text(encoding="utf-8"))
-    slip = parse_text(frame.get("text") or "")
+    slip = parse_text(frame.get("text") or "", frame.get("sides"))
     if slip.multiplier is None and frame.get("multiplier"):
         slip.multiplier = float(frame["multiplier"])
     return slip, frame
@@ -163,14 +253,19 @@ def _main() -> None:
           f"{slip.multiplier if slip.multiplier else '?'}x, "
           f"stake {('$%.2f' % slip.stake) if slip.stake else '?'}\n")
     for l in slip.legs:
-        print(f"  {l.side:<6} {l.player[:24]:<24} {l.stat[:22]:<22} {l.line:g}")
+        print(f"  {str(l.side or '?'):<6} {l.player[:24]:<24} "
+              f"{l.stat[:22]:<22} {l.line:g}")
     for w in slip.warnings:
         print(f"  ! {w}")
-    if slip.legs:
+    if slip.complete:
         print("\nprice it with:")
         args = " ".join(f'"{l.as_arg()}"' for l in slip.legs)
         mult = f" --mult {slip.multiplier:g}" if slip.multiplier else ""
         print(f"  python -m batch_pickem.price_slip {args}{mult}")
+    elif slip.legs:
+        print("\nsides could not be read; pass them explicitly, e.g.")
+        for l in slip.legs:
+            print(f'  "over|under {l.player} / {l.stat} / {l.line:g}"')
 
 
 if __name__ == "__main__":

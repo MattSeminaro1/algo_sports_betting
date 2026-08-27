@@ -90,21 +90,47 @@
     }
     if (!text || text.length > MAX_TEXT * 4) return;   // whole page, not a slip
 
-    // best-effort structure, explicitly a guess
-    const rows = [];
+    // WHICH SIDE IS SELECTED IS NOT IN THE TEXT.
+    //
+    // Measured: the panel renders BOTH "More" and "Less" for every leg, so
+    // innerText alone cannot say which one you picked -- the choice is marked
+    // visually. Parsing text only would have silently guessed the side, which
+    // inverts the leg and the EV with it.
+    //
+    // So capture what could carry the mark -- aria state, data attributes,
+    // classes, and the computed styles that a highlighted button differs in --
+    // and let Python decide which signal actually separates them. Reading
+    // computed style is a read; nothing here changes the page.
+    const sides = [];
     for (const tok of tokens) {
-      let el = tok;
-      let hops = 0;
-      while (el && hops < 6) {
-        const t = el.innerText || "";
-        if (/\d/.test(t) && t.length > 6 && t.length < 400) break;
-        el = el.parentElement;
-        hops += 1;
-      }
-      if (!el) continue;
-      const lines = (el.innerText || "").split("\n")
-        .map((s) => s.trim()).filter(Boolean);
-      rows.push({ side: tok.textContent.trim(), lines: lines.slice(0, 8) });
+      const attrs = {};
+      try {
+        for (const a of tok.attributes) attrs[a.name] = String(a.value).slice(0, 120);
+      } catch (_) {}
+      let cs = {};
+      try {
+        const s = getComputedStyle(tok);
+        cs = {
+          backgroundColor: s.backgroundColor, color: s.color,
+          borderColor: s.borderColor, fontWeight: s.fontWeight,
+          opacity: s.opacity,
+        };
+      } catch (_) {}
+      const par = tok.parentElement;
+      let parAttrs = {};
+      try {
+        if (par) for (const a of par.attributes) {
+          parAttrs[a.name] = String(a.value).slice(0, 120);
+        }
+      } catch (_) {}
+      sides.push({
+        text: (tok.textContent || "").trim(),
+        tag: tok.tagName,
+        attrs,
+        style: cs,
+        parent_tag: par ? par.tagName : null,
+        parent_attrs: parAttrs,
+      });
     }
 
     const m = MULT_RE.exec(text);
@@ -116,11 +142,16 @@
       multiplier_text: m ? m[0] : null,
       multiplier: m ? parseFloat(m[1]) : null,
       text: text.slice(0, MAX_TEXT),
-      rows_guess: rows.slice(0, 12),
+      sides: sides.slice(0, 24),
     };
 
-    // only emit on change -- the observer fires constantly on a live board
-    const sig = payload.text + "|" + payload.multiplier_text;
+    // Change-detection must include the side markers: switching More -> Less
+    // leaves the text identical and only the styling moves. Signing on text
+    // alone would drop exactly the edit that matters most.
+    const sig = payload.text + "|" + payload.multiplier_text + "|" +
+      sides.map((s) => s.text + JSON.stringify(s.attrs) +
+                       (s.style && s.style.backgroundColor) +
+                       JSON.stringify(s.parent_attrs)).join("~");
     if (sig === lastSent) return;
     lastSent = sig;
 
