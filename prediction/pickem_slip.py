@@ -46,8 +46,12 @@ MONEY_RE = re.compile(r"^\$\s*(\d+(?:\.\d+)?)$")
 PICKS_RE = re.compile(r"^(\d+)\s+(?:players?\s+selected|picks?)$", re.I)
 # team/position subtitle: "MLBATH - OF", "WNBA - SEA", "MLBMIN - IF"
 TEAM_RE = re.compile(r"^[A-Z0-9]{2,12}\s*[-–]\s*[A-Za-z0-9]{1,5}$")
-# matchup row: "vs MIN 20m 2s", "@ ATH 20m 2s"
-MATCHUP_RE = re.compile(r"^(?:vs\.?|@)\s+\w+", re.I)
+# Matchup row. Two layouts, depending on how close the game is:
+#   "vs MIN 20m 2s"                  -- imminent: opponent then a countdown
+#   "Wed, Aug 26 9:00 PM @ SEA"      -- later today: date/time THEN opponent
+# Anchoring on the leading token missed the second form and the date row was
+# taken for the player's name. Match the "vs/@ TEAM" fragment wherever it sits.
+MATCHUP_RE = re.compile(r"(?:^|\s)(?:vs\.?|@)\s+[A-Za-z]{2,5}\b", re.I)
 # chrome the panel prints around the legs
 CHROME = {"current lineup", "clear", "power play", "flex play", "place entry",
           "minimum guarantee", "1st place pays", "2 correct pays",
@@ -174,7 +178,7 @@ def parse_text(text: str, sides: list[dict] | None = None) -> Slip:
     anchors = [i for i, l in enumerate(lines)
                if LINE_STAT_RE.match(l) and not PICKS_RE.match(l)
                and not MULT_RE.match(l) and not _is_chrome(l)
-               and not MATCHUP_RE.match(l)]
+               and not MATCHUP_RE.search(l)]
 
     for n, i in enumerate(anchors):
         m = LINE_STAT_RE.match(lines[i])
@@ -186,7 +190,7 @@ def parse_text(text: str, sides: list[dict] | None = None) -> Slip:
         for j in range(i - 1, max(i - 8, -1), -1):
             cand = lines[j]
             if (cand.lower() in SIDE_MAP or TEAM_RE.match(cand)
-                    or MATCHUP_RE.match(cand) or MONEY_RE.match(cand)
+                    or MATCHUP_RE.search(cand) or MONEY_RE.match(cand)
                     or MULT_RE.match(cand) or LINE_STAT_RE.match(cand)
                     or PICKS_RE.match(cand) or _is_chrome(cand)):
                 continue

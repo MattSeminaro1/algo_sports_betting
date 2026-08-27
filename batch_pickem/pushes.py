@@ -60,23 +60,44 @@ from batch_pickem.payouts import POWER_MULT, void_ladder
 MIN_ENTRY_LEGS = 2
 
 
-def is_pushable(line: float) -> bool:
-    """True when the line can be landed on exactly.
+# Stats that do NOT take integer values. Fantasy scores are built from weighted
+# components (a single is 3.0, an RBI 3.5), so they land on halves and quarters
+# routinely. Matched by substring against the PrizePicks stat name.
+NON_INTEGER_STATS = ("fantasy", "score")
 
-    Only whole numbers, and only because these stats are integer-valued -- you
-    cannot record 4.5 strikeouts. A half-point line is unpushable by
-    construction, which is precisely why books use them.
+
+def integer_valued(stat: str) -> bool:
+    """True when the stat can only take whole values (hits, strikeouts, rebs)."""
+    s = (stat or "").lower()
+    return not any(k in s for k in NON_INTEGER_STATS)
+
+
+def is_pushable(line: float, stat: str = "") -> bool:
+    """True when the stat can land exactly on this line.
+
+    For an integer-valued stat only a whole line is reachable -- you cannot
+    record 4.5 strikeouts -- which is exactly why books post half-points.
+
+    A FRACTIONAL stat has no such protection: any posted line can be hit. Brooks
+    Lee landed on 6.5 Hitter Fantasy Score in 7 of 127 games (5.5%), because a
+    single plus an RBI is 3.0 + 3.5 = 6.5 exactly. Treating a half-point line as
+    unpushable here graded those 7 games as losses.
+
+    Defaults to the integer rule when the stat is unknown, which is the old
+    behaviour and the safe one for the stats that dominate the board.
     """
+    if not integer_valued(stat):
+        return True
     return float(line).is_integer()
 
 
-def outcome(value: float, line: float, side: str) -> str:
+def outcome(value: float, line: float, side: str, stat: str = "") -> str:
     """Grade one leg: 'win', 'push', or 'loss'.
 
     The three-way replacement for corr_bets._hit(), which collapsed push into
-    loss on both sides.
+    loss on both sides. Pass `stat` so fractional stats are graded correctly.
     """
-    if is_pushable(line) and abs(value - line) < 1e-9:
+    if is_pushable(line, stat) and abs(value - line) < 1e-9:
         return "push"
     if side == "over":
         return "win" if value > line else "loss"
@@ -194,19 +215,6 @@ def entry_ev(legs: list[LegProbs], correlation_lift: float = 1.0) -> dict:
     return {"ev": total - 1.0, "payout": total, "push_any": push_any}
 
 
-# Stats that do NOT take integer values, so the exact correspondence below does
-# not hold for them. Fantasy scores carry halves, so "landing on" a whole line
-# is not the only way to push and a half-point-away line is not a neighbouring
-# outcome. Matched by substring against the PrizePicks stat name.
-NON_INTEGER_STATS = ("fantasy", "score")
-
-
-def integer_valued(stat: str) -> bool:
-    """True when the stat can only take whole values (hits, strikeouts, rebs)."""
-    s = (stat or "").lower()
-    return not any(k in s for k in NON_INTEGER_STATS)
-
-
 def exact_side_prob(pp_line: float, side: str, book_line: float,
                     book_p_over: float, stat: str = "") -> float | None:
     """P(PrizePicks side hits) from a book line, EXACTLY, or None.
@@ -233,7 +241,7 @@ def exact_side_prob(pp_line: float, side: str, book_line: float,
     d = book_line - pp_line
     if abs(d) < 1e-9:                       # same line: both sides valid
         return book_p_over if side == "over" else 1.0 - book_p_over
-    if not (is_pushable(pp_line) and integer_valued(stat)):
+    if not (float(pp_line).is_integer() and integer_valued(stat)):
         return None                          # not the whole-number case
     if abs(d + 0.5) < 1e-9 and side == "under":     # book sits below
         return 1.0 - book_p_over
@@ -294,10 +302,21 @@ if __name__ == "__main__":
     assert outcome(3, 4.0, "over") == "loss"
     assert outcome(3, 4.0, "under") == "win"
     assert outcome(4, 4.0, "under") == "push", "exact must push on BOTH sides"
-    # half-point lines cannot push
+    # half-point lines cannot push -- for an INTEGER stat
     assert outcome(4, 4.5, "over") == "loss"
     assert outcome(5, 4.5, "over") == "win"
     assert not is_pushable(4.5) and is_pushable(4.0)
+    assert not is_pushable(4.5, "Pitcher Strikeouts")
+
+    # ...but a FRACTIONAL stat can land on a half-point. Brooks Lee hit exactly
+    # 6.5 Hitter Fantasy Score in 7 of 127 games: a single (3.0) plus an RBI
+    # (3.5). Grading those as losses is a 5.5% error on that leg.
+    assert is_pushable(6.5, "Hitter Fantasy Score")
+    assert outcome(6.5, 6.5, "over", "Hitter Fantasy Score") == "push"
+    assert outcome(6.5, 6.5, "under", "Hitter Fantasy Score") == "push"
+    assert outcome(6.5, 6.5, "over") == "loss", "unknown stat keeps the old rule"
+    assert outcome(9.2, 6.5, "over", "Hitter Fantasy Score") == "win"
+    assert outcome(3.0, 6.5, "over", "Hitter Fantasy Score") == "loss"
 
     # the exact bug this module fixes
     from batch_pickem.corr_bets import _hit
