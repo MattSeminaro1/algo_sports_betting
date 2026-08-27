@@ -92,11 +92,28 @@ class PricedLeg:
                         max(0.0, 1.0 - self.prob - self.push))
 
 
+_matched_cache: tuple[float, int, list[dict]] | None = None
+
+
 def _load_matched() -> list[dict]:
+    """Parsed matched_latest.jsonl, cached on the file's mtime and size.
+
+    The file is ~1.7MB and roughly 1900 rows. Callers ask for it per leg and
+    per side -- and the live UI asked once a second -- so re-parsing it every
+    time was the single biggest cost in the loop. Keyed on (mtime, size) so a
+    fresh match is picked up automatically without a restart.
+    """
+    global _matched_cache
     if not MATCHED.exists():
         return []
-    return [json.loads(l) for l in
+    st = MATCHED.stat()
+    key = (st.st_mtime, st.st_size)
+    if _matched_cache and _matched_cache[:2] == key:
+        return _matched_cache[2]
+    rows = [json.loads(l) for l in
             MATCHED.read_text(encoding="utf-8").splitlines() if l.strip()]
+    _matched_cache = (key[0], key[1], rows)
+    return rows
 
 
 def _quote_age_minutes() -> float | None:

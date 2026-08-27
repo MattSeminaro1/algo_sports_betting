@@ -238,21 +238,40 @@ _SPORT_KEY = {"MLB": "baseball_mlb", "WNBA": "basketball_wnba",
 _refresh_lock = threading.Lock()
 
 
+def _league_for(player: str, stat: str) -> str | None:
+    """League for a leg, from the matched file only.
+
+    Deliberately NOT leg_detail(): that pulls game logs from the MLB/WNBA APIs
+    to build form windows, which is far too heavy for something the page asks
+    about repeatedly. Preflight only needs the league.
+    """
+    from shared.names import name_key
+    nk = name_key(player)
+    st = stat.lower()
+    for m in _load_matched():
+        if (name_key(m.get("player") or "") == nk
+                and (m.get("pp_stat") or "").lower() == st
+                and m.get("league")):
+            return m["league"]
+    return None
+
+
 def _slip_legs() -> list[dict]:
     """Legs of the current slip with their league, for batch operations."""
     with _lock:
         legs = list(_state.get("legs") or [])
-    out = []
-    for l in legs:
-        d_league = None
-        for s in ("over", "under"):
-            n = (l.get("sides", {}).get(s) or {}).get("note") or ""
-            if n:
-                break
-        det = leg_detail(l["player"], l["stat"], l["line"])
-        out.append({"player": l["player"], "stat": l["stat"], "line": l["line"],
-                    "league": det.get("league")})
-    return out
+    return [{"player": l["player"], "stat": l["stat"], "line": l["line"],
+             "league": _league_for(l["player"], l["stat"])} for l in legs]
+
+
+_preflight_cache: tuple[str, dict] | None = None
+
+
+def _slip_sig() -> str:
+    with _lock:
+        legs = _state.get("legs") or []
+        return "|".join(f"{l.get('player')}~{l.get('stat')}~{l.get('line')}"
+                        for l in legs)
 
 
 def preflight() -> dict:
@@ -260,7 +279,15 @@ def preflight() -> dict:
 
     Exists because a button that just fails is useless: the cost and the reason
     it cannot run should be visible BEFORE the click, not after.
+
+    Cached on the slip's own signature. The page used to ask once a second, and
+    each ask re-walked the matched file for every leg -- pure waste while a slip
+    sits unchanged, which is most of the time.
     """
+    global _preflight_cache
+    sig = _slip_sig()
+    if _preflight_cache and _preflight_cache[0] == sig:
+        return _preflight_cache[1]
     from batch_pickem.league_markets import map_stat_for
     from batch_pickem.match import DAILY_BOOKS
     from shared.config import get_parlay_api_key
@@ -282,13 +309,15 @@ def preflight() -> dict:
                               f"no book market maps to {l['stat']!r}"))})
     # One fetch per LEAGUE, not per leg: two WNBA legs share the same pull.
     cost = 3 * len(DAILY_BOOKS) * len(leagues)
-    return {"key_present": key, "books": DAILY_BOOKS, "leagues": sorted(leagues),
-            "credits": cost, "legs": rows,
-            "ready": bool(key and leagues),
-            "why": (None if key else
-                    "No ParlayAPI key. Add \"parlay_api_key\" to "
-                    "config.local.json or set PARLAY_API_KEY, then restart "
-                    "this server.")}
+    res = {"key_present": key, "books": DAILY_BOOKS, "leagues": sorted(leagues),
+           "credits": cost, "legs": rows,
+           "ready": bool(key and leagues),
+           "why": (None if key else
+                   "No ParlayAPI key. Add \"parlay_api_key\" to "
+                   "config.local.json or set PARLAY_API_KEY, then restart "
+                   "this server.")}
+    _preflight_cache = (sig, res)
+    return res
 
 
 def refresh_slip() -> dict:
@@ -561,11 +590,35 @@ function render(d){
     if(c){ c.innerHTML=openHtml; document.getElementById("d-"+openLeg).style.display=""; }
   }
   if(refreshOut) document.getElementById("rfo").innerHTML=refreshOut;
-  updatePreflight();
+  // Preflight only when the SLIP changes. It was on the 1s render loop, which
+  // re-asked every second for a slip that had not moved -- and each ask walked
+  // the matched file per leg. The signature is what the answer depends on.
+  const sig=(d.legs||[]).map(l=>`${l.player}~${l.stat}~${l.line}`).join("|");
+  if(sig!==preflightSig){ preflightSig=sig; updatePreflight(); }
+  else if(lastPreflight) applyPreflight(lastPreflight);
 }
 
 // --- fresh book prices for the whole slip -------------------------------
-let refreshOut=null, busy=false;
+let refreshOut=null, busy=false, preflightSig=null, lastPreflight=null;
+
+function applyPreflight(p){
+  const s=document.getElementById("rfs"), b=document.getElementById("rfb");
+  if(!s||!b) return;
+  if(!p.key_present){
+    b.disabled=true; s.innerHTML=` · <span class="bad">${p.why}</span>`; return;
+  }
+  if(!p.ready){
+    b.disabled=true;
+    const bad=(p.legs||[]).filter(l=>!l.ready).map(l=>`${l.player}: ${l.why}`);
+    s.innerHTML=` · <span class="warn">nothing refreshable${bad.length?" — "+bad.join("; "):""}</span>`;
+    return;
+  }
+  b.disabled=false;
+  const bad=(p.legs||[]).filter(l=>!l.ready);
+  s.innerHTML=` · ${p.credits} credits — ${p.leagues.length} league(s) × `
+    + `${p.books.length} books, one pull per league`
+    + (bad.length?` · <span class="warn">${bad.length} leg(s) not refreshable</span>`:"");
+}
 
 async function updatePreflight(){
   if(busy) return;
@@ -573,22 +626,8 @@ async function updatePreflight(){
   if(!s||!b) return;
   try{
     const p=await (await fetch("/api/preflight")).json();
-    if(!p.key_present){
-      b.disabled=true;
-      s.innerHTML=` · <span class="bad">${p.why}</span>`;
-      return;
-    }
-    if(!p.ready){
-      b.disabled=true;
-      const bad=(p.legs||[]).filter(l=>!l.ready).map(l=>`${l.player}: ${l.why}`);
-      s.innerHTML=` · <span class="warn">nothing refreshable${bad.length?" — "+bad.join("; "):""}</span>`;
-      return;
-    }
-    b.disabled=false;
-    const bad=(p.legs||[]).filter(l=>!l.ready);
-    s.innerHTML=` · ${p.credits} credits — ${p.leagues.length} league(s) × `
-      + `${p.books.length} books, one pull per league`
-      + (bad.length?` · <span class="warn">${bad.length} leg(s) not refreshable</span>`:"");
+    lastPreflight=p;
+    applyPreflight(p);
   }catch(e){ s.textContent=" · preflight unavailable"; }
 }
 
