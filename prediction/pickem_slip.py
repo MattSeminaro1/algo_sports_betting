@@ -58,6 +58,100 @@ CHROME = {"current lineup", "clear", "power play", "flex play", "place entry",
           "remove", "edit"}
 
 
+# ---------------------------------------------------------------- stat names
+#
+# The slip panel ABBREVIATES: "1.5TB", "5.5Hitter FS", "2.5Ks", where the board
+# and the matched book data say "Total Bases", "Hitter Fantasy Score", "Pitcher
+# Strikeouts". Every lookup keyed on the slip's spelling therefore missed, and
+# the leg reported as unpriced while books priced it fine.
+#
+# Resolution uses the board rather than a hardcoded table, because the board is
+# the same source PrizePicks renders from and it cannot drift out of sync. The
+# board narrows by (player, line) -- unique 65% of the time on its own -- and
+# the abbreviation settles the rest.
+#
+# Only genuine idioms that no string rule can derive live here.
+_STAT_ALIASES = {
+    "ks": "strikeouts",
+    "fs": "fantasy score",
+    "tb": "total bases",
+    "pts": "points", "rebs": "rebounds", "asts": "assists",
+    "hr": "home runs", "rbi": "rbis", "sb": "stolen bases",
+    "bb": "walks", "so": "strikeouts",
+}
+
+BOARD_JSONL = ROOT / "data" / "board_latest.jsonl"
+_board_index: dict | None = None
+
+
+def _board() -> dict:
+    """(name_key, line) -> {stat_type, ...} from the current board."""
+    global _board_index
+    if _board_index is None:
+        from shared.names import name_key
+        idx: dict = {}
+        try:
+            for l in BOARD_JSONL.read_text(encoding="utf-8").splitlines():
+                if not l.strip():
+                    continue
+                b = json.loads(l)
+                nm, st, ln = (b.get("player_display_name"), b.get("stat_type"),
+                              b.get("line_score"))
+                if nm and st and ln is not None:
+                    idx.setdefault((name_key(nm), float(ln)), set()).add(st)
+        except OSError:
+            idx = {}
+        _board_index = idx
+    return _board_index
+
+
+def _expand(abbrev: str) -> str:
+    """Expand abbreviated words: 'Hitter FS' -> 'hitter fantasy score'."""
+    out = []
+    for w in abbrev.lower().replace("+", " + ").split():
+        out.append(_STAT_ALIASES.get(w.strip("."), w))
+    return " ".join(out).replace(" + ", "+")
+
+
+def _matches(abbrev: str, full: str) -> bool:
+    a, f = _expand(abbrev), full.lower().strip()
+    if a == f or f == abbrev.lower().strip():
+        return True
+    if f.startswith(a) or f.endswith(a):
+        return True
+    # every expanded token must appear, in order
+    ft = f.replace("+", " + ").split()
+    at = a.replace("+", " + ").split()
+    i = 0
+    for tok in ft:
+        if i < len(at) and (tok == at[i] or tok.startswith(at[i])):
+            i += 1
+    return i == len(at)
+
+
+def resolve_stat(player: str, abbrev: str, line: float) -> tuple[str, str | None]:
+    """Map the slip's abbreviated stat to the board's full name.
+
+    Returns (resolved_or_original, warning). Never guesses between equally good
+    candidates -- an ambiguous leg keeps its abbreviation and says so, because a
+    wrong stat silently prices a different market.
+    """
+    from shared.names import name_key
+    cands = _board().get((name_key(player), float(line)))
+    if not cands:
+        return abbrev, None                      # nothing to resolve against
+    if abbrev in cands:
+        return abbrev, None                      # already the full name
+    hits = [c for c in cands if _matches(abbrev, c)]
+    if len(hits) == 1:
+        return hits[0], None
+    if not hits:
+        return abbrev, (f"stat {abbrev!r} matched none of the board's "
+                        f"{sorted(cands)} for {player} at {line:g}")
+    return abbrev, (f"stat {abbrev!r} is ambiguous between {sorted(hits)} "
+                    f"for {player} at {line:g}")
+
+
 @dataclass
 class SlipLeg:
     side: str | None          # None when the selection marker was not found
@@ -201,6 +295,10 @@ def parse_text(text: str, sides: list[dict] | None = None) -> Slip:
         if not player:
             slip.warnings.append(f"no player name found above '{lines[i]}'")
             continue
+
+        stat, warn = resolve_stat(player, stat, line_val)
+        if warn:
+            slip.warnings.append(warn)
 
         side = picked[n] if n < len(picked) else None
         if side is None:

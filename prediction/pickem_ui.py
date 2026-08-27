@@ -238,6 +238,123 @@ _SPORT_KEY = {"MLB": "baseball_mlb", "WNBA": "basketball_wnba",
 _refresh_lock = threading.Lock()
 
 
+def _slip_legs() -> list[dict]:
+    """Legs of the current slip with their league, for batch operations."""
+    with _lock:
+        legs = list(_state.get("legs") or [])
+    out = []
+    for l in legs:
+        d_league = None
+        for s in ("over", "under"):
+            n = (l.get("sides", {}).get(s) or {}).get("note") or ""
+            if n:
+                break
+        det = leg_detail(l["player"], l["stat"], l["line"])
+        out.append({"player": l["player"], "stat": l["stat"], "line": l["line"],
+                    "league": det.get("league")})
+    return out
+
+
+def preflight() -> dict:
+    """Can we refresh, and what would it cost? Spends nothing.
+
+    Exists because a button that just fails is useless: the cost and the reason
+    it cannot run should be visible BEFORE the click, not after.
+    """
+    from batch_pickem.league_markets import map_stat_for
+    from batch_pickem.match import DAILY_BOOKS
+    from shared.config import get_parlay_api_key
+
+    key = bool(get_parlay_api_key())
+    legs = _slip_legs()
+    rows, leagues = [], set()
+    for l in legs:
+        lg = (l.get("league") or "").upper()
+        sport = _SPORT_KEY.get(lg)
+        market = map_stat_for(lg, l["stat"]) if lg else None
+        ok = bool(sport and market)
+        if ok:
+            leagues.add(sport)
+        rows.append({**l, "sport_key": sport, "market": market, "ready": ok,
+                     "why": (None if ok else
+                             ("league unknown for this leg" if not lg else
+                              f"no ParlayAPI sport for {lg}" if not sport else
+                              f"no book market maps to {l['stat']!r}"))})
+    # One fetch per LEAGUE, not per leg: two WNBA legs share the same pull.
+    cost = 3 * len(DAILY_BOOKS) * len(leagues)
+    return {"key_present": key, "books": DAILY_BOOKS, "leagues": sorted(leagues),
+            "credits": cost, "legs": rows,
+            "ready": bool(key and leagues),
+            "why": (None if key else
+                    "No ParlayAPI key. Add \"parlay_api_key\" to "
+                    "config.local.json or set PARLAY_API_KEY, then restart "
+                    "this server.")}
+
+
+def refresh_slip() -> dict:
+    """Fresh book prices for EVERY leg in the slip. SPENDS CREDITS.
+
+    Fetches each distinct league ONCE and serves all its legs from that pull --
+    two WNBA legs cost one league fetch, not two. Per-leg refreshing would have
+    charged twice for identical data.
+    """
+    from batch_pickem.league_markets import map_stat_for
+    from batch_pickem.match import DAILY_BOOKS
+    from shared.feeds.parlayapi import ParlayClient, index_props
+    from shared.names import name_key
+
+    pre = preflight()
+    if not pre["ready"]:
+        return {"error": pre["why"] or "nothing in this slip can be refreshed",
+                "preflight": pre}
+
+    with _refresh_lock:
+        c = ParlayClient()
+        by_sport, errs, nrows = {}, [], 0
+        for sport in pre["leagues"]:
+            rows = []
+            for b in DAILY_BOOKS:
+                try:
+                    rows.extend(c.props(sport, b))
+                except Exception as e:  # noqa: BLE001
+                    errs.append(f"{sport}/{b}: {type(e).__name__}: {str(e)[:90]}")
+            nrows += len(rows)
+            by_sport[sport] = index_props(rows)
+
+    out = []
+    for l in pre["legs"]:
+        if not l["ready"]:
+            out.append({**l, "quotes": []})
+            continue
+        idx = by_sport.get(l["sport_key"], {})
+        quotes = []
+        for bl in idx.get((name_key(l["player"]), l["market"]), []):
+            po = bl.devigged_over()
+            if po is None:
+                continue
+            quotes.append({"book_line": bl.point, "p_over": po})
+        quotes.sort(key=lambda q: q["book_line"] if q["book_line"] is not None else 0)
+        # what the fresh rungs say about THIS PrizePicks line
+        dec = {}
+        from batch_pickem.pushes import exact_side_prob
+        rung = {q["book_line"]: q["p_over"] for q in quotes}
+        for side in ("over", "under"):
+            for b in sorted(rung, key=lambda x: abs(x - l["line"])):
+                p = exact_side_prob(l["line"], side, b, rung[b], l["stat"])
+                if p is not None:
+                    dec[side] = {"prob": p, "from_line": b}
+                    break
+        lo, hi = l["line"] - 0.5, l["line"] + 0.5
+        if float(l["line"]).is_integer() and lo in rung and hi in rung:
+            dec["push"] = {"prob": rung[lo] - rung[hi], "exact": True}
+        out.append({**l, "quotes": quotes, "decomposition": dec})
+
+    return {"legs": out, "credits_spent": pre["credits"],
+            "quota_remaining": getattr(c.quota, "remaining", None),
+            "books": DAILY_BOOKS, "leagues": pre["leagues"], "rows": nrows,
+            "errors": errs, "fetched_at": time.time()}
+
+
 def refresh_books(player: str, stat: str, line: float, league: str | None) -> dict:
     """Pull FRESH book quotes for this leg's league. SPENDS CREDITS.
 
@@ -399,6 +516,11 @@ function render(d){
       cannot be computed. A missing leg is unknown, not 50/50.</div>`;
   }
 
+  h += `<div class="card" id="rf">
+    <button class="spend" id="rfb" onclick="refreshAll()">Fetch fresh book prices</button>
+    <span class="note" id="rfs"> · checking…</span>
+    <div id="rfo"></div></div>`;
+
   h += `<div class="card wrap"><table><thead><tr>
     <th>leg</th><th>stat</th><th class="num">line</th>
     <th class="num">MORE</th><th class="num">LESS</th>
@@ -438,6 +560,65 @@ function render(d){
     const c=document.getElementById("dc-"+openLeg);
     if(c){ c.innerHTML=openHtml; document.getElementById("d-"+openLeg).style.display=""; }
   }
+  if(refreshOut) document.getElementById("rfo").innerHTML=refreshOut;
+  updatePreflight();
+}
+
+// --- fresh book prices for the whole slip -------------------------------
+let refreshOut=null, busy=false;
+
+async function updatePreflight(){
+  if(busy) return;
+  const s=document.getElementById("rfs"), b=document.getElementById("rfb");
+  if(!s||!b) return;
+  try{
+    const p=await (await fetch("/api/preflight")).json();
+    if(!p.key_present){
+      b.disabled=true;
+      s.innerHTML=` · <span class="bad">${p.why}</span>`;
+      return;
+    }
+    if(!p.ready){
+      b.disabled=true;
+      const bad=(p.legs||[]).filter(l=>!l.ready).map(l=>`${l.player}: ${l.why}`);
+      s.innerHTML=` · <span class="warn">nothing refreshable${bad.length?" — "+bad.join("; "):""}</span>`;
+      return;
+    }
+    b.disabled=false;
+    const bad=(p.legs||[]).filter(l=>!l.ready);
+    s.innerHTML=` · ${p.credits} credits — ${p.leagues.length} league(s) × `
+      + `${p.books.length} books, one pull per league`
+      + (bad.length?` · <span class="warn">${bad.length} leg(s) not refreshable</span>`:"");
+  }catch(e){ s.textContent=" · preflight unavailable"; }
+}
+
+async function refreshAll(){
+  const s=document.getElementById("rfs"), b=document.getElementById("rfb");
+  busy=true; b.disabled=true; s.textContent=" · fetching from books…";
+  try{
+    const d=await (await fetch("/api/refresh_all",{method:"POST"})).json();
+    if(d.error){ s.innerHTML=` · <span class="bad">${d.error}</span>`; busy=false; return; }
+    s.innerHTML=` · spent ${d.credits_spent} credits`
+      + (d.quota_remaining!=null?`, <b>${d.quota_remaining}</b> left`:"")
+      + ` · ${d.rows} rows · ${new Date().toLocaleTimeString()}`;
+    let h=`<table class="mini" style="margin-top:10px">
+      <tr><th>leg</th><th>fresh rungs</th><th>MORE</th><th>PUSH</th><th>LESS</th></tr>`;
+    d.legs.forEach(l=>{
+      const q=(l.quotes||[]).map(x=>`${x.book_line}@${pct(x.p_over)}`).join("  ") || "—";
+      const dec=l.decomposition||{};
+      h+=`<tr><td><b>${l.player}</b> ${l.stat} ${l.line}</td><td>${q}</td>
+          <td>${dec.over?pct(dec.over.prob):"—"}</td>
+          <td>${dec.push?pct(dec.push.prob):"—"}</td>
+          <td>${dec.under?pct(dec.under.prob):"—"}</td></tr>`;
+    });
+    h+=`</table>`;
+    if(d.errors&&d.errors.length) h+=`<div class="note bad">${d.errors.join("<br>")}</div>`;
+    h+=`<div class="note">These are live book prices. The table above still shows
+        the matched snapshot until the next daily match runs.</div>`;
+    refreshOut=h;
+    document.getElementById("rfo").innerHTML=h;
+  }catch(e){ s.innerHTML=' · <span class="bad">refresh failed</span>'; }
+  busy=false; b.disabled=false;
 }
 
 let openLeg=null, openHtml=null;
@@ -559,20 +740,27 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802
         # Credit-spending lives behind POST so nothing can trigger it by
         # navigation, prefetch or a refresh of the page.
-        if not self.path.startswith("/api/refresh"):
-            return self._json({"error": "not found"}, 404)
-        a = self._args()
         try:
-            res = refresh_books(a.get("player", ""), a.get("stat", ""),
-                                float(a.get("line", 0)), a.get("league"))
+            if self.path.startswith("/api/refresh_all"):
+                return self._json(refresh_slip())
+            if self.path.startswith("/api/refresh"):
+                a = self._args()
+                return self._json(refresh_books(
+                    a.get("player", ""), a.get("stat", ""),
+                    float(a.get("line", 0)), a.get("league")))
         except Exception as e:  # noqa: BLE001
-            res = {"error": f"{type(e).__name__}: {e}"}
-        self._json(res)
+            return self._json({"error": f"{type(e).__name__}: {e}"})
+        return self._json({"error": "not found"}, 404)
 
     def do_GET(self):  # noqa: N802
         if self.path.startswith("/api/slip"):
             with _lock:
                 return self._json(_state)
+        if self.path.startswith("/api/preflight"):
+            try:
+                return self._json(preflight())
+            except Exception as e:  # noqa: BLE001
+                return self._json({"error": f"{type(e).__name__}: {e}"})
         if self.path.startswith("/api/detail"):
             a = self._args()
             try:
