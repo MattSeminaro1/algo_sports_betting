@@ -569,6 +569,10 @@ def _index_raw(rows: list[dict]) -> dict:
 # against the concurrent cap.
 
 LIVE_TTL_S = 300.0        # a quote older than this is dropped, not shown
+# The pick'em products this system is betting INTO. Quoting them back as a
+# reference is circular no matter how their prices are shaped. Everything else
+# is judged on whether it produces a two-sided price, not on its brand.
+_CIRCULAR_BOOKS = frozenset({"prizepicks", "pick6"})
 # How often to re-price an unchanged slip while streaming. Costs nothing --
 # it re-reads memory -- and is what makes the panel track the market.
 LIVE_REPRICE_S = 3.0
@@ -608,8 +612,28 @@ def _live_on_row(payload: dict) -> None:
     book, line = payload.get("book"), payload.get("line")
     if not player or not raw_market or not book or line is None:
         return          # game lines (h2h, totals) carry no player; not ours
+    # What disqualifies a source is FLAT PAYOUT, not brand. PrizePicks pays a
+    # fixed multiplier whatever the line, so quoting it back at itself is
+    # circular. A two-sided American price is a priced market, whoever carries
+    # it.
+    #
+    # Measured on this feed: Underdog sends 42 two-sided rows with 154 distinct
+    # over-prices (-120/-125, -130/-115) -- that is their sportsbook product,
+    # not the pick'em, and excluding it by name threw away the largest single
+    # source of live WNBA quotes. Betr, by contrast, sent 70 rows and not one
+    # two-sided: genuinely flat, and dropped by the two-sided requirement below
+    # without needing a name at all.
+    #
+    # So: honour the per-row flag, keep only the pick'em products we are
+    # actually betting against out by name, and require a two-sided quote --
+    # which is what a devig needs anyway.
     if payload.get("is_dfs_flat_payout"):
-        return          # PrizePicks/Underdog/Betr: circular, not a reference
+        return
+    if str(book).lower() in _CIRCULAR_BOOKS:
+        return
+    if payload.get("over_american") is None or \
+            payload.get("under_american") is None:
+        return          # one-sided: cannot be devigged, so it is not a price
 
     # NORMALISE THE MARKET KEY. parlay_ws is a generic producer and publishes
     # the feed's own key, which is right for it -- but the store is then keyed
@@ -713,6 +737,75 @@ def live_tracked(limit: int = 60) -> list[dict]:
                                    default=None)})
         if len(out) >= limit:
             break
+    return out
+
+
+def why_no_price(player: str, stat: str, line: float) -> dict:
+    """Every step of the live-pricing path for one leg, with its result."""
+    from batch_pickem.league_markets import map_stat_for
+    from batch_pickem.pushes import exact_side_prob
+    from shared.devig import devig_two_way
+    from shared.names import name_key
+
+    out: dict = {"player": player, "stat": stat, "line": line,
+                 "name_key": name_key(player)}
+    league = _league_for(player, stat, line)
+    out["league"] = league
+    out["is_period"] = bool(re.search(r"\d(H|Q|P)$|SZN$", (league or "").upper()))
+    market = map_stat_for((league or "").upper(), stat) if league else None
+    out["market"] = market
+    if not market:
+        out["stopped_at"] = ("no market mapping for this league/stat"
+                             if league else "no league resolved")
+        return out
+
+    out["books_in_store"] = sorted({
+        r["book"] for rows in _live.values() for r in rows.values()})
+    quotes = _live_quotes(player, market)
+    out["live_quotes"] = len(quotes)
+    out["quotes"] = [{"book": q["book"], "line": q["line"],
+                      "over": q["over_american"], "under": q["under_american"],
+                      "age_s": q["price_age_s"]} for q in quotes]
+    if not quotes:
+        with _live_lock:
+            same_player = sorted({m for (nk, m) in _live if nk == name_key(player)})
+        out["other_markets_for_player"] = same_player
+        out["stopped_at"] = "store holds nothing for this (player, market)"
+        return out
+
+    per_line: dict[float, list[float]] = {}
+    for q in quotes:
+        if q["over_american"] is None or q["under_american"] is None:
+            continue
+        try:
+            po = devig_two_way(q["over_american"], q["under_american"]).prob_over
+        except Exception as e:  # noqa: BLE001
+            out.setdefault("devig_errors", []).append(str(e)[:80])
+            continue
+        if po is not None and 0 < po < 1:
+            per_line.setdefault(q["line"], []).append(po)
+    out["rungs"] = {str(k): [round(x, 4) for x in v] for k, v in per_line.items()}
+    if not per_line:
+        out["stopped_at"] = "no two-sided quote could be devigged"
+        return out
+
+    import statistics as _s
+    rung = {ln: _s.median(ps) for ln, ps in per_line.items()}
+    tried = []
+    for bl in sorted(rung, key=lambda x: abs(x - line)):
+        p = exact_side_prob(line, "over", bl, rung[bl], stat)
+        tried.append({"book_line": bl, "p_over_at_rung": round(rung[bl], 4),
+                      "prices_the_pp_line": p is not None,
+                      "result": None if p is None else round(p, 4)})
+        if p is not None:
+            out["priced"] = True
+            out["p_over"] = round(p, 4)
+            out["from_line"] = bl
+            break
+    out["attempts"] = tried
+    if not out.get("priced"):
+        out["stopped_at"] = ("no rung can price this line -- "
+                             f"have {sorted(rung)}, need {line}")
     return out
 
 
@@ -1689,6 +1782,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path.startswith("/api/slip"):
             with _lock:
                 return self._json(_state)
+        if self.path.startswith("/api/why"):
+            # Trace the live-pricing path for one leg, step by step. "No price"
+            # can come from the league lookup, the market mapping, an empty
+            # store or a line that no rung can price -- and from outside the
+            # process they are indistinguishable.
+            a = self._args()
+            try:
+                return self._json(why_no_price(
+                    a.get("player", ""), a.get("stat", ""),
+                    float(a.get("line", 0))))
+            except Exception as e:  # noqa: BLE001
+                return self._json({"error": f"{type(e).__name__}: {e}"})
         if self.path.startswith("/api/live"):
             return self._json({**live_status(), "tracked": live_tracked()})
         if self.path.startswith("/api/preflight"):
