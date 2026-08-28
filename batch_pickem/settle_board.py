@@ -117,14 +117,31 @@ def fetch_settlements(date: str, stats: set[str] | None = None,
     return list(seen.values())
 
 
+def _read_snapshot(path: Path) -> dict:
+    """Board snapshot, transparently handling the gzipped form.
+
+    These files are 20-30MB of JSON each and compress about 10:1. Fifty of them
+    filled 917MB and helped take the disk to zero, so they are stored gzipped;
+    both forms are read so nothing breaks either way.
+    """
+    if path.suffix == ".gz":
+        import gzip
+        with gzip.open(path, "rt", encoding="utf-8") as fh:
+            return json.load(fh)
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
 def board_for(date: str) -> tuple[list[dict], str] | None:
     """The latest board snapshot scraped ON `date`, normalised."""
     stamp = date.replace("-", "")
-    cands = sorted(RAW_DIR.glob(f"pp_board_{stamp}_*.json"))
+    cands = sorted(RAW_DIR.glob(f"pp_board_{stamp}_*.json")) \
+        + sorted(RAW_DIR.glob(f"pp_board_{stamp}_*.json.gz"))
     if not cands:
         return None
+    # sort by the timestamp in the name, not by suffix
+    cands.sort(key=lambda p: p.name.replace(".gz", ""))
     path = cands[-1]                       # latest that day, still pre-game
-    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw = _read_snapshot(path)
 
     class _Snap:
         fetched_at = raw.get("fetched_at")
@@ -156,7 +173,7 @@ def grade(date: str, stats: set[str] | None = None) -> tuple[list[dict], dict]:
     by_key = {(name_key(s.player), s.stat): s for s in settled}
 
     scraped_at = None
-    m = re.search(r"_(\d{8})_(\d{6})", board_name)
+    m = re.search(r"_(\d{8})_(\d{6})", board_name.replace(".gz", ""))
     if m:
         scraped_at = datetime.datetime.strptime(m.group(1) + m.group(2),
                                                 "%Y%m%d%H%M%S")

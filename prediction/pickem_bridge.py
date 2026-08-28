@@ -45,6 +45,13 @@ CAPTURE_DIR = ROOT / "data" / "pickem_capture"
 SLIP_DIR = ROOT / "data" / "pickem_slips"
 LIVE_DIR = ROOT / "data" / "pickem_live"
 
+# Bodies above this are stubbed out of the raw capture. The board endpoints are
+# the only ones that reach it, and their content is kept parsed elsewhere.
+CAPTURE_BODY_MAX = 256 * 1024
+# Hard ceiling on the raw capture per run. A debugging aid must never be able
+# to fill a disk -- this one did.
+CAPTURE_BUDGET = 64 * 1024 * 1024
+
 
 def _projection_rows(doc: dict) -> list[dict]:
     """Flatten a /projections JSON:API document into board rows.
@@ -104,6 +111,8 @@ class PickemBridge:
         self.board_truncated = 0
         self.board_bad = 0
         self._live: dict[str, dict] = {}
+        self.capture_bytes = 0
+        self.capture_full = False
         self.by_kind: collections.Counter = collections.Counter()
         self.by_url: collections.Counter = collections.Counter()
         # Endpoints that look like they carry an entry/slip, surfaced so the
@@ -118,6 +127,40 @@ class PickemBridge:
             self._fh = path.open("a", encoding="utf-8")
             print(f"  capturing raw frames -> {path}")
         return self._fh
+
+    def _write_capture(self, frame: dict) -> None:
+        """Append a frame to the raw capture, WITHOUT the bulk payloads.
+
+        Raising the body cap to 12MB so the live board would arrive intact had
+        an unintended consequence: every /projections response -- fetched every
+        few seconds, a couple of MB each -- was also being written verbatim
+        here. Four hours of that filled the disk (418MB, and C: hit zero free).
+
+        The board is already kept parsed in board_live.jsonl, so storing the raw
+        copy bought nothing. Big bodies are replaced with a stub recording what
+        was seen. Everything else is captured in full, which is the point of a
+        raw log.
+
+        A total budget then bounds the file regardless: capture is a debugging
+        aid, and one must never be able to fill a disk.
+        """
+        f = dict(frame)
+        body = f.get("data") or ""
+        if len(body) > CAPTURE_BODY_MAX:
+            f["data"] = ""
+            f["body_omitted_bytes"] = len(body)
+        line = json.dumps(f, separators=(",", ":")) + "\n"
+
+        if self.capture_bytes + len(line) > CAPTURE_BUDGET:
+            if not self.capture_full:
+                self.capture_full = True
+                print(f"  capture budget reached "
+                      f"({CAPTURE_BUDGET // (1024*1024)}MB); still parsing "
+                      f"live data, but no longer writing raw frames")
+            return
+        self._handle_file().write(line)
+        self._fh.flush()
+        self.capture_bytes += len(line)
 
     def _store_board(self, frame: dict) -> None:
         """Keep the LIVE board the page just fetched.
@@ -229,9 +272,7 @@ class PickemBridge:
                         self._store_board(frame)
 
                 if self.capture:
-                    self._handle_file().write(
-                        json.dumps(frame, separators=(",", ":")) + "\n")
-                    self._fh.flush()
+                    self._write_capture(frame)
 
                 if self.bus is not None and any(h in url for h in API_HOSTS):
                     self.bus.publish(make(VENUE, QUOTE, url.split("?")[0][:120],
