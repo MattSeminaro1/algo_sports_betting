@@ -25,6 +25,7 @@ import datetime
 import http.server
 import json
 import socketserver
+import statistics
 import sys
 import threading
 import time
@@ -175,6 +176,9 @@ def leg_detail(player: str, stat: str, line: float) -> dict:
             "book_line": bl, "p_over": float(m["fair_prob_over"]),
             "n_books": m.get("n_books", 0), "dispersion": m.get("dispersion"),
             "one_sided": bool(m.get("one_sided")), "league": m.get("league"),
+            # which books priced it -- carried in the matched file already, so
+            # this costs nothing and answers "who says so" before any refresh
+            "books": m.get("books") or [],
         })
     out["rungs"] = [rungs[k] for k in sorted(rungs)]
     out["league"] = next((r["league"] for r in out["rungs"] if r.get("league")), None)
@@ -372,30 +376,65 @@ def refresh_slip() -> dict:
     out = []
     for l in pre["legs"]:
         if not l["ready"]:
-            out.append({**l, "quotes": []})
+            out.append({**l, "quotes": [], "books": []})
             continue
         idx = by_sport.get(l["sport_key"], {})
-        quotes = []
+
+        # PER BOOK, not just the consensus. Which book posted what is the thing
+        # that tells you whether an edge is real: three books within a cent is
+        # a price, one book alone against two others is usually a broken quote,
+        # and that distinction has produced several false signals here.
+        books = []
         for bl in idx.get((name_key(l["player"]), l["market"]), []):
-            po = bl.devigged_over()
-            if po is None:
+            books.append({
+                "book": bl.book, "line": bl.point,
+                "over_american": bl.over_american,
+                "under_american": bl.under_american,
+                "p_over": bl.devigged_over(),
+                "one_sided": bl.over_american is None or bl.under_american is None,
+            })
+        books.sort(key=lambda b: ((b["line"] if b["line"] is not None else 0),
+                                  b["book"] or ""))
+
+        # aggregate to a rung per line, with the spread across books visible
+        per_line: dict[float, list[dict]] = {}
+        for b in books:
+            if b["p_over"] is None or b["line"] is None:
                 continue
-            quotes.append({"book_line": bl.point, "p_over": po})
-        quotes.sort(key=lambda q: q["book_line"] if q["book_line"] is not None else 0)
+            per_line.setdefault(float(b["line"]), []).append(b)
+
+        quotes, rung = [], {}
+        for ln, bs in sorted(per_line.items()):
+            ps = [b["p_over"] for b in bs]
+            med = statistics.median(ps)
+            rung[ln] = med
+            quotes.append({
+                "book_line": ln, "p_over": med, "n_books": len(bs),
+                "dispersion": (max(ps) - min(ps)) if len(ps) > 1 else None,
+                "books": [{"book": b["book"], "p_over": b["p_over"],
+                           "over_american": b["over_american"],
+                           "under_american": b["under_american"],
+                           # how far this book sits from its peers, which is
+                           # what marks a quote as an outlier rather than a price
+                           "delta": (b["p_over"] - med) if len(bs) > 1 else None}
+                          for b in bs],
+            })
+
         # what the fresh rungs say about THIS PrizePicks line
         dec = {}
         from batch_pickem.pushes import exact_side_prob
-        rung = {q["book_line"]: q["p_over"] for q in quotes}
         for side in ("over", "under"):
             for b in sorted(rung, key=lambda x: abs(x - l["line"])):
                 p = exact_side_prob(l["line"], side, b, rung[b], l["stat"])
                 if p is not None:
-                    dec[side] = {"prob": p, "from_line": b}
+                    dec[side] = {"prob": p, "from_line": b,
+                                 "n_books": len(per_line[b])}
                     break
         lo, hi = l["line"] - 0.5, l["line"] + 0.5
         if float(l["line"]).is_integer() and lo in rung and hi in rung:
             dec["push"] = {"prob": rung[lo] - rung[hi], "exact": True}
-        out.append({**l, "quotes": quotes, "decomposition": dec})
+        out.append({**l, "quotes": quotes, "decomposition": dec,
+                    "books": books, "n_book_rows": len(books)})
 
     return {"legs": out, "credits_spent": pre["credits"],
             "quota_remaining": getattr(c.quota, "remaining", None),
@@ -659,17 +698,46 @@ async function refreshAll(){
     s.innerHTML=` · spent ${d.credits_spent} credits`
       + (d.quota_remaining!=null?`, <b>${d.quota_remaining}</b> left`:"")
       + ` · ${d.rows} rows · ${new Date().toLocaleTimeString()}`;
-    let h=`<table class="mini" style="margin-top:10px">
-      <tr><th>leg</th><th>fresh rungs</th><th>MORE</th><th>PUSH</th><th>LESS</th></tr>`;
+    let h="";
     d.legs.forEach(l=>{
-      const q=(l.quotes||[]).map(x=>`${x.book_line}@${pct(x.p_over)}`).join("  ") || "—";
       const dec=l.decomposition||{};
-      h+=`<tr><td><b>${l.player}</b> ${l.stat} ${l.line}</td><td>${q}</td>
-          <td>${dec.over?pct(dec.over.prob):"—"}</td>
-          <td>${dec.push?pct(dec.push.prob):"—"}</td>
-          <td>${dec.under?pct(dec.under.prob):"—"}</td></tr>`;
+      h+=`<div style="margin-top:14px"><b>${l.player}</b> · ${l.stat} ${l.line}
+          <span class="note">${l.league||""} · ${l.n_book_rows||0} book quotes</span>`;
+      if(dec.over||dec.under){
+        h+=`<table class="mini"><tr><th>PrizePicks ${l.line}</th><th></th><th></th></tr>`;
+        if(dec.over)  h+=`<tr><td>MORE</td><td><b>${pct(dec.over.prob)}</b></td>
+            <td class="dim">from book line ${dec.over.from_line}, ${dec.over.n_books} book(s)</td></tr>`;
+        if(dec.push)  h+=`<tr><td>PUSH</td><td><b>${pct(dec.push.prob)}</b></td>
+            <td class="dim">exact, from the straddling rungs</td></tr>`;
+        if(dec.under) h+=`<tr><td>LESS</td><td><b>${pct(dec.under.prob)}</b></td>
+            <td class="dim">from book line ${dec.under.from_line}, ${dec.under.n_books} book(s)</td></tr>`;
+        h+=`</table>`;
+      }
+      if(!(l.quotes||[]).length){
+        h+=`<div class="note">no book quoted this player/market</div></div>`;
+        return;
+      }
+      // per-book detail: which book posted what, and how far each sits from
+      // its peers -- a lone book against two others is usually a broken quote
+      h+=`<table class="mini"><tr><th>line</th><th>book</th><th>over</th>
+          <th>under</th><th>P(over)</th><th>vs median</th></tr>`;
+      (l.quotes||[]).forEach(q=>{
+        const disp = q.dispersion!=null
+          ? ` <span class="${q.dispersion>0.03?'warn':'dim'}">±${(q.dispersion*100).toFixed(1)}c</span>` : "";
+        h+=`<tr><td rowspan="${q.books.length}"><b>${q.book_line}</b>${disp}</td>`;
+        q.books.forEach((b,i)=>{
+          const am=(v)=>v==null?"—":(v>0?"+"+v:""+v);
+          const dl = b.delta==null ? "—"
+            : `<span class="${Math.abs(b.delta)>0.04?'bad':'dim'}">${sgn(b.delta)}</span>`;
+          if(i) h+=`<tr>`;
+          h+=`<td>${b.book}</td><td>${am(b.over_american)}</td>
+              <td>${am(b.under_american)}</td>
+              <td>${b.p_over==null?'<span class="dim">one-sided</span>':pct(b.p_over)}</td>
+              <td>${dl}</td></tr>`;
+        });
+      });
+      h+=`</table></div>`;
     });
-    h+=`</table>`;
     if(d.errors&&d.errors.length) h+=`<div class="note bad">${d.errors.join("<br>")}</div>`;
     h+=`<div class="note">These are live book prices. The table above still shows
         the matched snapshot until the next daily match runs.</div>`;
@@ -704,10 +772,19 @@ function detailHtml(d,q,i){
 
   if(d.rungs&&d.rungs.length){
     h+=`<table class="mini"><tr><th>book line</th><th>P(over)</th><th>books</th>
-        <th>dispersion</th></tr>`;
-    d.rungs.forEach(r=>{h+=`<tr><td>${r.book_line}</td><td>${pct(r.p_over)}</td>
-      <td>${r.n_books}</td><td>${r.dispersion!=null?(r.dispersion*100).toFixed(1)+"c":"—"}</td></tr>`});
-    h+=`</table>`;
+        <th>dispersion</th><th>who</th></tr>`;
+    d.rungs.forEach(r=>{
+      const disp = r.dispersion!=null
+        ? `<span class="${r.dispersion>0.03?'warn':''}">${(r.dispersion*100).toFixed(1)}c</span>`
+        : '<span class="dim">—</span>';
+      const who = (r.books&&r.books.length) ? r.books.join(", ")
+        : '<span class="dim">—</span>';
+      h+=`<tr><td>${r.book_line}</td><td>${pct(r.p_over)}</td>
+          <td>${r.n_books}${r.one_sided?' <span class="warn">1-sided</span>':''}</td>
+          <td>${disp}</td><td class="dim">${who}</td></tr>`;
+    });
+    h+=`</table><div class="note">snapshot from the last match. Dispersion over
+        3c is flagged: books that far apart are not agreeing on a price.</div>`;
   } else h+=`<span class="dim">no book prices this player/stat</span><br>`;
 
   if(dec.over||dec.under){
