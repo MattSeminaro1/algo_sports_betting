@@ -144,6 +144,13 @@ PARLAY_TO_ODDS_MARKET: dict[str, str] = {
 # strikeout lines top out at 2.5 and pitcher lines start at 3.5, so any
 # threshold in between is safe today. Rows in the overlap are DROPPED rather
 # than guessed.
+# Every name the mapping can produce. A feed row already using one of these is
+# correct as-is, not unknown -- see normalize_market. Derived rather than
+# hand-listed so it cannot drift out of step with the table above.
+_CANONICAL_MARKETS = frozenset(PARLAY_TO_ODDS_MARKET.values()) | {
+    "batter_strikeouts", "pitcher_strikeouts",
+}
+
 _K_BATTER_MAX = 2.5
 _K_PITCHER_MIN = 3.5
 
@@ -292,7 +299,17 @@ def normalize_market(market_key: str, line: float | None) -> str | None:
         if line >= _K_PITCHER_MIN:
             return "pitcher_strikeouts"
         return None  # ambiguous overlap -- refuse to guess
-    return PARLAY_TO_ODDS_MARKET.get(market_key)
+    mapped = PARLAY_TO_ODDS_MARKET.get(market_key)
+    if mapped:
+        return mapped
+    # The feed emits several spellings for one market -- WNBA points+rebounds+
+    # assists arrives as player_pts_rebs_asts, player_points_rebounds_assists
+    # AND player_pra in the same 35-second window. Only the first was mapped,
+    # so rows already carrying the CANONICAL name were dropped as unknown.
+    # Anything that is already a target name passes through unchanged.
+    if market_key in _CANONICAL_MARKETS:
+        return market_key
+    return None
 
 
 def _usable(row: dict) -> bool:

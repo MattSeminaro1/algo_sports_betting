@@ -22,8 +22,10 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import asyncio
 import http.server
 import json
+import re
 import socketserver
 import statistics
 import sys
@@ -49,14 +51,92 @@ _lock = threading.Lock()
 _cache: dict[tuple, PricedLeg] = {}
 
 
-def _price(side: str, player: str, stat: str, line: float) -> PricedLeg:
-    key = (side, player.lower(), stat.lower(), line)
-    if key in _cache:
-        return _cache[key]
+def _price_live(side: str, player: str, stat: str, line: float,
+                league: str | None) -> PricedLeg | None:
+    """Price a leg from the STREAM. Free, current, and preferred.
+
+    Falls back to None -- not to the snapshot -- so the caller decides. A
+    355-minute-old price and a 4-second-old one should never be silently
+    interchangeable.
+    """
+    from batch_pickem.league_markets import map_stat_for
+    from batch_pickem.pushes import exact_side_prob
+    from shared.devig import devig_two_way
+
+    market = map_stat_for((league or "").upper(), stat) if league else None
+    if not market:
+        return None
+    quotes = _live_quotes(player, market)
+    if not quotes:
+        return None
+
+    per_line: dict[float, list[float]] = {}
+    for q in quotes:
+        if q["over_american"] is None or q["under_american"] is None:
+            continue
+        try:
+            po = devig_two_way(q["over_american"], q["under_american"]).prob_over
+        except Exception:
+            continue
+        if po is not None and 0 < po < 1:
+            per_line.setdefault(q["line"], []).append(po)
+    if not per_line:
+        return None
+
+    rung = {ln: statistics.median(ps) for ln, ps in per_line.items()}
     leg = PricedLeg(side=side, player=player, stat=stat, line=line)
-    price_leg(leg, _load_matched())
+    for bl in sorted(rung, key=lambda x: abs(x - line)):
+        p = exact_side_prob(line, side, bl, rung[bl], stat)
+        if p is not None:
+            leg.prob = p
+            leg.book_line = bl
+            leg.n_books = len(per_line[bl])
+            ps = per_line[bl]
+            leg.dispersion = (max(ps) - min(ps)) if len(ps) > 1 else None
+            ages = [q["price_age_s"] for q in quotes
+                    if q["price_age_s"] is not None]
+            leg.note = (f"live stream, {len(per_line[bl])} book(s)"
+                        + (f", {min(ages):.0f}s old" if ages else ""))
+            break
+    if leg.prob is None:
+        return None
+    lo, hi = line - 0.5, line + 0.5
+    if float(line).is_integer() and lo in rung and hi in rung:
+        leg.push = max(0.0, round(rung[lo] - rung[hi], 4))
+        leg.push_from_books = True
     attach_push_rates([leg])
-    _cache[key] = leg
+    return leg
+
+
+def _price(side: str, player: str, stat: str, line: float,
+           league: str | None = None) -> PricedLeg:
+    key = (side, player.lower(), stat.lower(), line)
+    # Live quotes move, so they are cached only briefly -- long enough to serve
+    # one render without re-medianing, not long enough to go stale on screen.
+    hit = _cache.get(key)
+    if hit is not None and (time.time() - hit[0]) < 5.0:
+        return hit[1]
+
+    lg = (league or "").upper()
+    if re.search(r"\d(H|Q|P)$|SZN$", lg):
+        # A period or season prop. Books quote full-game markets, and a
+        # first-half line of 17.0 against a full-game market is a different
+        # event -- pricing it that way would show a large edge that is not
+        # there. Refuse with the reason rather than fall through to a lookup
+        # that will miss anyway and report "no book prices this player".
+        leg = PricedLeg(side=side, player=player, stat=stat, line=line)
+        leg.note = (f"{lg} is a {'season' if lg.endswith('SZN') else 'period'} "
+                    f"prop; books price the full game, which is a different "
+                    f"event")
+        _cache[key] = (time.time(), leg)
+        return leg
+
+    leg = _price_live(side, player, stat, line, league)
+    if leg is None:
+        leg = PricedLeg(side=side, player=player, stat=stat, line=line)
+        price_leg(leg, _load_matched())
+        attach_push_rates([leg])
+    _cache[key] = (time.time(), leg)
     return leg
 
 
@@ -97,19 +177,32 @@ def evaluate() -> dict:
         "book_age_min": round(age) if age is not None else None,
         "stale": bool(age is not None and age > MAX_QUOTE_AGE_MIN),
         "bar": (1.0 / mult) ** (1.0 / len(slip.legs)) if mult and slip.legs else None,
+        "live": live_status(),
     }
     if not slip.legs:
         out["status"] = "empty"
         out["detail"] = "A slip is on screen but no legs could be read from it."
         return out
 
+    # Start a stream for every league on the slip, so the next render prices
+    # from memory rather than the snapshot.
+    for lg in {(_league_for(l.player, l.stat) or "").upper()
+               for l in slip.legs}:
+        sk = _SPORT_KEY.get(lg)
+        if sk:
+            try:
+                start_live(sk)
+            except Exception as e:  # noqa: BLE001 -- never break the panel
+                print(f"[live] could not start {sk}: {e}", flush=True)
+
     sides_known = all(l.side for l in slip.legs)
     rows = []
     for l in slip.legs:
+        league = _league_for(l.player, l.stat)
         entry = {"player": l.player, "stat": l.stat, "line": l.line,
-                 "side": l.side, "sides": {}}
+                 "side": l.side, "league": league, "sides": {}}
         for s in ("over", "under"):
-            p = _price(s, l.player, l.stat, l.line)
+            p = _price(s, l.player, l.stat, l.line, league)
             entry["sides"][s] = {
                 "prob": p.prob, "push": p.push, "n_books": p.n_books,
                 "note": p.note, "conditional": p.conditional,
@@ -117,8 +210,10 @@ def evaluate() -> dict:
         rows.append(entry)
     out["legs"] = rows
 
+    lg_of = {(l.player, l.stat): r.get("league") for l, r in zip(slip.legs, rows)}
     if sides_known:
-        legs = [_price(l.side, l.player, l.stat, l.line) for l in slip.legs]
+        legs = [_price(l.side, l.player, l.stat, l.line,
+                       lg_of.get((l.player, l.stat))) for l in slip.legs]
         out["entry"] = _combo_ev(legs, mult)
         out["combo"] = None
     else:
@@ -127,7 +222,8 @@ def evaluate() -> dict:
         best = None
         import itertools
         for combo in itertools.product(("over", "under"), repeat=len(slip.legs)):
-            legs = [_price(s, l.player, l.stat, l.line)
+            legs = [_price(s, l.player, l.stat, l.line,
+                           lg_of.get((l.player, l.stat)))
                     for s, l in zip(combo, slip.legs)]
             r = _combo_ev(legs, mult)
             if r and (best is None or r["ev"] > best[1]["ev"]):
@@ -353,8 +449,16 @@ def preflight() -> dict:
     rows, leagues = [], set()
     for l in legs:
         lg = (l.get("league") or "").upper()
-        sport = _SPORT_KEY.get(lg)
-        market = map_stat_for(lg, l["stat"]) if lg else None
+        # PERIOD PROPS ARE NOT FULL-GAME PROPS. PrizePicks posts leagues like
+        # WNBA1H and WNBA1Q -- first half, first quarter. A 17.0 first-half
+        # Pts+Rebs+Asts line is a different event from the full-game market,
+        # so mapping WNBA1H onto basketball_wnba would price it against roughly
+        # double the production and read as an enormous edge that is not there.
+        # The feed does carry a few period markets (player_1st_half_points) but
+        # nothing for the combination stats, so these are refused outright.
+        period = bool(re.search(r"\d(H|Q|P)$|SZN$", lg))
+        sport = None if period else _SPORT_KEY.get(lg)
+        market = map_stat_for(lg, l["stat"]) if (lg and not period) else None
         # A game already under way is the one case where the fetch SUCCEEDS and
         # still returns nothing: the feed drops in-play rows, so the leg comes
         # back looking unquoted. Spending 9 credits to learn that is waste, and
@@ -370,7 +474,11 @@ def preflight() -> dict:
         rows.append({**l, "sport_key": sport, "market": market, "ready": ok,
                      "live": l.get("started") is True,
                      "why": (None if ok else
-                             ("league unknown for this leg" if not lg else
+                             (f"{lg} is a period/season prop, not a full-game "
+                              f"one -- the books' full-game market is a "
+                              f"different event and pricing against it would "
+                              f"be badly wrong" if period else
+                              "league unknown for this leg" if not lg else
                               f"no ParlayAPI sport for {lg}" if not sport else
                               f"no book market maps to {l['stat']!r}"))})
     # One fetch per LEAGUE, not per leg: two WNBA legs share the same pull.
@@ -431,6 +539,114 @@ def _index_raw(rows: list[dict]) -> dict:
             "last_update": r.get("last_update"),
         })
     return out
+
+
+# --------------------------------------------------------------- live store
+#
+# The websocket runs inside this process, on its own loop in a background
+# thread, and keeps the newest quote per (player, market, line, book). The UI
+# then prices legs from memory at zero cost and zero latency, instead of the
+# 355-minute-old matched snapshot or a 9-credit fetch.
+#
+# Streams are started on demand for whatever leagues the slip actually needs,
+# and stopped when nothing needs them, so an idle session holds no connections
+# against the concurrent cap.
+
+LIVE_TTL_S = 300.0        # a quote older than this is dropped, not shown
+_live_lock = threading.Lock()
+_live: dict[tuple, dict] = {}      # (name_key, market) -> {(line, book): quote}
+_live_sports: dict[str, dict] = {}  # sport_key -> {"task":..., "ws":...}
+_live_loop: "asyncio.AbstractEventLoop | None" = None
+_live_thread: threading.Thread | None = None
+
+
+def _live_on_row(payload: dict) -> None:
+    """Record one streamed quote. Called from the websocket thread."""
+    from shared.names import name_key
+
+    player, market = payload.get("player"), payload.get("market")
+    book, line = payload.get("book"), payload.get("line")
+    if not player or not market or not book or line is None:
+        return          # game lines (h2h, totals) carry no player; not ours
+    key = (name_key(player), market)
+    with _live_lock:
+        _live.setdefault(key, {})[(float(line), book)] = {
+            "book": book, "line": float(line),
+            "over_american": payload.get("over_american"),
+            "under_american": payload.get("under_american"),
+            "price_age_s": payload.get("price_age_s"),
+            "commence_time": payload.get("commence_time"),
+            "at": time.time(),
+        }
+
+
+def _live_quotes(player: str, market: str) -> list[dict]:
+    """Fresh streamed quotes for one player/market, newest state per book."""
+    from shared.names import name_key
+
+    now = time.time()
+    with _live_lock:
+        rows = list(_live.get((name_key(player), market), {}).values())
+    return [r for r in rows if now - r["at"] <= LIVE_TTL_S]
+
+
+def _ensure_live_thread() -> None:
+    global _live_loop, _live_thread
+    if _live_thread and _live_thread.is_alive():
+        return
+    import asyncio as _a
+
+    loop = _a.new_event_loop()
+
+    def _run():
+        _a.set_event_loop(loop)
+        loop.run_forever()
+
+    _live_loop = loop
+    _live_thread = threading.Thread(target=_run, daemon=True,
+                                    name="parlay-ws")
+    _live_thread.start()
+
+
+def start_live(sport: str) -> None:
+    """Subscribe to a sport's stream if not already running."""
+    if sport in _live_sports:
+        return
+    _ensure_live_thread()
+    from prediction.parlay_ws import ParlayWS
+
+    class _Sink:
+        """Minimal bus stand-in: hand each row straight to the store.
+
+        The real Bus is for multi-consumer fan-out with backpressure. Here
+        there is exactly one consumer in the same process, so a callback keeps
+        the hot path short -- and, importantly, unbounded: nothing queues up to
+        be drained late and mistaken for current.
+        """
+        def publish(self, env):
+            try:
+                if env.kind == "quote":
+                    _live_on_row(env.payload)
+            except Exception:
+                pass
+
+    ws = ParlayWS(sport, bus=_Sink())
+    fut = asyncio.run_coroutine_threadsafe(ws.run(), _live_loop)
+    _live_sports[sport] = {"ws": ws, "future": fut, "started": time.time()}
+    print(f"[live] streaming {sport}", flush=True)
+
+
+def live_status() -> dict:
+    with _live_lock:
+        keys = len(_live)
+        rows = sum(len(v) for v in _live.values())
+    return {
+        "sports": [{"sport": s, "connected": d["ws"].connected,
+                    "frames": d["ws"].frames, "rows": d["ws"].rows,
+                    "cap_hits": d["ws"].cap_hits}
+                   for s, d in _live_sports.items()],
+        "players_tracked": keys, "quotes": rows,
+    }
 
 
 def _slip_multiplier(n_legs: int) -> tuple[float, str]:
@@ -908,7 +1124,20 @@ function render(d){
   sub.textContent = `slip read ${when} · ${d.n_legs} legs · `
     + (d.multiplier?`${d.multiplier}× displayed`:"multiplier unread");
   let h="";
-  if(d.stale) h += `<div class="banner"><b>Book quotes are ${d.book_age_min} min old.</b>
+  // The snapshot's age only matters for legs the stream is NOT covering.
+  const lv=d.live||{};
+  const streaming=(lv.sports||[]).filter(s=>s.connected);
+  if(streaming.length){
+    h += `<div class="banner" style="border-left-color:var(--good)">
+      <b>streaming live</b> — ${streaming.map(s=>s.sport).join(", ")} ·
+      ${lv.quotes||0} quotes on ${lv.players_tracked||0} players, free.
+      Legs priced from the stream say so in their note.</div>`;
+  } else if((lv.sports||[]).length){
+    h += `<div class="banner">connecting to the live stream
+      (${(lv.sports||[]).map(s=>s.sport).join(", ")})…</div>`;
+  }
+  if(d.stale && !streaming.length)
+    h += `<div class="banner"><b>Book quotes are ${d.book_age_min} min old.</b>
      Pre-game prices do not describe a game already under way.</div>`;
   (d.warnings||[]).forEach(w=>{h+=`<div class="banner">${w}</div>`});
   if(d.combo) h += `<div class="banner">Sides not readable from the page — showing the
