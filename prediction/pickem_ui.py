@@ -433,6 +433,153 @@ def _index_raw(rows: list[dict]) -> dict:
     return out
 
 
+def _slip_multiplier(n_legs: int) -> tuple[float, str]:
+    """The multiplier to price against, and where it came from.
+
+    The DISPLAYED number wins over the table whenever it is known: this session
+    already found the table saying 5.5x where the app paid 6.0x, and a promo
+    entry paying 3.6x. Reading it off the page ends that guessing.
+    """
+    with _lock:
+        m = _state.get("multiplier")
+    if m:
+        return float(m), "as displayed on the slip"
+    t = POWER_MULT.get(n_legs)
+    return (float(t), "from the measured payout table") if t else (0.0, "unknown")
+
+
+def _fresh_verdict(legs: list[dict]) -> dict:
+    """PLACE / PASS from the prices just fetched.
+
+    Sides are usually unreadable from the page, so every side combination is
+    priced and the BEST is reported -- clearly labelled as the best case, not
+    as the entry you actually built. If a side is known it is used directly.
+    """
+    import itertools
+
+    from batch_pickem.pushes import LegProbs, entry_ev
+
+    n = len(legs)
+    mult, mult_src = _slip_multiplier(n)
+    unpriced = [l for l in legs
+                if not (l.get("decomposition") or {}).get("over")
+                and not (l.get("decomposition") or {}).get("over_bounds")]
+    if unpriced or not n or not mult:
+        return {"entry": None, "verdict": None,
+                "verdict_why": (
+                    f"{len(unpriced)} of {n} legs have no fresh book price, so "
+                    f"an entry EV cannot be computed. A missing leg is unknown, "
+                    f"not a coin flip." if unpriced else
+                    "no multiplier known for this entry size")}
+
+    with _lock:
+        known = {(l.get("player"), l.get("stat")): l.get("side")
+                 for l in (_state.get("legs") or [])}
+
+    def leg_probs(l: dict, side: str, edge: str) -> LegProbs | None:
+        """`edge` picks the optimistic or pessimistic end of a bounded leg."""
+        d = l.get("decomposition") or {}
+        push = (d.get("push") or {}).get("prob", 0.0) or 0.0
+        if side in d:
+            p = d[side]["prob"]
+        else:
+            b = d.get(f"{side}_bounds")
+            if not b:
+                return None
+            p = b["high"] if edge == "high" else b["low"]
+        return LegProbs(p, push, max(0.0, 1.0 - p - push))
+
+    bounded = any((l.get("decomposition") or {}).get("over_bounds")
+                  and not (l.get("decomposition") or {}).get("over")
+                  for l in legs)
+
+    def price(combo, edge):
+        lps = []
+        for l, side in zip(legs, combo):
+            fixed = known.get((l.get("player"), l.get("stat")))
+            if fixed and fixed != side:
+                return None
+            lp = leg_probs(l, side, edge)
+            if lp is None:
+                return None
+            lps.append(lp)
+        res = entry_ev(lps)
+        base = POWER_MULT.get(n, mult)
+        payout = res["payout"] * (mult / base if base else 1.0)
+        joint = 1.0
+        for lp in lps:
+            joint *= lp.win
+        return {"combo": list(combo), "ev": payout - 1.0, "payout": payout,
+                "joint": joint, "push_any": res["push_any"], "mult": mult,
+                "mult_source": mult_src,
+                "breakeven": (1.0 / joint) if joint > 0 else None,
+                "per_leg_bar": (1.0 / mult) ** (1.0 / n) if mult > 0 else None}
+
+    best = None
+    for combo in itertools.product(("over", "under"), repeat=n):
+        # Rank on the OPTIMISTIC end: if even the best case fails to clear, the
+        # verdict is a confident PASS rather than a maybe.
+        cand = price(combo, "high")
+        if cand is None:
+            continue
+        if bounded:
+            low = price(combo, "low")
+            cand["ev_low"] = low["ev"] if low else None
+            cand["ev_high"] = cand["ev"]
+            cand["joint_low"] = low["joint"] if low else None
+        if best is None or cand["ev"] > best["ev"]:
+            best = cand
+
+    if best is None:
+        return {"entry": None, "verdict": None,
+                "verdict_why": "no side combination could be priced"}
+
+    n_free = sum(1 for l in legs
+                 if not known.get((l.get("player"), l.get("stat"))))
+    sides_known = n_free == 0
+    # A live entry priced on quotes minutes old is not a verdict worth acting
+    # on, however good the number looks.
+    ages = [q.get("min_age") for l in legs for q in (l.get("quotes") or [])
+            if q.get("min_age") is not None]
+    freshest = min(ages) if ages else None
+    live = any(l.get("live") for l in legs)
+    # With a bounded leg the verdict is only decisive when BOTH ends agree.
+    lo_ev = best.get("ev_low")
+    if bounded and lo_ev is not None and (lo_ev > 0) != (best["ev"] > 0):
+        verdict = "UNCLEAR"
+    else:
+        verdict = "PLACE" if best["ev"] > 0 else "PASS"
+
+    return {
+        "entry": best,
+        "verdict": verdict,
+        "bounded": bounded,
+        "bounded_why": (
+            "one leg has no book at its exact line, so its probability is "
+            "constrained by the neighbouring rungs rather than measured "
+            "(P(over) falls as the line rises). The EV is a range; the verdict "
+            "only commits when both ends agree. A one-sided constraint -- every "
+            "book on the same side of the PrizePicks line -- leaves the other "
+            "end open at 0% or 100%, which is why a range can be very wide."
+            if bounded else None),
+        "sides_known": sides_known,
+        "freshest_quote_s": freshest,
+        # Count only the sides actually left free. Some legs' sides DO read off
+        # the page, and claiming "best of 4" when three are pinned overstates
+        # how little is known.
+        "verdict_why": (
+            None if sides_known else
+            f"{n_free} of {len(legs)} sides could not be read from the page, so "
+            f"this is the best of {2 ** n_free} remaining combination(s), not "
+            f"necessarily the one you built"),
+        "stale_warning": (
+            f"the freshest quote behind this is {freshest/60:.0f} minutes old "
+            f"and the game is in play -- the number describes a game state that "
+            f"has already moved"
+            if live and freshest is not None and freshest > LIVE_FRESH_S else None),
+    }
+
+
 def refresh_slip() -> dict:
     """Fresh book prices for EVERY leg in the slip. SPENDS CREDITS.
 
@@ -542,6 +689,34 @@ def refresh_slip() -> dict:
                     dec[side] = {"prob": p, "from_line": b,
                                  "n_books": len(per_line[b])}
                     break
+
+        # No exact rung -- routine in play, where PrizePicks moves its line
+        # faster than the books move theirs. The ladder still BOUNDS the answer:
+        # P(over L) falls as L rises, so a rung below and a rung above pin it
+        # between their two prices. That is a real constraint, not an
+        # interpolation, and it is often tight enough to decide the entry.
+        # Reported as an interval; nothing pretends to a point estimate.
+        if "over" not in dec and rung:
+            lo = max((b for b in rung if b < l["line"]), default=None)
+            hi = min((b for b in rung if b > l["line"]), default=None)
+            # Monotonicity gives a bound from whichever side exists. A rung
+            # ABOVE the line bounds P(over) from below; a rung BELOW bounds it
+            # from above. One-sided is weaker but often still decisive: it was
+            # the only information available when both books sat above the
+            # PrizePicks line, and it rules one side out outright.
+            p_low = rung[hi] if hi is not None else 0.0
+            p_high = rung[lo] if lo is not None else 1.0
+            if p_high >= p_low:
+                dec["over_bounds"] = {
+                    "low": p_low, "high": p_high,
+                    "from": [x for x in (lo, hi) if x is not None],
+                    "one_sided": lo is None or hi is None,
+                }
+                dec["under_bounds"] = {
+                    "low": 1 - p_high, "high": 1 - p_low,
+                    "from": [x for x in (lo, hi) if x is not None],
+                    "one_sided": lo is None or hi is None,
+                }
         lo, hi = l["line"] - 0.5, l["line"] + 0.5
         if float(l["line"]).is_integer() and lo in rung and hi in rung:
             dec["push"] = {"prob": rung[lo] - rung[hi], "exact": True}
@@ -566,14 +741,28 @@ def refresh_slip() -> dict:
         out.append({**l, "quotes": quotes, "decomposition": dec,
                     "books": books, "n_book_rows": len(books), "why": why})
 
+    # ---- EV from the FRESH prices ----
+    #
+    # The verdict card at the top of the page is computed from
+    # matched_latest.jsonl, a pre-game snapshot. That is the right input for a
+    # pre-game slip and the wrong one the moment a leg is in play: it prices a
+    # game that has since moved. A fetch that returns live prices and then
+    # leaves the verdict on stale numbers is worse than no fetch, so the
+    # verdict is recomputed here from what was just pulled.
+    verdict = _fresh_verdict(out)
+
     print(f"[refresh] done: {nrows} rows, {len(errs)} error(s), "
           f"quota_remaining={getattr(c.quota, 'remaining', None)}", flush=True)
+    if verdict.get("entry"):
+        e = verdict["entry"]
+        print(f"[refresh] EV {e['ev']*100:+.1f}% at {e['mult']}x "
+              f"({verdict.get('verdict')})", flush=True)
     for e in errs:
         print(f"[refresh]   {e}", flush=True)
     return {"legs": out, "credits_spent": pre["credits"],
             "quota_remaining": getattr(c.quota, "remaining", None),
             "books": DAILY_BOOKS, "leagues": pre["leagues"], "rows": nrows,
-            "errors": errs, "fetched_at": time.time()}
+            "errors": errs, "fetched_at": time.time(), **verdict}
 
 
 def refresh_books(player: str, stat: str, line: float, league: str | None) -> dict:
@@ -872,6 +1061,44 @@ async function refreshAll(){
       + (d.quota_remaining!=null?`, <b>${d.quota_remaining}</b> left`:"")
       + ` · ${d.rows} rows · ${new Date().toLocaleTimeString()}`;
     let h="";
+    // ---- verdict from the prices just fetched ----
+    if(d.entry){
+      const e=d.entry, good=e.ev>0;
+      const cls=d.verdict==="PLACE"?"good":(d.verdict==="PASS"?"bad":"warn");
+      const evTxt = (e.ev_low!=null && e.ev_low!==e.ev)
+        ? `${sgn(e.ev_low)} … ${sgn(e.ev)}` : sgn(e.ev);
+      h+=`<div class="card" style="margin-top:12px"><div class="grid">
+        <div class="kv"><div class="k">verdict (fresh)</div>
+          <div class="verdict ${cls}">${d.verdict}</div></div>
+        <div class="kv"><div class="k">EV</div>
+          <div class="ev ${cls}">${evTxt}</div></div>
+        <div class="kv"><div class="k">P(all hit)</div><div class="v">${pct(e.joint)}</div></div>
+        <div class="kv"><div class="k">breakeven</div>
+          <div class="v">${e.breakeven?e.breakeven.toFixed(2)+"×":"—"}</div></div>
+        <div class="kv"><div class="k">pays</div>
+          <div class="v">${e.mult.toFixed(2)}×</div></div>
+        <div class="kv"><div class="k">per-leg bar</div>
+          <div class="v">${pct(e.per_leg_bar)}</div></div>
+      </div>`;
+      h+=`<div class="note">${e.mult_source}`
+       + (e.push_any>0?` · P(any push) ${pct(e.push_any)}`:"")
+       + (d.freshest_quote_s!=null?` · freshest quote ${d.freshest_quote_s<90
+            ?d.freshest_quote_s.toFixed(0)+"s":(d.freshest_quote_s/60).toFixed(0)+"m"}`:"")
+       + `</div>`;
+      if(!d.sides_known)
+        h+=`<div class="note warn">${d.verdict_why} — sides shown as `
+          +`<b>${(e.combo||[]).map(s=>s==="over"?"MORE":"LESS").join(" / ")}</b></div>`;
+      if(d.bounded_why)
+        h+=`<div class="note warn">${d.bounded_why}</div>`;
+      if(d.stale_warning)
+        h+=`<div class="note bad">${d.stale_warning}</div>`;
+      h+=`</div>`;
+    } else if(d.verdict_why){
+      h+=`<div class="card" style="margin-top:12px"><span class="bad"
+          style="font-weight:600">NO VERDICT</span>
+          <div class="note">${d.verdict_why}</div></div>`;
+    }
+
     d.legs.forEach(l=>{
       const dec=l.decomposition||{};
       h+=`<div style="margin-top:14px"><b>${l.player}</b> · ${l.stat} ${l.line}
@@ -883,6 +1110,17 @@ async function refreshAll(){
           ? "at least one quote is under 2 minutes old"
           : "every quote here is minutes old — the game has moved since. "
             +"In-play prices go stale fast; treat these as indicative only."}</div>`;
+      }
+      if(dec.over_bounds&&!dec.over){
+        const ob=dec.over_bounds, ub=dec.under_bounds;
+        const src = ob.one_sided
+          ? `only book line(s) ${ob.from.join(", ")} — one-sided constraint`
+          : `bounded by book lines ${ob.from.join(" and ")}`;
+        h+=`<table class="mini"><tr><th>PrizePicks ${l.line}</th><th></th><th></th></tr>
+            <tr><td>MORE</td><td><b>${pct(ob.low)}–${pct(ob.high)}</b></td>
+              <td class="dim">${src}</td></tr>
+            <tr><td>LESS</td><td><b>${pct(ub.low)}–${pct(ub.high)}</b></td>
+              <td class="dim">no book at ${l.line} exactly</td></tr></table>`;
       }
       if(dec.over||dec.under){
         h+=`<table class="mini"><tr><th>PrizePicks ${l.line}</th><th></th><th></th></tr>`;
