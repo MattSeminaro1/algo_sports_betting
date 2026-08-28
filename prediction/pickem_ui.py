@@ -279,8 +279,13 @@ def _league_for(player: str, stat: str) -> str | None:
     return None
 
 
-def _started(start_time) -> bool | None:
-    """Has this game already begun? None when the start time is unknown."""
+# Books put most player props up on the morning of the game. Asking much
+# earlier than this returns almost nothing -- measured: a 21:45 pull for the
+# next evening's games kept 22 of 6827 rows.
+EARLY_HOURS = 14.0
+
+
+def _hours_to_start(start_time) -> float | None:
     if not start_time:
         return None
     try:
@@ -288,7 +293,13 @@ def _started(start_time) -> bool | None:
     except ValueError:
         return None
     now = datetime.datetime.now(st.tzinfo) if st.tzinfo else datetime.datetime.now()
-    return st <= now
+    return (st - now).total_seconds() / 3600.0
+
+
+def _started(start_time) -> bool | None:
+    """Has this game already begun? None when the start time is unknown."""
+    h = _hours_to_start(start_time)
+    return None if h is None else h <= 0
 
 
 def _slip_legs() -> list[dict]:
@@ -299,9 +310,12 @@ def _slip_legs() -> list[dict]:
     out = []
     for l in legs:
         row = board_row_for(l["player"], l["stat"], l["line"]) or {}
+        h = _hours_to_start(row.get("start_time"))
         out.append({"player": l["player"], "stat": l["stat"], "line": l["line"],
                     "league": row.get("league") or _league_for(l["player"], l["stat"]),
                     "start_time": row.get("start_time"),
+                    "hours_to_start": round(h, 1) if h is not None else None,
+                    "early": bool(h is not None and h > EARLY_HOURS),
                     "started": _started(row.get("start_time"))})
     return out
 
@@ -360,8 +374,15 @@ def preflight() -> dict:
                               f"no book market maps to {l['stat']!r}"))})
     # One fetch per LEAGUE, not per leg: two WNBA legs share the same pull.
     cost = 3 * len(DAILY_BOOKS) * len(leagues)
+    early = [r for r in rows if r["ready"] and r.get("early")]
     res = {"key_present": key, "books": DAILY_BOOKS, "leagues": sorted(leagues),
            "credits": cost, "legs": rows,
+           # Not a block -- the books MIGHT have posted -- but the odds are
+           # poor and it costs the same as a useful pull, so say so first.
+           "early_warning": (
+               f"{len(early)} leg(s) start more than {EARLY_HOURS:.0f}h from "
+               f"now; books usually post player props on the morning of the "
+               f"game, so this may return nothing." if early else None),
            "ready": bool(key and leagues),
            "why": (None if key else
                    "No ParlayAPI key. Add \"parlay_api_key\" to "
@@ -394,7 +415,7 @@ def refresh_slip() -> dict:
 
     with _refresh_lock:
         c = ParlayClient()
-        by_sport, errs, nrows, dropped = {}, [], 0, {}
+        by_sport, errs, nrows, dropped, all_idx = {}, [], 0, {}, {}
         for sport in pre["leagues"]:
             rows = []
             for b in DAILY_BOOKS:
@@ -403,10 +424,14 @@ def refresh_slip() -> dict:
                 except Exception as e:  # noqa: BLE001
                     errs.append(f"{sport}/{b}: {type(e).__name__}: {str(e)[:90]}")
             nrows += len(rows)
-            # skip_started drops in-play rows; count them so an empty result
-            # can be explained rather than reported as "no coverage"
+            # Index twice. The filtered index is what prices a leg; the
+            # unfiltered one answers "did any book quote this player at all",
+            # which is what separates "his game is in play" from "the books
+            # have not posted tomorrow's props yet". Those look identical in
+            # the filtered index and call for opposite responses.
             kept = index_props(rows)
             by_sport[sport] = kept
+            all_idx[sport] = index_props(rows, skip_started=False)
             dropped[sport] = len(rows) - sum(len(v) for v in kept.values())
 
     out = []
@@ -471,14 +496,17 @@ def refresh_slip() -> dict:
             dec["push"] = {"prob": rung[lo] - rung[hi], "exact": True}
         why = None
         if not books:
-            # index_props drops rows for games under way, so an empty result is
-            # ambiguous between "no book covers this" and "too late". Say which.
-            d = dropped.get(l["sport_key"], 0)
-            why = (f"no quote survived: {d} of the fetched rows were dropped "
-                   f"as already in play. If this player's game has started, "
-                   f"the books have stopped pricing it."
-                   if d else
-                   f"no book quoted {l['player']} for this market")
+            key = (name_key(l["player"]), l["market"])
+            unfiltered = (all_idx.get(l["sport_key"], {}) or {}).get(key, [])
+            if unfiltered:
+                why = (f"books quote {l['player']} here, but his game is "
+                       f"already in play, so those prices cannot be bet")
+            elif l.get("start_time"):
+                why = (f"no book has posted {l['player']} for this market yet "
+                       f"(game {str(l['start_time'])[:16]}). Books put most "
+                       f"player props up on the morning of the game.")
+            else:
+                why = f"no book quoted {l['player']} for this market"
         out.append({**l, "quotes": quotes, "decomposition": dec,
                     "books": books, "n_book_rows": len(books), "why": why})
 
@@ -734,7 +762,8 @@ function applyPreflight(p){
     + `${p.books.length} books, one pull per league. Each pull is a whole `
     + `sport's props, so it takes a few seconds.`
     + (bad.length?`<div class="note warn">skipping ${bad.length} leg(s): `
-        + bad.map(l=>`${l.player} — ${l.why}`).join("; ")+`</div>`:"");
+        + bad.map(l=>`${l.player} — ${l.why}`).join("; ")+`</div>`:"")
+    + (p.early_warning?`<div class="note warn">${p.early_warning}</div>`:"");
 }
 
 async function updatePreflight(){
