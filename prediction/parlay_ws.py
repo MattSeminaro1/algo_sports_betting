@@ -1,0 +1,303 @@
+"""ParlayAPI odds WebSocket: streamed book prices onto the bus.
+
+    python -m prediction.parlay_ws --sport baseball_mlb --seconds 60
+    python -m prediction.parlay_ws --sport basketball_wnba --log
+
+Replaces the paid /props poll for live use. Polling cost 9 credits a shot and
+was measured at 675 credits to follow one 2.5h game at the two-minute cadence
+live lines demand -- two thirds of the old monthly budget for a single game,
+and still two minutes behind the price. Streaming costs no credits per frame
+(Business tier and above) and delivers within the tier's coalesce window.
+
+Feeds Envelopes onto the bus; it does not own state or make decisions, the same
+separation kalshi_ws keeps. That is what lets the same downstream code run off
+replayed history.
+
+WHAT THE FEED GIVES US THAT POLLING DID NOT
+-------------------------------------------
+`price_age_s` and `line_changed_at_ms` arrive as fields rather than being
+inferred. Age was the number that decided whether an in-play quote meant
+anything, and it was being reconstructed from a REST `age_seconds` that was
+often twenty minutes stale.
+
+CONNECTION LIMITS
+-----------------
+The cap is CONCURRENT ("max simultaneous push-stream connections per API key"),
+100 on Business -- not a monthly allowance. Hitting it returns close code 4002
+and refuses NEW connections; existing ones keep streaming.
+
+4002 is therefore not an ordinary failure and must not be retried on the normal
+schedule: it means the cap is already full, and a server only notices a dead
+client when a heartbeat times out (~30s), so a fast retry stacks ghost
+connections against the very limit it is waiting on. It gets its own long
+backoff. Jitter is applied throughout so that several clients restarting
+together -- after a reboot, say -- do not dial in lockstep.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import random
+import sys
+import time
+from typing import Iterable
+
+from shared.bus import Bus
+from shared.config import get_parlay_api_key
+from shared.envelope import HEARTBEAT, QUOTE, make
+
+VENUE = "parlayapi"
+WS_BASE = "wss://parlay-api.com/v1/ws/odds"
+
+# 4002 = concurrent-connection cap reached. Backing off in seconds would keep
+# the cap full; wait long enough for the server's heartbeat timeout to reap the
+# dead slots.
+CAP_BACKOFF_S = 120.0
+MAX_BACKOFF_S = 60.0
+# Their heartbeat is every 30s. Two missed heartbeats means the link is gone
+# even if the socket has not noticed.
+SILENCE_TIMEOUT_S = 75.0
+
+
+def _f(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+class ParlayWS:
+    """One sport's odds stream, published as Envelopes."""
+
+    def __init__(self, sport: str, bus: Bus | None = None,
+                 api_key: str | None = None, event_ids: Iterable[str] = ()):
+        self.sport = sport
+        self.bus = bus
+        self.api_key = api_key or get_parlay_api_key()
+        if not self.api_key:
+            raise RuntimeError(
+                "No ParlayAPI key. Set PARLAY_API_KEY or add "
+                '"parlay_api_key" to config.local.json.')
+        self.event_ids = list(event_ids)
+        self.connected = False
+        self.frames = 0
+        self.rows = 0
+        self.published = 0
+        self.heartbeats = 0
+        self.arbs = 0
+        self.by_type: dict[str, int] = {}
+        self.last_frame_at: float | None = None
+        self.cap_hits = 0
+
+    @property
+    def url(self) -> str:
+        return f"{WS_BASE}/{self.sport}?apiKey={self.api_key}"
+
+    # ---------------------------------------------------------------- rows
+    def _publish_rows(self, rows, kind_hint: str) -> None:
+        for r in rows or []:
+            if not isinstance(r, dict):
+                continue
+            self.rows += 1
+            player = r.get("player")
+            market = r.get("market_key")
+            book = r.get("bookmaker")
+            if not market or not book:
+                continue
+            # venue_id identifies the priced thing, so conflated subscribers
+            # keep the newest quote per book/market/line rather than per sport.
+            line = r.get("line")
+            vid = f"{book}|{player or ''}|{market}|{line}"
+
+            # The feed times the PRICE; the envelope's ingest_ts times US.
+            # Keeping them apart is what makes staleness measurable rather
+            # than assumed -- see shared/envelope.
+            src = _f(r.get("last_update"))
+            source_ts = src / 1000.0 if src and src > 1e11 else src
+
+            if self.bus is not None:
+                self.bus.publish(make(
+                    VENUE, QUOTE, vid,
+                    {"book": book, "player": player, "market": market,
+                     "line": _f(line),
+                     "over_american": r.get("over_price"),
+                     "under_american": r.get("under_price"),
+                     "price_age_s": _f(r.get("price_age_s")),
+                     "line_changed_at_ms": r.get("line_changed_at_ms"),
+                     "commence_time": r.get("commence_time"),
+                     "event_id": r.get("canonical_event_id"),
+                     "home_team": r.get("home_team"),
+                     "away_team": r.get("away_team"),
+                     "frame": kind_hint},
+                    source_ts=source_ts,
+                    market_key=f"{player or ''}|{market}"))
+                self.published += 1
+
+    def handle(self, frame: dict) -> None:
+        t = str(frame.get("type") or "?")
+        self.by_type[t] = self.by_type.get(t, 0) + 1
+        self.frames += 1
+        self.last_frame_at = time.time()
+
+        if t == "heartbeat":
+            self.heartbeats += 1
+            if self.bus is not None:
+                self.bus.publish(make(VENUE, HEARTBEAT, self.sport,
+                                      {"at": time.time()}))
+            return
+        if t == "arb_flagged":
+            self.arbs += 1
+        data = frame.get("data")
+        if isinstance(data, dict):
+            data = [data]
+        self._publish_rows(data, t)
+
+    # ------------------------------------------------------------- session
+    async def _session(self, deadline: float | None = None) -> None:
+        import websockets
+
+        async with websockets.connect(self.url, max_size=16 * 1024 * 1024,
+                                      ping_interval=20, ping_timeout=20) as ws:
+            self.connected = True
+            self.last_frame_at = time.time()
+            print(f"  parlay ws connected: {self.sport}")
+            for eid in self.event_ids:
+                await ws.send(json.dumps({"type": "subscribe",
+                                          "event_id": eid}))
+                print(f"    subscribed to event {eid}")
+            while True:
+                # A healthy session never returns on its own, so --seconds has
+                # to be enforced INSIDE the read loop; checking only between
+                # sessions meant the deadline never fired while the feed was
+                # working, which is exactly when it should.
+                budget = SILENCE_TIMEOUT_S
+                if deadline is not None:
+                    left = deadline - time.time()
+                    if left <= 0:
+                        return
+                    budget = min(budget, left)
+                try:
+                    raw = await asyncio.wait_for(ws.recv(), timeout=budget)
+                except asyncio.TimeoutError:
+                    if deadline is not None and time.time() >= deadline:
+                        return
+                    # Their heartbeat is 30s; two missed means the link is dead
+                    # even though the socket has not said so. Dropping out here
+                    # turns a silent feed into a reconnect.
+                    raise RuntimeError(
+                        f"no frame for {SILENCE_TIMEOUT_S:.0f}s (heartbeat is "
+                        f"30s) -- treating the link as dead")
+                try:
+                    frame = json.loads(raw)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(frame, dict):
+                    self.handle(frame)
+
+    async def run(self, max_attempts: int | None = None,
+                  seconds: float | None = None) -> None:
+        """Stay connected. Backoff is capped, jittered, and reset on success."""
+        started = time.time()
+        deadline = (started + seconds) if seconds is not None else None
+        delay, attempt = 1.0, 0
+        while max_attempts is None or attempt < max_attempts:
+            if deadline is not None and time.time() >= deadline:
+                return
+            attempt += 1
+            try:
+                await self._session(deadline)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                self.connected = False
+                code = getattr(e, "code", None)
+                if code == 4002:
+                    # The cap is full. Retrying soon keeps it full, because our
+                    # own dead slots are still counted until their heartbeat
+                    # timeout reaps them.
+                    self.cap_hits += 1
+                    delay = CAP_BACKOFF_S
+                    print(f"  parlay ws CONCURRENT CAP (4002). Another client "
+                          f"or a stale connection holds the slots; waiting "
+                          f"{delay:.0f}s rather than retrying into a full cap.")
+                else:
+                    print(f"  parlay ws disconnected "
+                          f"({type(e).__name__}: {str(e)[:120]}); "
+                          f"retry in {delay:.0f}s")
+                # Jitter so that several clients restarting together do not
+                # dial in lockstep.
+                await asyncio.sleep(delay * (0.8 + 0.4 * random.random()))
+                delay = min(delay * 2, MAX_BACKOFF_S) if code != 4002 else CAP_BACKOFF_S
+            else:
+                self.connected = False
+                delay = 1.0
+
+    def report(self) -> None:
+        print(f"\n--- {self.sport}: {self.frames} frames, {self.rows} rows, "
+              f"{self.published} published ---")
+        for t, n in sorted(self.by_type.items(), key=lambda kv: -kv[1]):
+            print(f"    {t:<16} {n}")
+        if self.arbs:
+            print(f"    arb_flagged frames: {self.arbs}")
+        if self.cap_hits:
+            print(f"    hit the concurrent cap {self.cap_hits} time(s)")
+        if not self.frames:
+            print("    NOTHING RECEIVED. Business tier or above is required "
+                  "for /ws/odds; below that the connection is refused.")
+
+
+async def _amain(args) -> None:
+    bus = Bus()
+    ws = ParlayWS(args.sport, bus=bus, event_ids=args.event or ())
+
+    seen = {"n": 0}
+    if args.show:
+        sub = bus.subscribe_latest("parlay_ws_cli")
+
+        async def show():
+            while True:
+                await asyncio.sleep(2.0)
+                for env in await sub.drain():
+                    p = env.payload
+                    if p.get("book") is None:
+                        continue
+                    seen["n"] += 1
+                    if seen["n"] <= args.show:
+                        age = p.get("price_age_s")
+                        print(f"    {p['book']:<12} {str(p.get('player'))[:20]:<20} "
+                              f"{str(p.get('market'))[:24]:<24} "
+                              f"{p.get('line')}  o={p.get('over_american')} "
+                              f"u={p.get('under_american')}  "
+                              f"age={age if age is not None else '?'}s  "
+                              f"staleness={env.staleness():.1f}s")
+
+        asyncio.create_task(show())
+
+    try:
+        await ws.run(seconds=args.seconds)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        ws.report()
+
+
+def _main() -> None:
+    sys.stdout.reconfigure(encoding="utf-8")
+    ap = argparse.ArgumentParser(description="ParlayAPI odds websocket")
+    ap.add_argument("--sport", default="baseball_mlb")
+    ap.add_argument("--seconds", type=float, default=None)
+    ap.add_argument("--event", action="append",
+                    help="canonical_event_id to filter to (repeatable)")
+    ap.add_argument("--show", type=int, default=0,
+                    help="print the first N streamed quotes")
+    args = ap.parse_args()
+    try:
+        asyncio.run(_amain(args))
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    _main()
