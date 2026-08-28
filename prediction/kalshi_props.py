@@ -151,6 +151,44 @@ def quotes_for(player: str, stat: str, league: str | None = None
     return sorted(out, key=lambda q: q.line)
 
 
+def _why_empty(player: str, stat: str, league: str | None) -> str:
+    """Say which of the several possible reasons actually applies."""
+    covered = sorted({s for _, s in SERIES.values()})
+    tickers = [t for t, (lg, s) in SERIES.items() if s.lower() == (stat or "").lower()]
+    if not tickers:
+        return (f"Kalshi has no player-prop series for {stat}. "
+                f"It covers: {', '.join(covered)}.")
+
+    ticker = tickers[0]
+    live = fetch_series(ticker)
+    if live:
+        names = sorted({q.player for q in live})
+        return (f"Kalshi covers {stat}, but is not quoting {player} right now "
+                f"-- it has {len(names)} player(s) open on this stat "
+                f"({', '.join(names[:4])}{'...' if len(names) > 4 else ''}).")
+
+    # Nothing open at all: almost always because the games have started.
+    import datetime
+    today = datetime.date.today().isoformat()
+    try:
+        r = requests.get(f"{BASE}/markets",
+                         params={"series_ticker": ticker, "status": "settled",
+                                 "limit": 1000},
+                         impersonate="chrome", timeout=20)
+        settled_today = sum(
+            1 for m in (r.json().get("markets", []) if r.status_code == 200 else [])
+            if str(m.get("close_time") or "").startswith(today))
+    except Exception:
+        settled_today = 0
+
+    if settled_today:
+        return (f"Kalshi listed {settled_today} {stat} markets today and they "
+                f"have already CLOSED -- it stops trading at first pitch. "
+                f"If the game has started, there is nothing to bet either.")
+    return (f"Kalshi covers {stat} but has no open market for it right now "
+            f"(markets appear a few days ahead and close at game time).")
+
+
 def price_pp_line(player: str, stat: str, pp_line: float,
                   league: str | None = None) -> dict:
     """What Kalshi says about a specific PrizePicks line.
@@ -166,8 +204,11 @@ def price_pp_line(player: str, stat: str, pp_line: float,
                                           "extreme": q.extreme} for q in qs],
                  "decomposition": {}, "covered": bool(qs)}
     if not qs:
-        res["why"] = f"Kalshi lists no market for {stat} (covers: " \
-                     f"{sorted({s for _, s in SERIES.values()})})"
+        # Three very different failures used to share one message, and the one
+        # it named was usually the wrong one. Distinguish them: "no market for
+        # RBIs" was reported while Kalshi had 444 RBI markets that night, all
+        # closed because the games had started.
+        res["why"] = _why_empty(player, stat, league)
         return res
 
     rung = {q.line: q.mid for q in qs if not q.extreme}
@@ -183,8 +224,16 @@ def price_pp_line(player: str, stat: str, pp_line: float,
                                         "exact": True}
     if not res["decomposition"]:
         have = sorted(q.line for q in qs)
-        res["why"] = (f"Kalshi quotes {have} for this player, none of which "
-                      f"prices the {pp_line:g} line")
+        live = sorted(rung)
+        if not live:
+            res["why"] = (f"Kalshi quotes {have} for {player}, but all of them "
+                          f"are at or past 95c/5c -- effectively decided, so "
+                          f"they say nothing about a line.")
+        else:
+            need = (f"{pp_line - 0.5:g} or {pp_line + 0.5:g}"
+                    if float(pp_line).is_integer() else f"{pp_line:g}")
+            res["why"] = (f"Kalshi quotes {live} for {player}; pricing the "
+                          f"{pp_line:g} line needs a rung at {need}.")
     return res
 
 
