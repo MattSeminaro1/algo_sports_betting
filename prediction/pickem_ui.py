@@ -177,17 +177,19 @@ def evaluate() -> dict:
         "book_age_min": round(age) if age is not None else None,
         "stale": bool(age is not None and age > MAX_QUOTE_AGE_MIN),
         "bar": (1.0 / mult) ** (1.0 / len(slip.legs)) if mult and slip.legs else None,
-        "live": live_status(),
     }
     if not slip.legs:
         out["status"] = "empty"
         out["detail"] = "A slip is on screen but no legs could be read from it."
+        out["live"] = live_status()
         return out
 
-    # Start a stream for every league on the slip, so the next render prices
-    # from memory rather than the snapshot.
-    for lg in {(_league_for(l.player, l.stat) or "").upper()
-               for l in slip.legs}:
+    # Start a stream for the BASE sport of every league on the slip, so the
+    # next render prices from memory rather than the snapshot -- and so that
+    # swapping a period leg for a full-game one on the same sport is priced
+    # immediately, off a stream that is already warm, rather than waiting for
+    # a connection to open.
+    for lg in {base_league(_league_for(l.player, l.stat)) for l in slip.legs}:
         sk = _SPORT_KEY.get(lg)
         if sk:
             try:
@@ -231,6 +233,10 @@ def evaluate() -> dict:
         if best:
             out["entry"] = best[1]
             out["combo"] = list(best[0])
+    # Read AFTER the streams have been started, not before: sampling it at the
+    # top meant the panel could never show a stream it had just opened, and the
+    # worker only re-ran on a slip change, so it never corrected itself.
+    out["live"] = live_status()
     return out
 
 
@@ -553,11 +559,33 @@ def _index_raw(rows: list[dict]) -> dict:
 # against the concurrent cap.
 
 LIVE_TTL_S = 300.0        # a quote older than this is dropped, not shown
+# How often to re-price an unchanged slip while streaming. Costs nothing --
+# it re-reads memory -- and is what makes the panel track the market.
+LIVE_REPRICE_S = 3.0
 _live_lock = threading.Lock()
 _live: dict[tuple, dict] = {}      # (name_key, market) -> {(line, book): quote}
 _live_sports: dict[str, dict] = {}  # sport_key -> {"task":..., "ws":...}
 _live_loop: "asyncio.AbstractEventLoop | None" = None
 _live_thread: threading.Thread | None = None
+
+
+_PERIOD_RE = re.compile(r"(\d(?:H|Q|P)|SZN|LIVE)$")
+
+
+def base_league(league: str | None) -> str:
+    """WNBA1H -> WNBA, NFLSZN -> NFL, MLBLIVE -> MLB.
+
+    Which sport to STREAM and which leg to PRICE are different questions, and
+    conflating them was why an all-period slip showed nothing at all: no leg
+    mapped, so no stream ever started, so the page sat empty even though the
+    feed was one call away.
+
+    Streaming is free, so it is generous -- warm the base sport for anything on
+    the slip. Pricing stays strict and still refuses period props, because a
+    first-half line against a full-game market is a different event.
+    """
+    lg = (league or "").upper()
+    return _PERIOD_RE.sub("", lg) or lg
 
 
 def _live_on_row(payload: dict) -> None:
@@ -634,6 +662,34 @@ def start_live(sport: str) -> None:
     fut = asyncio.run_coroutine_threadsafe(ws.run(), _live_loop)
     _live_sports[sport] = {"ws": ws, "future": fut, "started": time.time()}
     print(f"[live] streaming {sport}", flush=True)
+
+
+def live_tracked(limit: int = 60) -> list[dict]:
+    """What the stream is currently quoting. Diagnostics, not pricing.
+
+    The store lives in the server process, so "is this player streaming?" is
+    otherwise unanswerable from outside -- which made the swap test unable to
+    pick a player it knew would be covered.
+    """
+    now = time.time()
+    out = []
+    with _live_lock:
+        items = list(_live.items())
+    for (nk, market), rows in items:
+        fresh = [r for r in rows.values() if now - r["at"] <= LIVE_TTL_S]
+        two = [r for r in fresh if r["over_american"] is not None
+               and r["under_american"] is not None]
+        if not two:
+            continue
+        out.append({"player_key": nk, "market": market,
+                    "lines": sorted({r["line"] for r in two}),
+                    "books": sorted({r["book"] for r in two}),
+                    "min_age": min((r["price_age_s"] for r in two
+                                    if r["price_age_s"] is not None),
+                                   default=None)})
+        if len(out) >= limit:
+            break
+    return out
 
 
 def live_status() -> dict:
@@ -1027,12 +1083,25 @@ def refresh_books(player: str, stat: str, line: float, league: str | None) -> di
 
 
 def _worker(stop: threading.Event) -> None:
+    """Re-price on a slip change, and on a timer while streaming.
+
+    Watching the slip file alone was enough when prices came from a static
+    snapshot. With a live stream the prices move underneath an unchanged slip,
+    so a panel that only re-ran on a slip change would show the first quote it
+    ever saw and then freeze -- which is worse than the snapshot, because it
+    looks live.
+    """
     last_mtime = None
+    last_eval = 0.0
     while not stop.is_set():
         try:
             mt = SLIP_LATEST.stat().st_mtime if SLIP_LATEST.exists() else None
-            if mt != last_mtime:
+            now = time.time()
+            streaming = any(d["ws"].connected for d in _live_sports.values())
+            due = streaming and (now - last_eval) >= LIVE_REPRICE_S
+            if mt != last_mtime or due:
                 last_mtime = mt
+                last_eval = now
                 res = evaluate()
                 with _lock:
                     _state.clear()
@@ -1596,6 +1665,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path.startswith("/api/slip"):
             with _lock:
                 return self._json(_state)
+        if self.path.startswith("/api/live"):
+            return self._json({**live_status(), "tracked": live_tracked()})
         if self.path.startswith("/api/preflight"):
             try:
                 return self._json(preflight())
