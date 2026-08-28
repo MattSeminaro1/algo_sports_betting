@@ -60,7 +60,8 @@ MATCHUP_RE = re.compile(r"(?:^|\s)(?:vs\.?|@)\s*[A-Za-z]{2,5}\b", re.I)
 #   "Q2 1:09"   the game clock
 CURRENT_RE = re.compile(r"^cur\.?\s*[-+]?\d+(?:\.\d+)?$", re.I)
 CLOCK_RE = re.compile(
-    r"^(?:q[1-4]|h[12]|ot\d*|top|bot|bottom|end|half|final|"
+    r"^(?:q[1-4]|h[12]|ot\d*|top|bot|bottom|end|half(?:time)?|final|"
+    r"delay(?:ed)?|susp|postponed|warmup|pregame|intermission|"
     r"\d{1,2}(?:st|nd|rd|th))\b.*$", re.I)
 # chrome the panel prints around the legs
 CHROME = {"current lineup", "clear", "power play", "flex play", "place entry",
@@ -416,9 +417,21 @@ def parse_text(text: str, sides: list[dict] | None = None) -> Slip:
         m = LINE_STAT_RE.match(lines[i])
         line_val, stat = float(m.group(1)), m.group(2).strip()
 
-        # player name: nearest preceding line that is not a subtitle, matchup,
-        # side token, money figure, multiplier or panel chrome
-        player = None
+        # Player name: nearest preceding line that is not a subtitle, matchup,
+        # side token, money figure, multiplier or panel chrome.
+        #
+        # Pattern rules alone are not enough. The live panel emits a changing
+        # set of status rows -- "Q2 1:09", "Halftime", "End of 3rd", "Delayed"
+        # -- and blacklisting them one at a time loses a race against whatever
+        # the next game state prints. "Halftime" was read as a player's name
+        # and took two legs down with it.
+        #
+        # So candidates are checked against the BOARD, which is the authority
+        # on who exists. A pattern-clean line that no board knows is not a
+        # player. The blacklist stays as a first filter because it is cheap and
+        # catches most rows before the lookup.
+        known = _board_by_player()
+        cands = []
         for j in range(i - 1, max(i - 8, -1), -1):
             cand = lines[j]
             if (cand.lower() in SIDE_MAP or TEAM_RE.match(cand)
@@ -429,8 +442,16 @@ def parse_text(text: str, sides: list[dict] | None = None) -> Slip:
                 continue
             if len(cand) < 2 or len(cand) > 40:
                 continue
-            player = cand
-            break
+            cands.append(cand)
+
+        from shared.names import name_key
+        player = next((c for c in cands if name_key(c) in known), None)
+        if player is None:
+            player = cands[0] if cands else None
+            if player is not None and known:
+                slip.warnings.append(
+                    f"{player!r} is not on any board -- it may be a status row "
+                    f"read as a name; the leg's prices will not resolve")
         if not player:
             slip.warnings.append(f"no player name found above '{lines[i]}'")
             continue

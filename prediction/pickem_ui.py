@@ -787,18 +787,31 @@ function render(d){
   }
   // Preflight only when the SLIP changes. It was on the 1s render loop, which
   // re-asked every second for a slip that had not moved -- and each ask walked
-  // the matched file per leg. The signature is what the answer depends on.
-  const sig=(d.legs||[]).map(l=>`${l.player}~${l.stat}~${l.line}`).join("|");
+  // the matched file per leg.
+  //
+  // The signature deliberately EXCLUDES the line. Live lines tick constantly --
+  // one leg went 27.5 -> 28.5 -> 29.5 within minutes -- so keying on the line
+  // meant the slip "changed" every few seconds and the fetched result was wiped
+  // almost as soon as it appeared. Which players and stats are on the slip is
+  // what decides whether a previous fetch still describes it.
+  const sig=(d.legs||[]).map(l=>`${l.player}~${l.stat}`).join("|");
+  const lineSig=(d.legs||[]).map(l=>`${l.line}`).join("|");
   if(sig!==preflightSig){
     preflightSig=sig;
-    // the slip changed, so any previous fetch describes different legs
+    // different legs entirely, so a previous fetch is about something else
     if(!busy){ refreshOut=null; document.getElementById("rfo").innerHTML=""; }
     updatePreflight();
+  } else if(refreshOut && lineSig!==refreshLineSig && refreshLineSig!=null){
+    // same legs, moved lines: keep the numbers but say they have drifted
+    const n=document.getElementById("rfmoved");
+    if(n) n.innerHTML=`<span class="warn">the line moved since this fetch `
+      +`(now ${lineSig.split("|").join(", ")}) — refetch to reprice</span>`;
   }
 }
 
 // --- fresh book prices for the whole slip -------------------------------
 let refreshOut=null, busy=false, preflightSig=null, lastPreflight=null;
+let refreshLineSig=null;
 
 function applyPreflight(p){
   const s=document.getElementById("rfs"), b=document.getElementById("rfb");
@@ -919,10 +932,17 @@ async function refreshAll(){
     if(d.errors&&d.errors.length) h+=`<div class="note bad">${d.errors.join("<br>")}</div>`;
     h+=`<div class="note">These are live book prices. The table above still shows
         the matched snapshot until the next daily match runs.</div>`;
+    h=`<div class="note" id="rfmoved"></div>`+h;
     refreshOut=h;
+    refreshLineSig=(d.legs||[]).map(l=>`${l.line}`).join("|");
     document.getElementById("rfo").innerHTML=h;
   }catch(e){
+    // A thrown exception used to leave a blank panel, which read as "nothing
+    // happened" when the fetch had in fact succeeded.
     s.innerHTML=` · <span class="bad">refresh failed: ${e}</span>`;
+    document.getElementById("rfo").innerHTML=
+      `<div class="note bad">the fetch returned but could not be rendered: `
+      +`${e}. The data is at /api/refresh_all.</div>`;
   }
   busy=false; b.disabled=false;
 }
