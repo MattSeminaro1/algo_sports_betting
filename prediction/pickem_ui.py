@@ -915,7 +915,13 @@ function render(d){
      <b>best</b> of ${1<<d.n_legs} combinations. Reload the extension for the real one.</div>`;
 
   const e=d.entry;
-  if(e){
+  // Only ONE verdict is ever shown. A fresh fetch supersedes the snapshot
+  // entirely -- showing both meant two cards with the same labels and
+  // different numbers, and no indication which one to act on.
+  if(freshVerdict){
+    h += `<div class="card"><div class="note dim">superseded by the fresh
+      fetch below — that is the number to read</div></div>`;
+  } else if(e){
     const good=e.ev>0;
     h += `<div class="card"><div class="grid">
       <div class="kv"><div class="k">verdict</div>
@@ -988,7 +994,10 @@ function render(d){
   if(sig!==preflightSig){
     preflightSig=sig;
     // different legs entirely, so a previous fetch is about something else
-    if(!busy){ refreshOut=null; document.getElementById("rfo").innerHTML=""; }
+    if(!busy){
+      refreshOut=null; freshVerdict=false;
+      document.getElementById("rfo").innerHTML="";
+    }
     updatePreflight();
   } else if(refreshOut && lineSig!==refreshLineSig && refreshLineSig!=null){
     // same legs, moved lines: keep the numbers but say they have drifted
@@ -1001,6 +1010,8 @@ function render(d){
 // --- fresh book prices for the whole slip -------------------------------
 let refreshOut=null, busy=false, preflightSig=null, lastPreflight=null;
 let refreshLineSig=null;
+// true once a fetch has produced a verdict, so the snapshot card stands down
+let freshVerdict=false;
 
 function applyPreflight(p){
   const s=document.getElementById("rfs"), b=document.getElementById("rfb");
@@ -1104,13 +1115,9 @@ async function refreshAll(){
       h+=`<div style="margin-top:14px"><b>${l.player}</b> · ${l.stat} ${l.line}
           <span class="note">${l.league||""} · ${l.n_book_rows||0} book quotes`
         + (l.live?` · <b class="warn">IN PLAY</b>`:"")+`</span>`;
-      if(l.live){
-        const fresh=(l.quotes||[]).some(q=>q.min_age!=null&&q.min_age<=120);
-        h+=`<div class="note ${fresh?'':'warn'}">${fresh
-          ? "at least one quote is under 2 minutes old"
-          : "every quote here is minutes old — the game has moved since. "
-            +"In-play prices go stale fast; treat these as indicative only."}</div>`;
-      }
+      // Staleness is stated once, in the verdict card. Repeating the same
+      // paragraph under every leg buried the numbers it was warning about --
+      // the age column already carries it per quote, colour-coded.
       if(dec.over_bounds&&!dec.over){
         const ob=dec.over_bounds, ub=dec.under_bounds;
         const src = ob.one_sided
@@ -1168,10 +1175,11 @@ async function refreshAll(){
       h+=`</table></div>`;
     });
     if(d.errors&&d.errors.length) h+=`<div class="note bad">${d.errors.join("<br>")}</div>`;
-    h+=`<div class="note">These are live book prices. The table above still shows
-        the matched snapshot until the next daily match runs.</div>`;
+    h+=`<div class="note">Live book prices, fetched just now. The leg table
+        further down still shows the last daily match until it re-runs.</div>`;
     h=`<div class="note" id="rfmoved"></div>`+h;
     refreshOut=h;
+    freshVerdict=!!d.entry;
     refreshLineSig=(d.legs||[]).map(l=>`${l.line}`).join("|");
     document.getElementById("rfo").innerHTML=h;
   }catch(e){
