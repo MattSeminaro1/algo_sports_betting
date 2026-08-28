@@ -356,7 +356,11 @@ def refresh_slip() -> dict:
     from shared.names import name_key
 
     pre = preflight()
+    print(f"[refresh] requested: {len(pre['legs'])} legs, "
+          f"leagues={pre['leagues']}, ready={pre['ready']}, "
+          f"cost={pre['credits']}", flush=True)
     if not pre["ready"]:
+        print(f"[refresh] REFUSED: {pre['why']}", flush=True)
         return {"error": pre["why"] or "nothing in this slip can be refreshed",
                 "preflight": pre}
 
@@ -436,6 +440,10 @@ def refresh_slip() -> dict:
         out.append({**l, "quotes": quotes, "decomposition": dec,
                     "books": books, "n_book_rows": len(books)})
 
+    print(f"[refresh] done: {nrows} rows, {len(errs)} error(s), "
+          f"quota_remaining={getattr(c.quota, 'remaining', None)}", flush=True)
+    for e in errs:
+        print(f"[refresh]   {e}", flush=True)
     return {"legs": out, "credits_spent": pre["credits"],
             "quota_remaining": getattr(c.quota, "remaining", None),
             "books": DAILY_BOOKS, "leagues": pre["leagues"], "rows": nrows,
@@ -561,6 +569,15 @@ PAGE = """<!doctype html>
 </style>
 <h1>Slip Monitor</h1>
 <div class="sub" id="sub">connecting…</div>
+<!-- The refresh card lives OUTSIDE #root because render() replaces #root every
+     second. It used to be rebuilt on every tick, which wiped "fetching…" and
+     wiped the result a fraction of a second after it arrived -- so a click that
+     worked looked like a click that did nothing. -->
+<div class="card" id="rf">
+  <button class="spend" id="rfb" disabled onclick="refreshAll()">Fetch fresh book prices</button>
+  <span class="note" id="rfs"> · checking…</span>
+  <div id="rfo"></div>
+</div>
 <div id="root"></div>
 <script>
 const pct = v => v==null ? "—" : (v*100).toFixed(1)+"%";
@@ -603,11 +620,6 @@ function render(d){
       cannot be computed. A missing leg is unknown, not 50/50.</div>`;
   }
 
-  h += `<div class="card" id="rf">
-    <button class="spend" id="rfb" onclick="refreshAll()">Fetch fresh book prices</button>
-    <span class="note" id="rfs"> · checking…</span>
-    <div id="rfo"></div></div>`;
-
   h += `<div class="card wrap"><table><thead><tr>
     <th>leg</th><th>stat</th><th class="num">line</th>
     <th class="num">MORE</th><th class="num">LESS</th>
@@ -647,13 +659,16 @@ function render(d){
     const c=document.getElementById("dc-"+openLeg);
     if(c){ c.innerHTML=openHtml; document.getElementById("d-"+openLeg).style.display=""; }
   }
-  if(refreshOut) document.getElementById("rfo").innerHTML=refreshOut;
   // Preflight only when the SLIP changes. It was on the 1s render loop, which
   // re-asked every second for a slip that had not moved -- and each ask walked
   // the matched file per leg. The signature is what the answer depends on.
   const sig=(d.legs||[]).map(l=>`${l.player}~${l.stat}~${l.line}`).join("|");
-  if(sig!==preflightSig){ preflightSig=sig; updatePreflight(); }
-  else if(lastPreflight) applyPreflight(lastPreflight);
+  if(sig!==preflightSig){
+    preflightSig=sig;
+    // the slip changed, so any previous fetch describes different legs
+    if(!busy){ refreshOut=null; document.getElementById("rfo").innerHTML=""; }
+    updatePreflight();
+  }
 }
 
 // --- fresh book prices for the whole slip -------------------------------
@@ -691,10 +706,26 @@ async function updatePreflight(){
 
 async function refreshAll(){
   const s=document.getElementById("rfs"), b=document.getElementById("rfb");
-  busy=true; b.disabled=true; s.textContent=" · fetching from books…";
+  if(busy) return;
+  // Spending is deliberate: confirm the cost before the call, so a stray click
+  // cannot quietly consume credits.
+  const cost=lastPreflight? lastPreflight.credits : "?";
+  if(!confirm(`Fetch fresh book prices?\n\nThis spends ${cost} ParlayAPI `
+             +`credits (3 per book per league).`)) return;
+  busy=true; b.disabled=true;
+  s.innerHTML=' · <b>fetching from books…</b>';
+  document.getElementById("rfo").innerHTML="";
   try{
-    const d=await (await fetch("/api/refresh_all",{method:"POST"})).json();
-    if(d.error){ s.innerHTML=` · <span class="bad">${d.error}</span>`; busy=false; return; }
+    const r=await fetch("/api/refresh_all",{method:"POST"});
+    if(!r.ok){
+      s.innerHTML=` · <span class="bad">HTTP ${r.status} from the server</span>`;
+      busy=false; b.disabled=false; return;
+    }
+    const d=await r.json();
+    if(d.error){
+      s.innerHTML=` · <span class="bad">${d.error}</span>`;
+      busy=false; b.disabled=false; return;
+    }
     s.innerHTML=` · spent ${d.credits_spent} credits`
       + (d.quota_remaining!=null?`, <b>${d.quota_remaining}</b> left`:"")
       + ` · ${d.rows} rows · ${new Date().toLocaleTimeString()}`;
@@ -743,7 +774,9 @@ async function refreshAll(){
         the matched snapshot until the next daily match runs.</div>`;
     refreshOut=h;
     document.getElementById("rfo").innerHTML=h;
-  }catch(e){ s.innerHTML=' · <span class="bad">refresh failed</span>'; }
+  }catch(e){
+    s.innerHTML=` · <span class="bad">refresh failed: ${e}</span>`;
+  }
   busy=false; b.disabled=false;
 }
 
