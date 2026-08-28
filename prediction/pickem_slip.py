@@ -46,12 +46,22 @@ MONEY_RE = re.compile(r"^\$\s*(\d+(?:\.\d+)?)$")
 PICKS_RE = re.compile(r"^(\d+)\s+(?:players?\s+selected|picks?)$", re.I)
 # team/position subtitle: "MLBATH - OF", "WNBA - SEA", "MLBMIN - IF"
 TEAM_RE = re.compile(r"^[A-Z0-9]{2,12}\s*[-–]\s*[A-Za-z0-9]{1,5}$")
-# Matchup row. Two layouts, depending on how close the game is:
+# Matchup row. Three layouts, depending on the game's state:
 #   "vs MIN 20m 2s"                  -- imminent: opponent then a countdown
 #   "Wed, Aug 26 9:00 PM @ SEA"      -- later today: date/time THEN opponent
-# Anchoring on the leading token missed the second form and the date row was
-# taken for the player's name. Match the "vs/@ TEAM" fragment wherever it sits.
-MATCHUP_RE = re.compile(r"(?:^|\s)(?:vs\.?|@)\s+[A-Za-z]{2,5}\b", re.I)
+#   "PHX 31 vsWAS 39"                -- LIVE: running score, and no space
+#                                       between "vs" and the opponent
+# The space after vs/@ is therefore optional; requiring it let the live score
+# row through to be read as a player's name.
+MATCHUP_RE = re.compile(r"(?:^|\s)(?:vs\.?|@)\s*[A-Za-z]{2,5}\b", re.I)
+
+# Live-only rows, none of which existed in the pre-game layout:
+#   "Cur. 9"    the player's CURRENT value for this stat
+#   "Q2 1:09"   the game clock
+CURRENT_RE = re.compile(r"^cur\.?\s*[-+]?\d+(?:\.\d+)?$", re.I)
+CLOCK_RE = re.compile(
+    r"^(?:q[1-4]|h[12]|ot\d*|top|bot|bottom|end|half|final|"
+    r"\d{1,2}(?:st|nd|rd|th))\b.*$", re.I)
 # chrome the panel prints around the legs
 CHROME = {"current lineup", "clear", "power play", "flex play", "place entry",
           "minimum guarantee", "1st place pays", "2 correct pays",
@@ -101,6 +111,21 @@ def _sig() -> tuple:
     return tuple(out)
 
 
+def _board_by_player() -> dict:
+    """name_key -> {stat_type, ...}, ignoring the line.
+
+    Live lines move -- Alyssa Thomas went 27.5 -> 28.5 mid-game -- so keying
+    resolution on (player, line) misses exactly when the slip is live. The
+    stat name does not move, so the player alone is the stable key; the
+    abbreviation still has to pick among that player's stats.
+    """
+    from shared.names import name_key
+    idx: dict = {}
+    for (nk, _line), stats in _board().items():
+        idx.setdefault(nk, set()).update(stats)
+    return idx
+
+
 def _board() -> dict:
     """(name_key, line) -> {stat_type, ...}, live board first.
 
@@ -141,10 +166,16 @@ def _board() -> dict:
 
 def board_row_for(player: str, stat: str,
                   line: float | None = None) -> dict | None:
-    """The board row behind a leg, live board first."""
+    """The board row behind a leg, live board first.
+
+    The exact line is preferred but not required: live lines move, and a row
+    for the same player and stat still carries the right league and game time,
+    which is all the callers want from it.
+    """
     from shared.names import name_key
     nk = name_key(player)
     st = (stat or "").lower()
+    fallback = None
     for path in (LIVE_JSONL, BOARD_JSONL):
         try:
             text = path.read_text(encoding="utf-8")
@@ -161,11 +192,12 @@ def board_row_for(player: str, stat: str,
                 continue
             if (b.get("stat_type") or "").lower() != st:
                 continue
-            if line is not None and b.get("line_score") is not None \
-                    and abs(float(b["line_score"]) - line) > 1e-9:
-                continue
-            return b
-    return None
+            if line is None or b.get("line_score") is None \
+                    or abs(float(b["line_score"]) - line) < 1e-9:
+                return b
+            if fallback is None:
+                fallback = b
+    return fallback
 
 
 def league_for(player: str, stat: str, line: float | None = None) -> str | None:
@@ -207,10 +239,18 @@ def _expand(abbrev: str) -> str:
 
 def _matches(abbrev: str, full: str) -> bool:
     a, f = _expand(abbrev), full.lower().strip()
-    if a == f or f == abbrev.lower().strip():
+    raw = abbrev.lower().strip()
+    if a == f or f == raw:
         return True
     if f.startswith(a) or f.endswith(a):
         return True
+    # Initials: "PRA" is Pts+Rebs+Asts, "PR" is Pts+Rebs. The live slip uses
+    # these constantly and no prefix rule reaches them.
+    words = [w for w in f.replace("+", " ").split() if w]
+    if len(words) > 1:
+        initials = "".join(w[0] for w in words)
+        if raw.replace(" ", "").replace("+", "") == initials:
+            return True
     # every expanded token must appear, in order
     ft = f.replace("+", " + ").split()
     at = a.replace("+", " + ").split()
@@ -229,7 +269,13 @@ def resolve_stat(player: str, abbrev: str, line: float) -> tuple[str, str | None
     wrong stat silently prices a different market.
     """
     from shared.names import name_key
-    cands = _board().get((name_key(player), float(line)))
+    nk = name_key(player)
+    cands = _board().get((nk, float(line)))
+    if not cands:
+        # The line has moved (live) or the leg was added after the scrape.
+        # Fall back to every stat this player is on: the abbreviation still
+        # has to identify one, so this widens the search without loosening it.
+        cands = _board_by_player().get(nk)
     if not cands:
         return abbrev, None                      # nothing to resolve against
     if abbrev in cands:
@@ -377,6 +423,7 @@ def parse_text(text: str, sides: list[dict] | None = None) -> Slip:
             cand = lines[j]
             if (cand.lower() in SIDE_MAP or TEAM_RE.match(cand)
                     or MATCHUP_RE.search(cand) or MONEY_RE.match(cand)
+                    or CURRENT_RE.match(cand) or CLOCK_RE.match(cand)
                     or MULT_RE.match(cand) or LINE_STAT_RE.match(cand)
                     or PICKS_RE.match(cand) or _is_chrome(cand)):
                 continue

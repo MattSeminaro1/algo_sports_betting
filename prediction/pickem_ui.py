@@ -360,16 +360,17 @@ def preflight() -> dict:
         # back looking unquoted. Spending 9 credits to learn that is waste, and
         # it is exactly what happened -- 6283 of 6747 rows dropped, both legs
         # among them.
-        started = l.get("started")
-        ok = bool(sport and market) and started is not True
+        # A started game is NOT a blocker any more. PrizePicks offers live
+        # props and the books quote them -- 2983 two-sided in-play rows on one
+        # MLB pull -- so refusing to fetch them made live betting impossible.
+        # The risk in-play is staleness, which is reported per quote instead.
+        ok = bool(sport and market)
         if ok:
             leagues.add(sport)
         rows.append({**l, "sport_key": sport, "market": market, "ready": ok,
+                     "live": l.get("started") is True,
                      "why": (None if ok else
-                             ("game already started -- books stop quoting "
-                              "pre-game props once it does, and it is too late "
-                              "to place this anyway" if started is True else
-                              "league unknown for this leg" if not lg else
+                             ("league unknown for this leg" if not lg else
                               f"no ParlayAPI sport for {lg}" if not sport else
                               f"no book market maps to {l['stat']!r}"))})
     # One fetch per LEAGUE, not per leg: two WNBA legs share the same pull.
@@ -390,6 +391,46 @@ def preflight() -> dict:
                    "this server.")}
     _preflight_cache = (sig, res)
     return res
+
+
+# In-play quotes go stale fast: the game moves under them. Measured on a live
+# MLB pull, book quotes ran to a 20-minute median age with only 4% fresher than
+# two minutes. Pre-game that is irrelevant; live it is the whole ball game.
+LIVE_FRESH_S = 120.0
+LIVE_STALE_S = 600.0
+
+
+def _index_raw(rows: list[dict]) -> dict:
+    """Index raw ParlayAPI rows keeping age and game time.
+
+    index_props() returns BookLine objects, which carry neither -- fine
+    pre-game, useless live, where how old a price is decides whether it means
+    anything. It also drops in-play rows by design, which is precisely the set
+    live betting needs.
+    """
+    from shared.feeds.parlayapi import normalize_market
+    from shared.names import name_key
+
+    out: dict = {}
+    for r in rows:
+        line = r.get("line")
+        if line is None or not r.get("player"):
+            continue
+        if r.get("is_dfs_flat_payout"):
+            continue          # PrizePicks/Underdog echoing back: circular
+        market = normalize_market(r.get("market_key") or "", float(line))
+        if not market:
+            continue
+        out.setdefault((name_key(r["player"]), market), []).append({
+            "book": r.get("bookmaker", "?"),
+            "line": float(line),
+            "over_american": r.get("over_price"),
+            "under_american": r.get("under_price"),
+            "age_seconds": r.get("age_seconds"),
+            "commence_time": r.get("commence_time"),
+            "last_update": r.get("last_update"),
+        })
+    return out
 
 
 def refresh_slip() -> dict:
@@ -424,15 +465,12 @@ def refresh_slip() -> dict:
                 except Exception as e:  # noqa: BLE001
                     errs.append(f"{sport}/{b}: {type(e).__name__}: {str(e)[:90]}")
             nrows += len(rows)
-            # Index twice. The filtered index is what prices a leg; the
-            # unfiltered one answers "did any book quote this player at all",
-            # which is what separates "his game is in play" from "the books
-            # have not posted tomorrow's props yet". Those look identical in
-            # the filtered index and call for opposite responses.
-            kept = index_props(rows)
-            by_sport[sport] = kept
-            all_idx[sport] = index_props(rows, skip_started=False)
-            dropped[sport] = len(rows) - sum(len(v) for v in kept.values())
+            # Keep EVERY row, in play or not, with its age. Dropping in-play
+            # rows is right for a pre-game report and exactly wrong here: a
+            # live leg can only be priced by a live quote. Staleness is then
+            # reported per quote rather than used as a reason to discard.
+            by_sport[sport] = _index_raw(rows)
+            dropped[sport] = 0
 
     out = []
     for l in pre["legs"]:
@@ -445,14 +483,22 @@ def refresh_slip() -> dict:
         # that tells you whether an edge is real: three books within a cent is
         # a price, one book alone against two others is usually a broken quote,
         # and that distinction has produced several false signals here.
+        from shared.devig import devig_two_way
         books = []
-        for bl in idx.get((name_key(l["player"]), l["market"]), []):
+        for q in idx.get((name_key(l["player"]), l["market"]), []):
+            po = None
+            if q["over_american"] is not None and q["under_american"] is not None:
+                try:
+                    po = devig_two_way(q["over_american"],
+                                       q["under_american"]).prob_over
+                except Exception:
+                    po = None
+            age = q.get("age_seconds")
             books.append({
-                "book": bl.book, "line": bl.point,
-                "over_american": bl.over_american,
-                "under_american": bl.under_american,
-                "p_over": bl.devigged_over(),
-                "one_sided": bl.over_american is None or bl.under_american is None,
+                **q, "p_over": po,
+                "one_sided": q["over_american"] is None or q["under_american"] is None,
+                "stale": bool(age is not None and age > LIVE_STALE_S),
+                "fresh": bool(age is not None and age <= LIVE_FRESH_S),
             })
         books.sort(key=lambda b: ((b["line"] if b["line"] is not None else 0),
                                   b["book"] or ""))
@@ -469,12 +515,17 @@ def refresh_slip() -> dict:
             ps = [b["p_over"] for b in bs]
             med = statistics.median(ps)
             rung[ln] = med
+            ages = [b["age_seconds"] for b in bs if b.get("age_seconds") is not None]
             quotes.append({
                 "book_line": ln, "p_over": med, "n_books": len(bs),
                 "dispersion": (max(ps) - min(ps)) if len(ps) > 1 else None,
+                "min_age": min(ages) if ages else None,
+                "median_age": statistics.median(ages) if ages else None,
                 "books": [{"book": b["book"], "p_over": b["p_over"],
                            "over_american": b["over_american"],
                            "under_american": b["under_american"],
+                           "age_seconds": b.get("age_seconds"),
+                           "stale": b.get("stale"), "fresh": b.get("fresh"),
                            # how far this book sits from its peers, which is
                            # what marks a quote as an outlier rather than a price
                            "delta": (b["p_over"] - med) if len(bs) > 1 else None}
@@ -496,17 +547,22 @@ def refresh_slip() -> dict:
             dec["push"] = {"prob": rung[lo] - rung[hi], "exact": True}
         why = None
         if not books:
-            key = (name_key(l["player"]), l["market"])
-            unfiltered = (all_idx.get(l["sport_key"], {}) or {}).get(key, [])
-            if unfiltered:
-                why = (f"books quote {l['player']} here, but his game is "
-                       f"already in play, so those prices cannot be bet")
-            elif l.get("start_time"):
-                why = (f"no book has posted {l['player']} for this market yet "
-                       f"(game {str(l['start_time'])[:16]}). Books put most "
-                       f"player props up on the morning of the game.")
+            # Every row is kept now, so an empty result is a real absence.
+            # Say whether the player is quoted on ANY market, which separates
+            # "books have not posted him" from "wrong market mapping".
+            any_market = [k for k in idx
+                          if k[0] == name_key(l["player"])]
+            if any_market:
+                mk = sorted({k[1] for k in any_market})
+                why = (f"books quote {l['player']} on {', '.join(mk[:5])}"
+                       f"{'...' if len(mk) > 5 else ''} but not "
+                       f"{l['market']!r}")
+            elif l.get("early"):
+                why = (f"no book has posted {l['player']} yet (game "
+                       f"{str(l['start_time'])[:16]}); props usually go up on "
+                       f"the morning of the game")
             else:
-                why = f"no book quoted {l['player']} for this market"
+                why = f"no book quoted {l['player']} at all in this pull"
         out.append({**l, "quotes": quotes, "decomposition": dec,
                     "books": books, "n_book_rows": len(books), "why": why})
 
@@ -806,7 +862,15 @@ async function refreshAll(){
     d.legs.forEach(l=>{
       const dec=l.decomposition||{};
       h+=`<div style="margin-top:14px"><b>${l.player}</b> · ${l.stat} ${l.line}
-          <span class="note">${l.league||""} · ${l.n_book_rows||0} book quotes</span>`;
+          <span class="note">${l.league||""} · ${l.n_book_rows||0} book quotes`
+        + (l.live?` · <b class="warn">IN PLAY</b>`:"")+`</span>`;
+      if(l.live){
+        const fresh=(l.quotes||[]).some(q=>q.min_age!=null&&q.min_age<=120);
+        h+=`<div class="note ${fresh?'':'warn'}">${fresh
+          ? "at least one quote is under 2 minutes old"
+          : "every quote here is minutes old — the game has moved since. "
+            +"In-play prices go stale fast; treat these as indicative only."}</div>`;
+      }
       if(dec.over||dec.under){
         h+=`<table class="mini"><tr><th>PrizePicks ${l.line}</th><th></th><th></th></tr>`;
         if(dec.over)  h+=`<tr><td>MORE</td><td><b>${pct(dec.over.prob)}</b></td>
@@ -823,8 +887,14 @@ async function refreshAll(){
       }
       // per-book detail: which book posted what, and how far each sits from
       // its peers -- a lone book against two others is usually a broken quote
+      const ageTxt=(s)=>{
+        if(s==null) return "—";
+        if(s<90) return s.toFixed(0)+"s";
+        if(s<5400) return (s/60).toFixed(0)+"m";
+        return (s/3600).toFixed(1)+"h";
+      };
       h+=`<table class="mini"><tr><th>line</th><th>book</th><th>over</th>
-          <th>under</th><th>P(over)</th><th>vs median</th></tr>`;
+          <th>under</th><th>P(over)</th><th>vs median</th><th>age</th></tr>`;
       (l.quotes||[]).forEach(q=>{
         const disp = q.dispersion!=null
           ? ` <span class="${q.dispersion>0.03?'warn':'dim'}">±${(q.dispersion*100).toFixed(1)}c</span>` : "";
@@ -833,11 +903,15 @@ async function refreshAll(){
           const am=(v)=>v==null?"—":(v>0?"+"+v:""+v);
           const dl = b.delta==null ? "—"
             : `<span class="${Math.abs(b.delta)>0.04?'bad':'dim'}">${sgn(b.delta)}</span>`;
+          // Age is the number that decides whether an in-play quote means
+          // anything. Green under 2 min, red past 10.
+          const ac = b.fresh?"good":(b.stale?"bad":"dim");
           if(i) h+=`<tr>`;
           h+=`<td>${b.book}</td><td>${am(b.over_american)}</td>
               <td>${am(b.under_american)}</td>
               <td>${b.p_over==null?'<span class="dim">one-sided</span>':pct(b.p_over)}</td>
-              <td>${dl}</td></tr>`;
+              <td>${dl}</td>
+              <td class="${ac}">${ageTxt(b.age_seconds)}</td></tr>`;
         });
       });
       h+=`</table></div>`;
