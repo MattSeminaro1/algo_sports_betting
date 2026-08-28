@@ -193,6 +193,16 @@ def leg_detail(player: str, stat: str, line: float) -> dict:
                        "from_line": f"{lo:g}/{hi:g}", "exact": True}
     out["decomposition"] = dec
 
+    # --- Kalshi, free ---
+    # An independent exchange price, no key and no credits. It covers ~6% of the
+    # board's (league, stat) combinations, so it is usually silent -- but where
+    # it speaks it is a genuine sharp reference and costs nothing to ask.
+    try:
+        from prediction.kalshi_props import price_pp_line
+        out["kalshi"] = price_pp_line(player, stat, line, out.get("league"))
+    except Exception as e:  # noqa: BLE001 -- a free extra must never break detail
+        out["kalshi"] = {"covered": False, "why": f"{type(e).__name__}: {e}"}
+
     # --- the player's own games, and whether recent form differs ---
     vals = _series_for(PricedLeg(side="over", player=player, stat=stat, line=line))
     if vals:
@@ -700,6 +710,36 @@ function detailHtml(d,q,i){
     if(dec.under) h+=`<tr><td>LESS</td><td>${pct(dec.under.prob)}</td>
                       <td class="dim">from book ${dec.under.from_line}</td></tr>`;
     h+=`</table></div>`;
+  }
+
+  const k=d.kalshi;
+  if(k){
+    h+=`<div style="margin-top:10px"><b>Kalshi</b>
+        <span class="note">· free exchange price, no credits</span>`;
+    if(!k.covered){
+      h+=`<div class="note">${k.why||"no market"}</div>`;
+    } else {
+      const dq=k.decomposition||{};
+      if(dq.over||dq.under){
+        h+=`<table class="mini">`;
+        if(dq.over)  h+=`<tr><td>MORE</td><td>${pct(dq.over.prob)}</td>
+                         <td class="dim">from ${dq.over.from_line}</td></tr>`;
+        if(dq.push)  h+=`<tr><td>PUSH</td><td>${pct(dq.push.prob)}</td>
+                         <td class="dim">exact</td></tr>`;
+        if(dq.under) h+=`<tr><td>LESS</td><td>${pct(dq.under.prob)}</td>
+                         <td class="dim">from ${dq.under.from_line}</td></tr>`;
+        h+=`</table>`;
+      } else if(k.why){ h+=`<div class="note">${k.why}</div>`; }
+      if(k.quotes&&k.quotes.length){
+        h+=`<table class="mini"><tr><th>line</th><th>mid</th><th>spread</th>
+            <th>vol</th><th></th></tr>`
+         + k.quotes.map(q=>`<tr><td>${q.line}</td><td>${pct(q.mid)}</td>
+            <td>${q.spread_c.toFixed(0)}c</td><td>${q.volume.toFixed(0)}</td>
+            <td class="${q.extreme?'warn':'dim'}">${q.extreme?"effectively decided":""}</td></tr>`).join("")
+         + `</table>`;
+      }
+    }
+    h+=`</div>`;
   }
 
   if(d.form){
