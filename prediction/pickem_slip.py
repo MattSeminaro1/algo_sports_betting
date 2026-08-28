@@ -81,28 +81,91 @@ _STAT_ALIASES = {
 }
 
 BOARD_JSONL = ROOT / "data" / "board_latest.jsonl"
-_board_index: dict | None = None
+# Written by the bridge from the /projections calls the page itself makes, so
+# it reflects the board as it is RIGHT NOW rather than at the 17:00 scrape.
+# PrizePicks adds and moves lines all evening; a leg added after the scrape
+# resolved against nothing at all.
+LIVE_JSONL = ROOT / "data" / "pickem_live" / "board_live.jsonl"
+
+_board_cache: tuple[tuple, dict] | None = None
+
+
+def _sig() -> tuple:
+    out = []
+    for p in (LIVE_JSONL, BOARD_JSONL):
+        try:
+            st = p.stat()
+            out.append((p.name, st.st_mtime, st.st_size))
+        except OSError:
+            out.append((p.name, 0, 0))
+    return tuple(out)
 
 
 def _board() -> dict:
-    """(name_key, line) -> {stat_type, ...} from the current board."""
-    global _board_index
-    if _board_index is None:
-        from shared.names import name_key
-        idx: dict = {}
+    """(name_key, line) -> {stat_type, ...}, live board first.
+
+    Both sources are merged rather than one chosen: the live board carries
+    whatever the page has loaded (often a single league), while the snapshot
+    covers everything scraped at 17:00. A union resolves more legs than either
+    alone, and a stat name is a stat name whichever board it came from.
+
+    Cached on both files' (mtime, size) so the live board is picked up within a
+    second of the bridge writing it, without re-parsing on every lookup.
+    """
+    global _board_cache
+    sig = _sig()
+    if _board_cache and _board_cache[0] == sig:
+        return _board_cache[1]
+
+    from shared.names import name_key
+    idx: dict = {}
+    for path in (BOARD_JSONL, LIVE_JSONL):     # live second so it wins ties
         try:
-            for l in BOARD_JSONL.read_text(encoding="utf-8").splitlines():
-                if not l.strip():
-                    continue
-                b = json.loads(l)
-                nm, st, ln = (b.get("player_display_name"), b.get("stat_type"),
-                              b.get("line_score"))
-                if nm and st and ln is not None:
-                    idx.setdefault((name_key(nm), float(ln)), set()).add(st)
+            text = path.read_text(encoding="utf-8")
         except OSError:
-            idx = {}
-        _board_index = idx
-    return _board_index
+            continue
+        for l in text.splitlines():
+            if not l.strip():
+                continue
+            try:
+                b = json.loads(l)
+            except json.JSONDecodeError:
+                continue
+            nm, st, ln = (b.get("player_display_name"), b.get("stat_type"),
+                          b.get("line_score"))
+            if nm and st and ln is not None:
+                idx.setdefault((name_key(nm), float(ln)), set()).add(st)
+    _board_cache = (sig, idx)
+    return idx
+
+
+def league_for(player: str, stat: str, line: float | None = None) -> str | None:
+    """League for a leg, from whichever board knows it."""
+    from shared.names import name_key
+    nk = name_key(player)
+    st = (stat or "").lower()
+    for path in (LIVE_JSONL, BOARD_JSONL):
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        for l in text.splitlines():
+            if not l.strip():
+                continue
+            try:
+                b = json.loads(l)
+            except json.JSONDecodeError:
+                continue
+            if name_key(b.get("player_display_name") or "") != nk:
+                continue
+            if (b.get("stat_type") or "").lower() != st:
+                continue
+            if line is not None and b.get("line_score") is not None \
+                    and abs(float(b["line_score"]) - line) > 1e-9:
+                continue
+            if b.get("league"):
+                return b["league"]
+    return None
 
 
 def _expand(abbrev: str) -> str:

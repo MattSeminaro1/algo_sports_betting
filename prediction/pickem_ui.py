@@ -249,12 +249,21 @@ _refresh_lock = threading.Lock()
 
 
 def _league_for(player: str, stat: str) -> str | None:
-    """League for a leg, from the matched file only.
+    """League for a leg.
 
     Deliberately NOT leg_detail(): that pulls game logs from the MLB/WNBA APIs
     to build form windows, which is far too heavy for something the page asks
     about repeatedly. Preflight only needs the league.
+
+    The matched file only knows legs ParlayAPI priced, so a leg it never saw
+    reported "league unknown" and could not be refreshed -- the very legs a
+    refresh is for. The boards know every leg on the board, so they are asked
+    first.
     """
+    from prediction.pickem_slip import league_for
+    lg = league_for(player, stat)
+    if lg:
+        return lg
     from shared.names import name_key
     nk = name_key(player)
     st = stat.lower()

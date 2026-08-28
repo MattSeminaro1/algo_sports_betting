@@ -23,6 +23,21 @@
   const MAX_BODY = 200000;   // don't post megabyte payloads through postMessage
   const MAX_SEND = 4000;
 
+  // ...except for the endpoints that ARE the board. /projections runs past
+  // 200KB, so the default cap delivered a truncated body that would not parse,
+  // and the live board was unusable -- which is why a slip leg whose line was
+  // added after the 17:00 scrape could not be resolved at all. postMessage does
+  // a structured clone, so this is not free; it is raised only for the handful
+  // of URLs whose whole point is bulk.
+  const BIG_BODY = 12 * 1024 * 1024;
+  const BIG_URLS = ["api.prizepicks.com/projections",
+                    "api.prizepicks.com/leagues"];
+
+  function bodyCap(url) {
+    const u = String(url || "");
+    return BIG_URLS.some((s) => u.includes(s)) ? BIG_BODY : MAX_BODY;
+  }
+
   function emit(kind, payload) {
     try {
       window.postMessage(Object.assign({ [TAG]: true, kind, ts: Date.now() },
@@ -99,10 +114,12 @@
             // clone() so reading the body here does not consume the stream the
             // page is about to read. Without this the app breaks.
             res.clone().text().then((t) => {
+              const cap = bodyCap(url);
               emit("fetch", {
                 url, status: res.status,
-                data: t.length > MAX_BODY ? t.slice(0, MAX_BODY) : t,
-                truncated: t.length > MAX_BODY,
+                data: t.length > cap ? t.slice(0, cap) : t,
+                truncated: t.length > cap,
+                full_bytes: t.length,
               });
             }).catch(() => {});
           } catch (_) {}
@@ -129,10 +146,12 @@
             const t = (this.responseType === "" || this.responseType === "text")
               ? this.responseText : null;
             if (t) {
+              const cap = bodyCap(this.__dkex_url);
               emit("xhr", {
                 url: this.__dkex_url || "", status: this.status,
-                data: t.length > MAX_BODY ? t.slice(0, MAX_BODY) : t,
-                truncated: t.length > MAX_BODY,
+                data: t.length > cap ? t.slice(0, cap) : t,
+                truncated: t.length > cap,
+                full_bytes: t.length,
               });
             }
           } catch (_) {}

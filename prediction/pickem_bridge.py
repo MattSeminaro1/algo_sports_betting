@@ -43,6 +43,46 @@ VENUE = "prizepicks"
 ROOT = Path(__file__).resolve().parent.parent
 CAPTURE_DIR = ROOT / "data" / "pickem_capture"
 SLIP_DIR = ROOT / "data" / "pickem_slips"
+LIVE_DIR = ROOT / "data" / "pickem_live"
+
+
+def _projection_rows(doc: dict) -> list[dict]:
+    """Flatten a /projections JSON:API document into board rows.
+
+    Same shape batch_pickem.parse produces from the scraped board, so callers
+    can treat the live board and the snapshot identically: projection_id,
+    player_display_name, league, stat_type, line_score, tier, start_time.
+    """
+    inc = {}
+    for i in doc.get("included") or []:
+        inc[(i.get("type"), str(i.get("id")))] = i.get("attributes") or {}
+
+    rows = []
+    for p in doc.get("data") or []:
+        a = p.get("attributes") or {}
+        rel = p.get("relationships") or {}
+        pl_ref = (rel.get("new_player") or {}).get("data") or {}
+        pl = inc.get(("new_player", str(pl_ref.get("id")))) or {}
+        lg_ref = (rel.get("league") or {}).get("data") or {}
+        lg = inc.get(("league", str(lg_ref.get("id")))) or {}
+        line = a.get("line_score")
+        if line is None:
+            continue
+        rows.append({
+            "projection_id": str(p.get("id")),
+            "player_display_name": pl.get("display_name") or pl.get("name"),
+            "player_team": pl.get("team"),
+            "league": lg.get("name") or a.get("league") or a.get("league_ppid"),
+            "stat_type": a.get("stat_type"),
+            "stat_display_name": a.get("stat_display_name"),
+            "line_score": float(line),
+            "tier": a.get("odds_type") or "standard",
+            "odds_type": a.get("odds_type"),
+            "status": a.get("status"),
+            "start_time": a.get("start_time"),
+            "is_promo": bool(a.get("is_promo")),
+        })
+    return rows
 
 # PrizePicks' own API hosts. Everything else the page talks to -- analytics,
 # session, CDN -- is noise for our purposes.
@@ -60,6 +100,10 @@ class PickemBridge:
         self.heartbeats = 0
         self.slips = 0
         self._slip_fh = None
+        self.board_rows = 0
+        self.board_truncated = 0
+        self.board_bad = 0
+        self._live: dict[str, dict] = {}
         self.by_kind: collections.Counter = collections.Counter()
         self.by_url: collections.Counter = collections.Counter()
         # Endpoints that look like they carry an entry/slip, surfaced so the
@@ -74,6 +118,46 @@ class PickemBridge:
             self._fh = path.open("a", encoding="utf-8")
             print(f"  capturing raw frames -> {path}")
         return self._fh
+
+    def _store_board(self, frame: dict) -> None:
+        """Keep the LIVE board the page just fetched.
+
+        board_latest.jsonl is a 17:00 snapshot; PrizePicks adds and moves lines
+        all evening, so a leg added after the scrape resolved against nothing --
+        which is exactly the "stat 'TB' matched none of the board's ['Walks']"
+        failure. The page fetches the current board constantly and the hook
+        already sees it; this just stops throwing it away.
+
+        A truncated body is REJECTED rather than stored: half a board looks like
+        a board with missing players, which is worse than no board at all.
+        """
+        if frame.get("truncated"):
+            self.board_truncated += 1
+            if self.board_truncated == 1:
+                print(f"  /projections TRUNCATED at {len(frame.get('data') or '')}"
+                      f" of {frame.get('full_bytes')} bytes -- reload the "
+                      f"extension to pick up the raised cap")
+            return
+        body = frame.get("data") or ""
+        if not body:
+            return
+        try:
+            doc = json.loads(body)
+        except json.JSONDecodeError:
+            self.board_bad += 1
+            return
+        rows = _projection_rows(doc)
+        if not rows:
+            return
+        LIVE_DIR.mkdir(parents=True, exist_ok=True)
+        # keyed by projection id so repeated fetches update rather than append
+        self._live.update({r["projection_id"]: r for r in rows})
+        tmp = LIVE_DIR / "board_live.jsonl.tmp"
+        with tmp.open("w", encoding="utf-8") as fh:
+            for r in self._live.values():
+                fh.write(json.dumps(r, ensure_ascii=False) + "\n")
+        tmp.replace(LIVE_DIR / "board_live.jsonl")
+        self.board_rows = len(self._live)
 
     def _write_slip(self, frame: dict) -> None:
         """Append a slip snapshot, and keep the newest one at a fixed path.
@@ -141,6 +225,8 @@ class PickemBridge:
                 if any(h in url for h in API_HOSTS):
                     self.api_frames += 1
                     self._classify(url, frame.get("data") or "")
+                    if "/projections" in url:
+                        self._store_board(frame)
 
                 if self.capture:
                     self._handle_file().write(
@@ -171,6 +257,12 @@ class PickemBridge:
         if self.slips:
             print(f"  {self.slips} slip snapshot(s) read off the page -> "
                   f"{SLIP_DIR / 'slip_latest.json'}")
+        if self.board_rows:
+            print(f"  live board: {self.board_rows} projections -> "
+                  f"{LIVE_DIR / 'board_live.jsonl'}")
+        if self.board_truncated:
+            print(f"  {self.board_truncated} /projections responses were "
+                  f"TRUNCATED and discarded (reload the extension)")
         if self.heartbeats and not traffic:
             print("  Hook IS alive (heartbeats arriving) but the page sent no")
             print("  fetch/XHR/WebSocket traffic. The board was already loaded,")
