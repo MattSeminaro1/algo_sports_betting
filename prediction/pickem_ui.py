@@ -279,12 +279,31 @@ def _league_for(player: str, stat: str) -> str | None:
     return None
 
 
+def _started(start_time) -> bool | None:
+    """Has this game already begun? None when the start time is unknown."""
+    if not start_time:
+        return None
+    try:
+        st = datetime.datetime.fromisoformat(str(start_time).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    now = datetime.datetime.now(st.tzinfo) if st.tzinfo else datetime.datetime.now()
+    return st <= now
+
+
 def _slip_legs() -> list[dict]:
-    """Legs of the current slip with their league, for batch operations."""
+    """Legs of the current slip with their league and game state."""
+    from prediction.pickem_slip import board_row_for
     with _lock:
         legs = list(_state.get("legs") or [])
-    return [{"player": l["player"], "stat": l["stat"], "line": l["line"],
-             "league": _league_for(l["player"], l["stat"])} for l in legs]
+    out = []
+    for l in legs:
+        row = board_row_for(l["player"], l["stat"], l["line"]) or {}
+        out.append({"player": l["player"], "stat": l["stat"], "line": l["line"],
+                    "league": row.get("league") or _league_for(l["player"], l["stat"]),
+                    "start_time": row.get("start_time"),
+                    "started": _started(row.get("start_time"))})
+    return out
 
 
 _preflight_cache: tuple[str, dict] | None = None
@@ -322,12 +341,21 @@ def preflight() -> dict:
         lg = (l.get("league") or "").upper()
         sport = _SPORT_KEY.get(lg)
         market = map_stat_for(lg, l["stat"]) if lg else None
-        ok = bool(sport and market)
+        # A game already under way is the one case where the fetch SUCCEEDS and
+        # still returns nothing: the feed drops in-play rows, so the leg comes
+        # back looking unquoted. Spending 9 credits to learn that is waste, and
+        # it is exactly what happened -- 6283 of 6747 rows dropped, both legs
+        # among them.
+        started = l.get("started")
+        ok = bool(sport and market) and started is not True
         if ok:
             leagues.add(sport)
         rows.append({**l, "sport_key": sport, "market": market, "ready": ok,
                      "why": (None if ok else
-                             ("league unknown for this leg" if not lg else
+                             ("game already started -- books stop quoting "
+                              "pre-game props once it does, and it is too late "
+                              "to place this anyway" if started is True else
+                              "league unknown for this leg" if not lg else
                               f"no ParlayAPI sport for {lg}" if not sport else
                               f"no book market maps to {l['stat']!r}"))})
     # One fetch per LEAGUE, not per leg: two WNBA legs share the same pull.
@@ -366,7 +394,7 @@ def refresh_slip() -> dict:
 
     with _refresh_lock:
         c = ParlayClient()
-        by_sport, errs, nrows = {}, [], 0
+        by_sport, errs, nrows, dropped = {}, [], 0, {}
         for sport in pre["leagues"]:
             rows = []
             for b in DAILY_BOOKS:
@@ -375,12 +403,16 @@ def refresh_slip() -> dict:
                 except Exception as e:  # noqa: BLE001
                     errs.append(f"{sport}/{b}: {type(e).__name__}: {str(e)[:90]}")
             nrows += len(rows)
-            by_sport[sport] = index_props(rows)
+            # skip_started drops in-play rows; count them so an empty result
+            # can be explained rather than reported as "no coverage"
+            kept = index_props(rows)
+            by_sport[sport] = kept
+            dropped[sport] = len(rows) - sum(len(v) for v in kept.values())
 
     out = []
     for l in pre["legs"]:
         if not l["ready"]:
-            out.append({**l, "quotes": [], "books": []})
+            out.append({**l, "quotes": [], "books": [], "why": l.get("why")})
             continue
         idx = by_sport.get(l["sport_key"], {})
 
@@ -437,8 +469,18 @@ def refresh_slip() -> dict:
         lo, hi = l["line"] - 0.5, l["line"] + 0.5
         if float(l["line"]).is_integer() and lo in rung and hi in rung:
             dec["push"] = {"prob": rung[lo] - rung[hi], "exact": True}
+        why = None
+        if not books:
+            # index_props drops rows for games under way, so an empty result is
+            # ambiguous between "no book covers this" and "too late". Say which.
+            d = dropped.get(l["sport_key"], 0)
+            why = (f"no quote survived: {d} of the fetched rows were dropped "
+                   f"as already in play. If this player's game has started, "
+                   f"the books have stopped pricing it."
+                   if d else
+                   f"no book quoted {l['player']} for this market")
         out.append({**l, "quotes": quotes, "decomposition": dec,
-                    "books": books, "n_book_rows": len(books)})
+                    "books": books, "n_book_rows": len(books), "why": why})
 
     print(f"[refresh] done: {nrows} rows, {len(errs)} error(s), "
           f"quota_remaining={getattr(c.quota, 'remaining', None)}", flush=True)
@@ -689,8 +731,10 @@ function applyPreflight(p){
   b.disabled=false;
   const bad=(p.legs||[]).filter(l=>!l.ready);
   s.innerHTML=` · ${p.credits} credits — ${p.leagues.length} league(s) × `
-    + `${p.books.length} books, one pull per league`
-    + (bad.length?` · <span class="warn">${bad.length} leg(s) not refreshable</span>`:"");
+    + `${p.books.length} books, one pull per league. Each pull is a whole `
+    + `sport's props, so it takes a few seconds.`
+    + (bad.length?`<div class="note warn">skipping ${bad.length} leg(s): `
+        + bad.map(l=>`${l.player} — ${l.why}`).join("; ")+`</div>`:"");
 }
 
 async function updatePreflight(){
@@ -745,7 +789,7 @@ async function refreshAll(){
         h+=`</table>`;
       }
       if(!(l.quotes||[]).length){
-        h+=`<div class="note">no book quoted this player/market</div></div>`;
+        h+=`<div class="note warn">${l.why||"no book quoted this player/market"}</div></div>`;
         return;
       }
       // per-book detail: which book posted what, and how far each sits from

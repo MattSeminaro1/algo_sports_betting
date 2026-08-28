@@ -139,6 +139,35 @@ def _board() -> dict:
     return idx
 
 
+def board_row_for(player: str, stat: str,
+                  line: float | None = None) -> dict | None:
+    """The board row behind a leg, live board first."""
+    from shared.names import name_key
+    nk = name_key(player)
+    st = (stat or "").lower()
+    for path in (LIVE_JSONL, BOARD_JSONL):
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        for l in text.splitlines():
+            if not l.strip():
+                continue
+            try:
+                b = json.loads(l)
+            except json.JSONDecodeError:
+                continue
+            if name_key(b.get("player_display_name") or "") != nk:
+                continue
+            if (b.get("stat_type") or "").lower() != st:
+                continue
+            if line is not None and b.get("line_score") is not None \
+                    and abs(float(b["line_score"]) - line) > 1e-9:
+                continue
+            return b
+    return None
+
+
 def league_for(player: str, stat: str, line: float | None = None) -> str | None:
     """League for a leg, from whichever board knows it."""
     from shared.names import name_key
