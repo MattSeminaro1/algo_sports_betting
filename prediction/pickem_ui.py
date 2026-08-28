@@ -189,7 +189,8 @@ def evaluate() -> dict:
     # swapping a period leg for a full-game one on the same sport is priced
     # immediately, off a stream that is already warm, rather than waiting for
     # a connection to open.
-    for lg in {base_league(_league_for(l.player, l.stat)) for l in slip.legs}:
+    for lg in {base_league(_league_for(l.player, l.stat, l.line))
+               for l in slip.legs}:
         sk = _SPORT_KEY.get(lg)
         if sk:
             try:
@@ -200,7 +201,7 @@ def evaluate() -> dict:
     sides_known = all(l.side for l in slip.legs)
     rows = []
     for l in slip.legs:
-        league = _league_for(l.player, l.stat)
+        league = _league_for(l.player, l.stat, l.line)
         entry = {"player": l.player, "stat": l.stat, "line": l.line,
                  "side": l.side, "league": league, "sides": {}}
         for s in ("over", "under"):
@@ -354,8 +355,16 @@ _SPORT_KEY = {"MLB": "baseball_mlb", "WNBA": "basketball_wnba",
 _refresh_lock = threading.Lock()
 
 
-def _league_for(player: str, stat: str) -> str | None:
+def _league_for(player: str, stat: str,
+                line: float | None = None) -> str | None:
     """League for a leg.
+
+    THE LINE IS PART OF THE IDENTITY. PrizePicks lists the same player and stat
+    under several leagues at once -- Caitlin Clark has Pts+Rebs+Asts at 16.5,
+    19.5 and 22.5 under WNBA1H and at 29.5 through 56.5 under WNBA. Looking up
+    without the line returned whichever row came first, so a full-game 36.5 leg
+    was tagged WNBA1H and refused as a period prop: the exact opposite of the
+    mistake the period guard exists to prevent.
 
     Deliberately NOT leg_detail(): that pulls game logs from the MLB/WNBA APIs
     to build form windows, which is far too heavy for something the page asks
@@ -367,7 +376,7 @@ def _league_for(player: str, stat: str) -> str | None:
     first.
     """
     from prediction.pickem_slip import league_for
-    lg = league_for(player, stat)
+    lg = league_for(player, stat, line)
     if lg:
         return lg
     from shared.names import name_key
@@ -414,7 +423,8 @@ def _slip_legs() -> list[dict]:
         row = board_row_for(l["player"], l["stat"], l["line"]) or {}
         h = _hours_to_start(row.get("start_time"))
         out.append({"player": l["player"], "stat": l["stat"], "line": l["line"],
-                    "league": row.get("league") or _league_for(l["player"], l["stat"]),
+                    "league": row.get("league") or _league_for(
+                        l["player"], l["stat"], l["line"]),
                     "start_time": row.get("start_time"),
                     "hours_to_start": round(h, 1) if h is not None else None,
                     "early": bool(h is not None and h > EARLY_HOURS),
@@ -592,10 +602,24 @@ def _live_on_row(payload: dict) -> None:
     """Record one streamed quote. Called from the websocket thread."""
     from shared.names import name_key
 
-    player, market = payload.get("player"), payload.get("market")
+    from shared.feeds.parlayapi import normalize_market
+
+    player, raw_market = payload.get("player"), payload.get("market")
     book, line = payload.get("book"), payload.get("line")
-    if not player or not market or not book or line is None:
+    if not player or not raw_market or not book or line is None:
         return          # game lines (h2h, totals) carry no player; not ours
+    if payload.get("is_dfs_flat_payout"):
+        return          # PrizePicks/Underdog/Betr: circular, not a reference
+
+    # NORMALISE THE MARKET KEY. parlay_ws is a generic producer and publishes
+    # the feed's own key, which is right for it -- but the store is then keyed
+    # on player_pts_rebs_asts while pricing looks up the canonical
+    # player_points_rebounds_assists, and every lookup misses. The REST path
+    # normalised and the stream did not, so the same leg priced one way and not
+    # the other.
+    market = normalize_market(raw_market, float(line))
+    if not market:
+        return          # a market we do not map; not an error, just not ours
     key = (name_key(player), market)
     with _live_lock:
         _live.setdefault(key, {})[(float(line), book)] = {

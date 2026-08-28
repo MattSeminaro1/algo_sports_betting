@@ -100,7 +100,11 @@ PARLAY_TO_ODDS_MARKET: dict[str, str] = {
     "player_pts_rebs": "player_points_rebounds",
     "player_pts_asts": "player_points_assists",
     "player_pts_rebs_asts": "player_points_rebounds_assists",
+    # A third spelling of the same market, seen on the websocket alongside the
+    # other two in one 35-second window.
+    "player_pra": "player_points_rebounds_assists",
     "player_rebs_asts": "player_rebounds_assists",
+    "player_three_pointers": "player_threes",
 
     # Football (NFL). This feed emits both a short and a long alias for the
     # same market (player_rush_yds AND player_rushing_yards), so both map.

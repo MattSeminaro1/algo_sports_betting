@@ -176,7 +176,7 @@ def board_row_for(player: str, stat: str,
     from shared.names import name_key
     nk = name_key(player)
     st = (stat or "").lower()
-    fallback = None
+    near = None          # (distance, row) -- the closest line seen so far
     for path in (LIVE_JSONL, BOARD_JSONL):
         try:
             text = path.read_text(encoding="utf-8")
@@ -193,41 +193,31 @@ def board_row_for(player: str, stat: str,
                 continue
             if (b.get("stat_type") or "").lower() != st:
                 continue
-            if line is None or b.get("line_score") is None \
-                    or abs(float(b["line_score"]) - line) < 1e-9:
+            if line is None or b.get("line_score") is None:
                 return b
-            if fallback is None:
-                fallback = b
-    return fallback
+            d = abs(float(b["line_score"]) - line)
+            if d < 1e-9:
+                return b
+            # NEAREST line, not the first seen. The fallback fires whenever a
+            # live line has drifted off the board, which is most of the time in
+            # play -- and taking the first row handed a drifted full-game leg
+            # (Clark PRA 37.5) back a WNBA1H row at 22.5, mislabelling it a
+            # period prop. The closest line is almost always the right league.
+            if near is None or d < near[0]:
+                near = (d, b)
+    return near[1] if near else None
 
 
 def league_for(player: str, stat: str, line: float | None = None) -> str | None:
-    """League for a leg, from whichever board knows it."""
-    from shared.names import name_key
-    nk = name_key(player)
-    st = (stat or "").lower()
-    for path in (LIVE_JSONL, BOARD_JSONL):
-        try:
-            text = path.read_text(encoding="utf-8")
-        except OSError:
-            continue
-        for l in text.splitlines():
-            if not l.strip():
-                continue
-            try:
-                b = json.loads(l)
-            except json.JSONDecodeError:
-                continue
-            if name_key(b.get("player_display_name") or "") != nk:
-                continue
-            if (b.get("stat_type") or "").lower() != st:
-                continue
-            if line is not None and b.get("line_score") is not None \
-                    and abs(float(b["line_score"]) - line) > 1e-9:
-                continue
-            if b.get("league"):
-                return b["league"]
-    return None
+    """League for a leg, from whichever board knows it.
+
+    Delegates to board_row_for so the exact-line preference is applied here
+    too. Scanning independently returned the first (player, stat) row, which
+    for a player listed under both WNBA and WNBA1H was a coin toss -- and got a
+    full-game leg tagged as a first-half prop.
+    """
+    row = board_row_for(player, stat, line)
+    return (row or {}).get("league")
 
 
 def _expand(abbrev: str) -> str:

@@ -126,6 +126,13 @@ class ParlayWS:
                      "under_american": r.get("under_price"),
                      "price_age_s": _f(r.get("price_age_s")),
                      "line_changed_at_ms": r.get("line_changed_at_ms"),
+                     # Forwarded so consumers can drop the DFS sites. The feed
+                     # carries PrizePicks, Underdog and Betr alongside real
+                     # books, and pricing a PrizePicks line against another
+                     # flat-payout pick'em is circular -- it measures agreement
+                     # between two houses using the same trick, not a fair
+                     # value. The REST path has always filtered these.
+                     "is_dfs_flat_payout": bool(r.get("is_dfs_flat_payout")),
                      "commence_time": r.get("commence_time"),
                      "event_id": r.get("canonical_event_id"),
                      "home_team": r.get("home_team"),
