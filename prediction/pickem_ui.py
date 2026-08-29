@@ -99,7 +99,29 @@ def _price_live(side: str, player: str, stat: str, line: float,
                         + (f", {min(ages):.0f}s old" if ages else ""))
             break
     if leg.prob is None:
-        return None
+        # No rung prices this line exactly. The ladder still bounds it -- the
+        # rung BELOW caps P(over) from above, the rung ABOVE floors it -- which
+        # is often the difference between a useful range and a blank cell. The
+        # paid refresh path has done this since it was written; the live path
+        # was stricter for no reason.
+        below = max((b for b in rung if b < line), default=None)
+        above = min((b for b in rung if b > line), default=None)
+        if below is None and above is None:
+            return None
+        p_low = rung[above] if above is not None else 0.0
+        p_high = rung[below] if below is not None else 1.0
+        if p_high < p_low:
+            return None                     # non-monotone: bad data, refuse
+        if side == "over":
+            leg.prob_low, leg.prob_high = p_low, p_high
+        else:
+            leg.prob_low, leg.prob_high = 1.0 - p_high, 1.0 - p_low
+        src = " and ".join(str(x) for x in (below, above) if x is not None)
+        leg.note = (f"live stream, bounded by book line(s) {src} "
+                    f"-- no book at {line:g}")
+        leg.book_line = below if below is not None else above
+        return leg
+
     lo, hi = line - 0.5, line + 0.5
     if float(line).is_integer() and lo in rung and hi in rung:
         leg.push = max(0.0, round(rung[lo] - rung[hi], 4))
@@ -209,6 +231,7 @@ def evaluate() -> dict:
             entry["sides"][s] = {
                 "prob": p.prob, "push": p.push, "n_books": p.n_books,
                 "note": p.note, "conditional": p.conditional,
+                "low": p.prob_low, "high": p.prob_high,
             }
         rows.append(entry)
     out["legs"] = rows
@@ -684,6 +707,50 @@ def _ensure_live_thread() -> None:
     _live_thread.start()
 
 
+def seed_live(sport: str) -> int:
+    """Fill the store from one REST pull, then let the stream maintain it.
+
+    The websocket's initial_state carries only the LAST 500 props for a sport
+    -- measured, exactly 500 -- and after that only props whose price CHANGES
+    are pushed. A line that is sitting still therefore never arrives: Kelsey
+    Mitchell's DraftKings points line was on the board and visible in the app
+    while the stream had sent 90 DraftKings rows, none of them hers.
+
+    Snapshot plus deltas is how this project already handles Kalshi order books
+    (see prediction/book.py). One /props pull is 3 credits per book, spent once
+    per sport per session against a million-credit budget, and the stream keeps
+    it current for nothing thereafter.
+    """
+    from batch_pickem.match import DAILY_BOOKS
+    from shared.feeds.parlayapi import ParlayClient
+
+    n = 0
+    try:
+        c = ParlayClient()
+        for b in DAILY_BOOKS:
+            try:
+                rows = c.props(sport, b)
+            except Exception as e:  # noqa: BLE001
+                print(f"[live] seed {sport}/{b} failed: "
+                      f"{type(e).__name__}: {str(e)[:80]}", flush=True)
+                continue
+            for r in rows:
+                _live_on_row({
+                    "player": r.get("player"), "market": r.get("market_key"),
+                    "book": r.get("bookmaker"), "line": r.get("line"),
+                    "over_american": r.get("over_price"),
+                    "under_american": r.get("under_price"),
+                    "price_age_s": r.get("age_seconds"),
+                    "commence_time": r.get("commence_time"),
+                    "is_dfs_flat_payout": r.get("is_dfs_flat_payout"),
+                })
+                n += 1
+    except Exception as e:  # noqa: BLE001 -- a failed seed must not stop the stream
+        print(f"[live] seed {sport} failed: {type(e).__name__}: {e}", flush=True)
+    print(f"[live] seeded {sport} with {n} rows from REST", flush=True)
+    return n
+
+
 def start_live(sport: str) -> None:
     """Subscribe to a sport's stream if not already running."""
     if sport in _live_sports:
@@ -708,8 +775,17 @@ def start_live(sport: str) -> None:
 
     ws = ParlayWS(sport, bus=_Sink())
     fut = asyncio.run_coroutine_threadsafe(ws.run(), _live_loop)
-    _live_sports[sport] = {"ws": ws, "future": fut, "started": time.time()}
+    _live_sports[sport] = {"ws": ws, "future": fut, "started": time.time(),
+                           "seeded": 0}
     print(f"[live] streaming {sport}", flush=True)
+
+    # Seed off-thread: the REST pull takes seconds and must not block the
+    # render that asked for the stream.
+    def _seed():
+        _live_sports[sport]["seeded"] = seed_live(sport)
+
+    threading.Thread(target=_seed, daemon=True,
+                     name=f"seed-{sport}").start()
 
 
 def live_tracked(limit: int = 60) -> list[dict]:
@@ -816,7 +892,8 @@ def live_status() -> dict:
     return {
         "sports": [{"sport": s, "connected": d["ws"].connected,
                     "frames": d["ws"].frames, "rows": d["ws"].rows,
-                    "cap_hits": d["ws"].cap_hits}
+                    "cap_hits": d["ws"].cap_hits,
+                    "seeded": d.get("seeded", 0)}
                    for s, d in _live_sports.items()],
         "players_tracked": keys, "quotes": rows,
     }

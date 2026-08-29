@@ -72,6 +72,12 @@ class PricedLeg:
     # push)), which is what a devig at a pushable line gives. Normalised to
     # unconditional once the push rate is known -- see attach_push_rates.
     _conditional: bool = False
+    # When no book sits at the exact line, neighbouring rungs still CONSTRAIN
+    # the answer: P(over L) falls as L rises. These carry that interval so a
+    # leg can say "42-61%" instead of nothing. A bound is not a point estimate
+    # and never becomes `prob`.
+    prob_low: float | None = None
+    prob_high: float | None = None
     note: str = ""
 
     @property
