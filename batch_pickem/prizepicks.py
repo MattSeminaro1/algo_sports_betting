@@ -76,17 +76,41 @@ class PrizePicksScraper:
         assert self._page is not None, "use as a context manager"
         return self._page
 
-    def warm_up(self, timeout_s: float = 60.0) -> None:
+    def warm_up(self, timeout_s: float = 60.0, attempts: int = 3) -> None:
         """Load the app so the browser passes DataDome and earns its cookie.
 
         Success signal: the page itself completes a 200 call to the API.
+
+        RETRIED, because the challenge is intermittent rather than pass/fail:
+        on 2026-08-29 the same profile passed on one attempt and timed out on
+        the two either side of it, with nothing changed between them. A single
+        60s attempt turned a flaky check into a failed scrape and a report
+        built on an 18-hour-old board.
+
+        Each retry reloads rather than merely waiting again -- the stall is in
+        the challenge handshake, and a fresh navigation is what restarts it.
         """
         page = self.page
-        with page.expect_response(
-            lambda r: "api.prizepicks.com" in r.url and r.status == 200,
-            timeout=timeout_s * 1000,
-        ):
-            page.goto(APP_URL, wait_until="domcontentloaded")
+        last: Exception | None = None
+        for i in range(1, attempts + 1):
+            try:
+                with page.expect_response(
+                    lambda r: "api.prizepicks.com" in r.url and r.status == 200,
+                    timeout=timeout_s * 1000,
+                ):
+                    page.goto(APP_URL, wait_until="domcontentloaded")
+                return
+            except Exception as e:  # noqa: BLE001 -- retry any failure mode
+                last = e
+                print(f"  bot check attempt {i}/{attempts} failed "
+                      f"({type(e).__name__}); retrying")
+                try:
+                    page.goto("about:blank")
+                except Exception:
+                    pass
+        raise RuntimeError(
+            f"DataDome check failed {attempts} times: "
+            f"{type(last).__name__}: {str(last)[:120]}")
 
     def _fetch_json(self, url: str, fetch_timeout_ms: int = 20000) -> dict[str, Any]:
         """GET a JSON API URL via fetch() inside the page (cookies included).
