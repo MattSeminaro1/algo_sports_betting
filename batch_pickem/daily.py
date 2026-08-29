@@ -1078,6 +1078,14 @@ def main() -> None:
     quota_floor = DEFAULT_QUOTA_FLOOR
     if "--min-quota" in sys.argv:
         quota_floor = int(sys.argv[sys.argv.index("--min-quota") + 1])
+    # --exclude "Name", repeatable: players already used in a placed entry.
+    for i, a in enumerate(sys.argv):
+        if a == "--exclude" and i + 1 < len(sys.argv):
+            EXCLUDED_PLAYERS.add(_excl_key(sys.argv[i + 1]))
+    if EXCLUDED_PLAYERS:
+        print(f"excluding {len(EXCLUDED_PLAYERS)} player(s) already used: "
+              + ", ".join(f"{i.upper()}. {s.title()}"
+                          for s, i in sorted(EXCLUDED_PLAYERS)))
     today = datetime.date.today().isoformat()
     REPORTS.mkdir(parents=True, exist_ok=True)
 
@@ -1253,6 +1261,34 @@ def _dedupe_plays(plays: list[Play]) -> list[Play]:
 MIN_TOP_PLAYS = 3
 
 
+# Players already used today. A PrizePicks player can appear in only one entry,
+# so once a leg is placed every recommendation containing it is dead -- and the
+# report kept offering them, which meant re-reading the whole list to find
+# something placeable. Set with --exclude "Name" (repeatable).
+EXCLUDED_PLAYERS: set[str] = set()
+
+
+def _excl_key(name: str) -> tuple[str, str]:
+    """(surname, first initial) -- how an exclusion is matched.
+
+    Exact matching is too brittle for a name typed from memory: "Jaden Maiava"
+    did not exclude the board's "JAYDEN Maiava", and the play was recommended
+    anyway. Surname plus first initial absorbs spelling drift, and over-matching
+    is the safe direction -- dropping one extra play costs nothing, while being
+    offered an unplaceable entry costs a re-read of the whole list.
+    """
+    parts = [w for w in name_key(name).split() if w]
+    if not parts:
+        return ("", "")
+    return (parts[-1], parts[0][:1])
+
+
+def _is_excluded(p: Play) -> bool:
+    if not EXCLUDED_PLAYERS:
+        return False
+    return any(_excl_key(x) in EXCLUDED_PLAYERS for x in (p.players or []))
+
+
 def _selected_plays(n: int = 5) -> list[Play]:
     """The entries to show: highest risk-adjusted EV, sharing no players.
 
@@ -1260,8 +1296,11 @@ def _selected_plays(n: int = 5) -> list[Play]:
     list is topped up with the best remaining (-EV) entries so there is always
     something concrete to look at -- they are labelled as below breakeven
     everywhere they are rendered.
+
+    Entries containing an excluded player are dropped outright rather than
+    ranked and shown greyed: a play you cannot place is not a play.
     """
-    ranked = _dedupe_plays(_PLAYS)
+    ranked = [p for p in _dedupe_plays(_PLAYS) if not _is_excluded(p)]
     plays = [p for p in ranked if p.ev > 0][:n]
     if len(plays) < MIN_TOP_PLAYS:
         plays += [p for p in ranked if p.ev <= 0][:MIN_TOP_PLAYS - len(plays)]
