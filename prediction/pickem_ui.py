@@ -1594,6 +1594,9 @@ PAGE = """<!doctype html>
 </style>
 <h1>Slip Monitor</h1>
 <div class="sub" id="sub">connecting…</div>
+<!-- Bankroll, outside #root for the same reason the refresh card is: render()
+     replaces #root every second and would wipe it. -->
+<div id="acct"></div>
 <!-- The refresh card lives OUTSIDE #root because render() replaces #root every
      second. It used to be rebuilt on every tick, which wiped "fetching…" and
      wiped the result a fraction of a second after it arrived -- so a click that
@@ -2076,12 +2079,137 @@ async function tick(){
   try{ render(await (await fetch("/api/slip",{cache:"no-store"})).json()); }
   catch(e){ document.getElementById("sub").textContent="bridge/UI not reachable"; }
 }
+
+// Bankroll strip. Polled far more slowly than the slip: the account moves when
+// an entry settles, not every second, and each poll is a SQLite read that the
+// 1s render loop has no reason to carry.
+const money = c => c==null ? "—"
+  : (c<0?"-":"") + "$" + (Math.abs(c)/100).toFixed(2);
+async function tickAccount(){
+  const el = document.getElementById("acct");
+  if(!el) return;
+  try{
+    const d = await (await fetch("/api/account",{cache:"no-store"})).json();
+    if(d.error || !d.account && !d.entries){ el.innerHTML=""; return; }
+    const a = d.account || {};
+    const cell = (k,v,cls) => `<div class="kv"><div class="k">${k}</div>
+        <div class="v ${cls||''}">${v}</div></div>`;
+    let h = `<div class="card"><div class="grid">`
+      + cell("balance", money(a.credit_cents))
+      + cell("deposited", money(a.deposited_cents))
+      + cell("won", money(a.won_cents))
+      + cell("open stake", money(d.open_stake_cents))
+      + cell("settled net", money(d.net_cents), d.net_cents>0?"good":(d.net_cents<0?"bad":""))
+      + cell("ROI", d.roi==null?"—":pct(d.roi), d.roi>0?"good":(d.roi<0?"bad":""))
+      + `</div>`;
+    // Say what is missing rather than letting the number read as final: with
+    // no transactions endpoint, anything cashed out is invisible here.
+    if(d.withdrawals_known === false)
+      h += `<div class="note">withdrawals not tracked yet, so "deposited" is a
+            lifetime total and cannot be netted against cash-outs</div>`;
+    if(d.entries) h += `<div class="note">${d.entries} entries · ${d.settled} settled</div>`;
+    h += `</div>`;
+    el.innerHTML = h;
+  }catch(e){ el.innerHTML=""; }
+}
+
 tick(); setInterval(tick, 1000);
+tickAccount(); setInterval(tickAccount, 60000);
 </script>
 """
 
 
 AUTH = None     # set in main(); None means "loopback, no auth" for direct use
+_BOUND_PORT = PORT   # the port actually bound, so /pair builds a URL that works
+
+_PAIR_CSS = """
+  :root{--bg:#f6f7f9;--fg:#14161a;--dim:#666e7a;--card:#fff;--line:#e2e5ea;
+        --accent:#2f6feb;--bad:#b3261e}
+  @media (prefers-color-scheme:dark){:root:not([data-theme=light]){
+        --bg:#0f1115;--fg:#e8eaed;--dim:#9aa3af;--card:#171a20;--line:#262b33;
+        --accent:#6f9dff;--bad:#ff6b5e}}
+  *{box-sizing:border-box}
+  body{margin:0;padding:24px;background:var(--bg);color:var(--fg);
+       font:14px/1.5 ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
+       display:flex;justify-content:center}
+  .wrap{width:100%;max-width:420px}
+  h1{font-size:16px;margin:0 0 4px}
+  .sub{color:var(--dim);font-size:13px;margin-bottom:18px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;
+        padding:18px;margin-bottom:14px}
+  ol{margin:0;padding-left:18px}  li{margin-bottom:7px}
+  code{background:var(--bg);border:1px solid var(--line);border-radius:5px;
+       padding:1px 5px;font-size:12px}
+  /* The QR keeps its own white plate: scanners want dark-on-light, and an
+     inverted code fails to decode on many of them. */
+  .qr{background:#fff;padding:12px;border-radius:10px;display:inline-block;
+      line-height:0}
+  .qr svg{width:100%;height:auto;max-width:260px;display:block}
+  form{display:flex;gap:8px;margin-top:10px}
+  input{flex:1;min-width:0;padding:9px 10px;border-radius:8px;
+        border:1px solid var(--line);background:var(--bg);color:var(--fg);
+        font:13px ui-monospace,SFMono-Regular,Menlo,monospace}
+  button{padding:9px 14px;border-radius:8px;border:0;background:var(--accent);
+         color:#fff;font-weight:600;cursor:pointer}
+  .dim{color:var(--dim)}  .bad{color:var(--bad)}
+  .note{font-size:12px;color:var(--dim);margin-top:10px}
+"""
+
+# Shown to a device that has no valid token. It must NOT contain the QR or the
+# token: this page is served to whoever asked, which is the one audience that
+# must not be handed the key. It can only say where the code is.
+PAIR_PAGE = f"""<title>Pair this device</title><style>{_PAIR_CSS}</style>
+<div class="wrap">
+  <h1>This device isn't paired</h1>
+  <div class="sub">The slip monitor is private to devices you've paired.</div>
+  <div class="card">
+    <ol>
+      <li>Look at the terminal running <code>pickem_ui</code> on your
+          computer — it printed a QR code at startup.</li>
+      <li>Scan it with your phone's camera.</li>
+      <li>You'll land straight in, and stay paired across restarts.</li>
+    </ol>
+    <div class="note">Can't see the terminal? Open
+      <code>http://127.0.0.1:8789/pair</code> on the computer itself to show
+      the code again.</div>
+  </div>
+  <div class="card">
+    <div class="dim">Or paste the token from the terminal:</div>
+    <form method="GET" action="/">
+      <input name="t" placeholder="token" autocomplete="off"
+             autocapitalize="off" autocorrect="off" spellcheck="false">
+      <button type="submit">Pair</button>
+    </form>
+  </div>
+</div>"""
+
+
+def pair_page() -> str:
+    """The QR, for a browser on the host machine. Never served off-machine."""
+    from shared import lanauth
+
+    if AUTH is None or not AUTH.enabled:
+        return (f"<title>Pairing not needed</title><style>{_PAIR_CSS}</style>"
+                "<div class='wrap'><h1>Pairing isn't on</h1><div class='sub'>"
+                "This server is bound to loopback, so it's already private to "
+                "this machine. Start it with <code>--host 0.0.0.0</code> to "
+                "reach it from a phone.</div></div>")
+    url = AUTH.url(_BOUND_PORT)
+    svg = lanauth.qr_svg(url) or ""
+    return f"""<title>Pair a device</title><style>{_PAIR_CSS}</style>
+<div class="wrap">
+  <h1>Scan to pair</h1>
+  <div class="sub">The code carries the token, so scanning is all it takes.</div>
+  <div class="card" style="text-align:center">
+    <div class="qr">{svg or '<span class="bad">install segno for a QR</span>'}</div>
+  </div>
+  <div class="card">
+    <div class="dim">Or open this on the device:</div>
+    <div style="word-break:break-all;margin-top:6px"><code>{url}</code></div>
+    <div class="note">Anyone who gets this link is paired. Rotate it with
+      <code>--rotate-token</code>, which unpairs every device.</div>
+  </div>
+</div>"""
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -2105,12 +2233,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     or AUTH.cookie_token(self.headers.get("Cookie"))
                     or self.headers.get("X-Auth-Token"))
         if not AUTH.valid(supplied):
-            body = b"unauthorised -- scan the QR code printed by the server\n"
-            self.send_response(401)
-            self.send_header("Content-Type", "text/plain; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            # A JSON caller gets JSON; a browser gets a page that says what to
+            # do next. The bare text this used to return was a dead end -- it
+            # named the QR code without offering any way to act on it.
+            if u.path.startswith("/api/"):
+                return self._json({"error": "unauthorised",
+                                   "how": "scan the QR the server printed, or "
+                                          "open /pair on the host machine"}, 401)
+            self._html(PAIR_PAGE, code=401)
             return False
         if from_url:
             # Swap the token for a cookie and redirect to the clean URL. A
@@ -2136,6 +2266,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _html(self, page: str, code: int = 200):
+        body = page.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _client_is_local(self) -> bool:
+        """True when the request came from this machine.
+
+        Gates the page that renders the QR. Loopback already implies you are
+        sitting at the machine, which is the same access the terminal banner
+        assumes -- so showing the token there gives away nothing that was not
+        already available. Serving it to anyone else would hand out the key.
+        """
+        from shared.lanauth import is_loopback
+        return is_loopback((self.client_address or ("",))[0])
+
     def _args(self):
         from urllib.parse import parse_qs, urlparse
         q = parse_qs(urlparse(self.path).query)
@@ -2159,8 +2309,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return self._json({"error": "not found"}, 404)
 
     def do_GET(self):  # noqa: N802
+        # /pair is the one route ahead of the guard, and only from this
+        # machine: its whole job is to show the token to someone who does not
+        # have it yet, which the guard would otherwise make impossible.
+        if self.path.startswith("/pair"):
+            if not self._client_is_local():
+                self._html(PAIR_PAGE, code=401)
+                return
+            self._html(pair_page())
+            return
         if not self._guard():
             return
+        if self.path.startswith("/api/account"):
+            try:
+                from shared import accountstore
+                return self._json({**accountstore.pnl(),
+                                   "series": accountstore.balance_series(200),
+                                   "stats": accountstore.stats()})
+            except Exception as e:  # noqa: BLE001
+                return self._json({"error": f"{type(e).__name__}: {e}"})
         if self.path.startswith("/api/slip"):
             with _lock:
                 return self._json(_state)
@@ -2233,6 +2400,8 @@ def main() -> None:
 
     # Auth follows the bind address, so exposing the UI cannot silently skip
     # it. --no-auth is the only way past, and it says what it costs.
+    global _BOUND_PORT
+    _BOUND_PORT = args.port
     AUTH = lanauth.Auth(args.host, enabled=False if args.no_auth else None)
     if args.rotate_token:
         AUTH.rotate()

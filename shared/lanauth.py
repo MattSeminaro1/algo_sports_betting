@@ -161,6 +161,30 @@ def qr_lines(text: str) -> list[str]:
     return buf.getvalue().rstrip("\n").split("\n")
 
 
+def qr_svg(text: str, scale: int = 5) -> str | None:
+    """The URL as an inline SVG QR, or None if segno is absent.
+
+    Inline rather than a linked image: the page must not fetch it from a second
+    URL, because that URL would then be an unauthenticated endpoint serving the
+    token as a picture.
+
+    Always black on white, never themed. Scanners expect dark modules on a
+    light ground, and a light-on-dark QR fails to decode on many of them -- so
+    this one keeps its own white plate whatever the page around it is doing.
+    """
+    try:
+        import io
+
+        import segno
+    except ImportError:
+        return None
+    buf = io.BytesIO()
+    segno.make(text, error="m").save(buf, kind="svg", scale=scale, border=2,
+                                     dark="#000000", light="#ffffff",
+                                     xmldecl=False, svgns=True)
+    return buf.getvalue().decode("utf-8")
+
+
 def banner(port: int, host: str, auth: "Auth") -> str:
     """What to print at startup: where to point a browser, and the QR."""
     out = []
