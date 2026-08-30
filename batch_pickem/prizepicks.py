@@ -6,7 +6,13 @@ cookie), and binds its cookie to the browser's TLS fingerprint so the cookie
 cannot be replayed from a lightweight client. The one recipe that passes:
 a HEADED real-Chrome window with automation flags hidden, using a persistent
 profile so trust accumulates across runs. API calls are then made from inside
-the page. No login or account is involved -- the board is public.
+the page.
+
+The board itself is public and needs no account. The same page fetch also
+reaches the signed-in endpoints (/users/current, /v1/entries) WHEN the
+persistent profile happens to be logged in, because the in-page fetch sends the
+profile's cookies -- see `get_json` and prediction/pp_account.py. Being logged
+in is not required for a board scrape and never has been.
 """
 
 from __future__ import annotations
@@ -145,6 +151,15 @@ class PrizePicksScraper:
             return json.loads(result["body"])
         except json.JSONDecodeError as e:
             raise ScrapeError(f"non-JSON response for {url}: {e}") from e
+
+    def get_json(self, url: str, timeout_ms: int = 20000) -> dict[str, Any]:
+        """Public seam over the in-page fetch, for callers outside this module.
+
+        Same mechanism the board scrape uses; exposed because the account
+        endpoints need exactly it -- an authenticated GET carrying the
+        profile's cookies, issued from a page DataDome already trusts.
+        """
+        return self._fetch_json(url, timeout_ms)
 
     def fetch_leagues(self) -> list[dict[str, Any]]:
         payload = self._fetch_json(f"{API_BASE}/leagues")
