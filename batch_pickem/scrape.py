@@ -55,6 +55,20 @@ def save(snapshot, rows: list[dict]) -> None:
     print(f"\nSaved raw snapshot -> {raw_path}")
     print(f"Saved {len(rows)} rows -> {jsonl_path} and {csv_path}")
 
+    # Also load into the board store, which is what the live UI reads. The
+    # JSONL stays: it is the daily archive and what settle_board grades
+    # against. The store is the query surface -- an indexed lookup rather than
+    # a 17MB parse on every leg.
+    try:
+        from shared.boardstore import prune, upsert
+        n = upsert(rows, source="scrape")
+        gone = prune()
+        print(f"Loaded {n} rows into the board store"
+              + (f"; pruned {gone} stale" if gone else ""))
+    except Exception as e:  # noqa: BLE001 -- the scrape's output is already safe
+        print(f"board store load failed ({type(e).__name__}: {e}); "
+              f"the JSONL is written and the UI will fall back to it")
+
 
 def summarize(rows: list[dict]) -> None:
     by_league = Counter(r["league"] for r in rows)

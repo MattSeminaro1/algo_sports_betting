@@ -112,6 +112,20 @@ def _sig() -> tuple:
     return tuple(out)
 
 
+def _use_store() -> bool:
+    """Is the SQLite board populated? Falls back to the JSONL files if not.
+
+    The store is the fast path -- an indexed lookup instead of parsing 21MB of
+    JSONL -- but a fresh clone or a machine that has not run the importer yet
+    should still work, so absence is a fallback rather than an error.
+    """
+    try:
+        from shared.boardstore import stats
+        return stats()["rows"] > 0
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _board_by_player() -> dict:
     """name_key -> {stat_type, ...}, ignoring the line.
 
@@ -120,7 +134,6 @@ def _board_by_player() -> dict:
     stat name does not move, so the player alone is the stable key; the
     abbreviation still has to pick among that player's stats.
     """
-    from shared.names import name_key
     idx: dict = {}
     for (nk, _line), stats in _board().items():
         idx.setdefault(nk, set()).update(stats)
@@ -173,6 +186,19 @@ def board_row_for(player: str, stat: str,
     for the same player and stat still carries the right league and game time,
     which is all the callers want from it.
     """
+    if _use_store():
+        from shared.boardstore import row_for
+        r = row_for(player, stat, line)
+        if r is None:
+            return None
+        # Shaped like a board row so callers need not know the source.
+        return {"projection_id": r["projection_id"],
+                "player_display_name": r["player"], "player_team": r["team"],
+                "league": r["league"], "stat_type": r["stat"],
+                "line_score": r["line"], "tier": r["tier"],
+                "status": r["status"], "start_time": r["start_time"],
+                "is_promo": bool(r["is_promo"])}
+
     from shared.names import name_key
     nk = name_key(player)
     st = (stat or "").lower()
@@ -261,12 +287,16 @@ def resolve_stat(player: str, abbrev: str, line: float) -> tuple[str, str | None
     """
     from shared.names import name_key
     nk = name_key(player)
-    cands = _board().get((nk, float(line)))
-    if not cands:
-        # The line has moved (live) or the leg was added after the scrape.
-        # Fall back to every stat this player is on: the abbreviation still
-        # has to identify one, so this widens the search without loosening it.
-        cands = _board_by_player().get(nk)
+    if _use_store():
+        from shared.boardstore import stats_for
+        cands = stats_for(player, line) or stats_for(player)
+    else:
+        cands = _board().get((nk, float(line)))
+        if not cands:
+            # The line has moved (live) or the leg was added after the scrape.
+            # Fall back to every stat this player is on: the abbreviation still
+            # has to identify one, widening the search without loosening it.
+            cands = _board_by_player().get(nk)
     if not cands:
         return abbrev, None                      # nothing to resolve against
     if abbrev in cands:

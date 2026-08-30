@@ -108,9 +108,9 @@ class PickemBridge:
         self.slips = 0
         self._slip_fh = None
         self.board_rows = 0
+        self.board_pushes = 0
         self.board_truncated = 0
         self.board_bad = 0
-        self._live: dict[str, dict] = {}
         self.capture_bytes = 0
         self.capture_full = False
         self.by_kind: collections.Counter = collections.Counter()
@@ -192,15 +192,14 @@ class PickemBridge:
         rows = _projection_rows(doc)
         if not rows:
             return
-        LIVE_DIR.mkdir(parents=True, exist_ok=True)
-        # keyed by projection id so repeated fetches update rather than append
-        self._live.update({r["projection_id"]: r for r in rows})
-        tmp = LIVE_DIR / "board_live.jsonl.tmp"
-        with tmp.open("w", encoding="utf-8") as fh:
-            for r in self._live.values():
-                fh.write(json.dumps(r, ensure_ascii=False) + "\n")
-        tmp.replace(LIVE_DIR / "board_live.jsonl")
-        self.board_rows = len(self._live)
+        # UPSERT, not a wholesale rewrite. This previously wrote every row it
+        # had ever seen to board_live.jsonl on each /projections frame -- 63ms
+        # and 4.3MB a time, half a gigabyte an hour, on a disk that has hit
+        # zero twice. Only the rows that actually arrived are written now.
+        from shared.boardstore import upsert
+
+        self.board_rows += upsert(rows, source="live")
+        self.board_pushes += 1
 
     def _write_slip(self, frame: dict) -> None:
         """Append a slip snapshot, and keep the newest one at a fixed path.
@@ -299,8 +298,11 @@ class PickemBridge:
             print(f"  {self.slips} slip snapshot(s) read off the page -> "
                   f"{SLIP_DIR / 'slip_latest.json'}")
         if self.board_rows:
-            print(f"  live board: {self.board_rows} projections -> "
-                  f"{LIVE_DIR / 'board_live.jsonl'}")
+            from shared.boardstore import DB_PATH, stats as board_stats
+            s = board_stats()
+            print(f"  live board: {self.board_rows} rows upserted over "
+                  f"{self.board_pushes} push(es) -> {DB_PATH.name} "
+                  f"({s['rows']} rows, {s['db_mb']} MB)")
         if self.board_truncated:
             print(f"  {self.board_truncated} /projections responses were "
                   f"TRUNCATED and discarded (reload the extension)")
