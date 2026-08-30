@@ -88,6 +88,24 @@ def connect() -> sqlite3.Connection:
     return con
 
 
+def ensure_column(table: str, column: str, decl: str) -> bool:
+    """Add a column if the table lacks it. True when one was added.
+
+    SQLite has no ADD COLUMN IF NOT EXISTS, and the schema strings registered
+    above are CREATE-only -- they describe a fresh database and say nothing to
+    one that already exists. Tables here are written continuously, so dropping
+    and recreating is not an option; this is how a live table gains a field.
+    """
+    con = connect()
+    cols = {r["name"] for r in con.execute(f"PRAGMA table_info({table})")}
+    if not cols or column in cols:
+        return False
+    with write_lock:
+        con.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+        con.commit()
+    return True
+
+
 def checkpoint(mode: str = "TRUNCATE") -> dict:
     """Fold the WAL back into the database and shrink it.
 

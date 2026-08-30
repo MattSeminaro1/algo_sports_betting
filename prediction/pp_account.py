@@ -71,6 +71,40 @@ def _entries_pages(sc: PrizePicksScraper, per_page: int = 50) -> list[dict]:
     return out
 
 
+# Candidate transaction endpoints, in the shape this API uses elsewhere.
+# NONE of these has been observed: no captured traffic has ever included a
+# transactions call, because the cashier page was never opened while the
+# extension was running. They are tried in order and the first that returns a
+# list wins; if none does, that is reported rather than guessed around.
+#
+# The reliable way to settle this is to open the cashier / transaction history
+# page once in Chrome with the extension loaded and read the real URL out of
+# data/pickem_capture -- the same way /users/current and /v1/entries were found.
+_TXN_CANDIDATES = (
+    f"{API_BASE}/transactions",
+    f"{API_BASE}/v1/transactions",
+    f"{API_BASE}/users/transactions",
+    f"{API_BASE}/v1/users/transactions",
+    f"{API_BASE}/wallet/transactions",
+    f"{API_BASE}/v1/wallet/transactions",
+    f"{API_BASE}/payments",
+    f"{API_BASE}/v1/payments",
+)
+
+
+def find_transactions(sc: PrizePicksScraper) -> tuple[str | None, list[dict]]:
+    """Try the candidate endpoints. Returns (url, rows) or (None, [])."""
+    for url in _TXN_CANDIDATES:
+        try:
+            payload = sc.get_json(url)
+        except ScrapeError:
+            continue                    # 404/401 -- not this one
+        data = payload.get("data")
+        if isinstance(data, list):
+            return url, data
+    return None, []
+
+
 def poll(headless: bool = False, with_entries: bool = True) -> dict:
     """One pass: balances and entries into the store. Returns a summary."""
     res: dict = {}
@@ -106,6 +140,18 @@ def poll(headless: bool = False, with_entries: bool = True) -> dict:
             entries = _entries_pages(sc)
             res["entries_fetched"] = len(entries)
             res["entries_written"] = accountstore.record_entries(entries)
+
+        url, rows = find_transactions(sc)
+        if url:
+            res["transactions_url"] = url
+            res["transactions_written"] = accountstore.record_transactions(rows)
+        else:
+            res["transactions_url"] = None
+            res["transactions_note"] = (
+                "no transactions endpoint found among the candidates. Open your "
+                "cashier / transaction history page once in Chrome with the "
+                "extension running, then check data/pickem_capture for the real "
+                "URL -- that is how /users/current and /v1/entries were found.")
     return res
 
 

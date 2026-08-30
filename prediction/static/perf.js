@@ -1,11 +1,26 @@
-// Performance: what went in, what came back, and what the entries say.
+// Performance: money in, money out, over a chosen window.
 //
-// Polled once a minute, not once a second. An account moves when an entry
-// settles, and a SQLite read per second buys nothing.
+// The ranges come from the server rather than being listed here, so the label
+// on a chip and the cutoff the query used cannot disagree.
 
-function card(title, inner, note){
+// Remembering the chosen range is a convenience, so every access is guarded:
+// localStorage THROWS on access in a private window or when site data is
+// blocked, and an exception here would take the whole page down over a
+// preference.
+function remembered(key, dflt){
+  try { return localStorage.getItem(key) || dflt; } catch(e){ return dflt; }
+}
+function remember(key, val){
+  try { localStorage.setItem(key, val); } catch(e){ /* not important enough */ }
+}
+
+let RANGE = remembered("perfRange", "30d");
+
+function card(title, inner, note, noteCls){
   return `<div class="card"><div class="k" style="margin-bottom:10px">${title}</div>`
-       + inner + (note ? `<div class="note">${note}</div>` : "") + `</div>`;
+       + inner
+       + (note ? `<div class="note ${noteCls||""}">${note}</div>` : "")
+       + `</div>`;
 }
 
 function kv(k, v, cls){
@@ -13,85 +28,107 @@ function kv(k, v, cls){
           <div class="v ${cls||""}">${v}</div></div>`;
 }
 
-function signClass(c){ return c>0 ? "good" : (c<0 ? "bad" : ""); }
+const signClass = c => c>0 ? "good" : (c<0 ? "bad" : "");
+
+function chips(ranges, active){
+  return `<nav class="chips">` + (ranges||[]).map(r =>
+    `<a href="#" data-range="${r.key}" class="${r.key===active?'on':''}"
+        >${r.label}</a>`).join("") + `</nav>`;
+}
 
 function render(d){
   const root = document.getElementById("root");
-  const sub = document.getElementById("sub");
+  const sub  = document.getElementById("sub");
   if(d.error){ root.innerHTML = `<div class="card bad">${d.error}</div>`; return; }
 
-  const a = d.account;
-  let h = "";
+  let h = chips(d.ranges, d.range);
 
-  if(a){
-    h += card("Account",
+  // ---- deposits and withdrawals ----
+  if(d.transactions_available){
+    h += card("Money in and out",
       `<div class="grid">`
-      + kv("balance", money(a.credit_cents))
-      + kv("withdrawable", money(a.withdrawable_cents))
-      + kv("deposited", money(a.deposited_cents))
-      + kv("won", money(a.won_cents))
+      + kv("deposited", money(d.deposits_cents))
+      + kv("withdrawn", money(d.withdrawals_cents))
+      + kv("net in", money(d.net_deposited_cents), signClass(-d.net_deposited_cents))
+      + kv("deposits", d.n_deposits)
+      + kv("withdrawals", d.n_withdrawals)
       + `</div>`,
-      // The gap this page cannot close yet, stated where the number is rather
-      // than in a footnote: deposited is a LIFETIME total and PrizePicks
-      // exposes no withdrawals figure, so balance-minus-deposited reads as a
-      // loss for anyone who has ever cashed out.
-      d.withdrawals_known === false
-        ? `withdrawals are not tracked yet — "deposited" is a lifetime total
-           and cannot be netted against cash-outs, so treat any
-           balance-minus-deposited figure as a floor, not a result`
-        : "");
+      d.other ? `${d.other.n} transaction(s) worth ${money(d.other.cents)} did not
+                 map to a deposit or a withdrawal and are excluded from both
+                 totals — listed below as "other"` : "");
   } else {
-    h += card("Account",
-      `<div class="empty">no account snapshot stored yet</div>`,
-      `run <code>python -m prediction.pp_account --login</code> once, then
-       <code>python -m prediction.pp_account</code> to pull balances`);
+    // An empty result and a missing feed both render as zero. Say which.
+    h += card("Money in and out",
+      `<div class="empty">no transaction history yet</div>`,
+      `PrizePicks has no transactions endpoint in anything captured so far, so
+       deposits and withdrawals cannot be itemised. Open your cashier /
+       transaction history page once in Chrome with the extension running and
+       it will be captured — until then only the lifetime total below is
+       known.`, "warn");
+    if(d.account && d.account.deposited_cents!=null){
+      h += card("Lifetime, from the account",
+        `<div class="grid">`
+        + kv("deposited (lifetime)", money(d.account.deposited_cents))
+        + kv("won (lifetime)", money(d.account.won_cents))
+        + kv("balance", money(d.account.credit_cents))
+        + kv("withdrawable", money(d.account.withdrawable_cents))
+        + `</div>`,
+        `these are lifetime totals from /users/current and ignore the window
+         above — they cannot be filtered by date, and "deposited" cannot be
+         netted against cash-outs because withdrawals are not reported`);
+    }
   }
 
-  h += card("Entries",
+  // ---- entries in the same window ----
+  h += card(`Entries · ${d.label}`,
     `<div class="grid">`
-    + kv("placed", d.entries ?? "—")
-    + kv("settled", d.settled ?? "—")
-    + kv("open stake", money(d.open_stake_cents))
-    + kv("settled stake", money(d.settled_stake_cents))
+    + kv("placed", d.entries)
+    + kv("settled", d.settled)
+    + kv("staked", money(d.settled_stake_cents))
+    + kv("open", money(d.open_stake_cents))
     + kv("returned", money(d.returned_cents))
     + kv("net", money(d.net_cents), signClass(d.net_cents))
-    // null rather than a fake number: with nothing settled there is no return
-    // to divide by, and 0% would read as breaking even.
     + kv("ROI", d.roi==null ? "—" : pct(d.roi),
          d.roi==null ? "" : signClass(d.roi))
     + `</div>`,
-    d.settled === 0 && d.entries > 0
-      ? "nothing has settled yet, so ROI has no denominator" : "");
+    d.entries === 0 ? "no entries in this window"
+      : (d.settled === 0 ? "nothing settled in this window, so ROI has no denominator" : ""));
 
-  const s = d.series || [];
-  if(s.length > 1){
-    // Balance over time. The series starts when polling started -- PrizePicks
-    // reports a lifetime cumulative deposit total and no history, so earlier
-    // points cannot be recovered, only accumulated from here.
-    const vals = s.map(r => r.credit_cents ?? 0);
-    const mx = Math.max(...vals, 1);
-    h += card("Balance since logging began",
-      `<div class="bars">` + s.map(r =>
-        `<i style="height:${Math.max(2,(r.credit_cents??0)/mx*34)}px"
-            title="${money(r.credit_cents)}"></i>`).join("") + `</div>`,
-      `${s.length} snapshots`);
-  } else {
-    h += card("Balance over time",
-      `<div class="empty">one snapshot so far</div>`,
-      `the series builds from here — PrizePicks reports a lifetime total, not a
-       history, so nothing before the first poll can be recovered`);
+  // ---- the ledger itself ----
+  const txns = d.transactions || [];
+  if(txns.length){
+    h += card("Transactions",
+      `<table><thead><tr><th>date</th><th>type</th><th class="num">amount</th>
+       <th>status</th><th>method</th></tr></thead><tbody>`
+      + txns.map(t => `<tr>
+          <td>${(t.created_at||"").slice(0,10)}</td>
+          <td class="${t.kind==='deposit'?'':(t.kind==='withdrawal'?'good':'dim')}">${t.kind}</td>
+          <td class="num">${money(t.amount_cents)}</td>
+          <td class="dim">${t.status||"—"}</td>
+          <td class="dim">${t.method||"—"}</td></tr>`).join("")
+      + `</tbody></table>`);
   }
 
   root.innerHTML = h;
+  root.querySelectorAll(".chips a").forEach(a => {
+    a.onclick = ev => {
+      ev.preventDefault();
+      RANGE = a.dataset.range;
+      remember("perfRange", RANGE);
+      tick();
+    };
+  });
+
   const st = d.stats || {};
   sub.textContent = st.snapshot_age_s == null
-    ? "no data yet"
-    : `${st.entries||0} entries · last polled ${ageTxt(st.snapshot_age_s)} ago`;
+    ? "nothing polled yet — run: python -m prediction.pp_account"
+    : `${st.entries||0} entries stored · last polled ${ageTxt(st.snapshot_age_s)} ago`;
 }
 
 async function tick(){
   try{
-    render(await (await fetch("/api/account",{cache:"no-store"})).json());
+    render(await (await fetch(`/api/performance?range=${encodeURIComponent(RANGE)}`,
+                              {cache:"no-store"})).json());
   }catch(e){
     document.getElementById("sub").textContent = "not reachable";
   }

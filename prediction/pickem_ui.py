@@ -1795,6 +1795,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
                  "how": "structure first: this endpoint will rank single legs, "
                         "pooled correlations and whole slips off board.db"},
                 501)
+        if self.path.startswith("/api/performance"):
+            try:
+                from shared import accountstore
+                rng = self._args().get("range", "30d")
+                return self._json({
+                    **accountstore.performance(rng),
+                    "ranges": [{"key": k, "label": accountstore.RANGE_LABELS[k]}
+                               for k in accountstore.RANGES],
+                    "transactions": accountstore.transactions(rng),
+                    "account": accountstore.pnl().get("account"),
+                    "stats": accountstore.stats(),
+                })
+            except Exception as e:  # noqa: BLE001
+                return self._json({"error": f"{type(e).__name__}: {e}"})
         if self.path.startswith("/api/account"):
             try:
                 from shared import accountstore

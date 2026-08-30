@@ -55,6 +55,12 @@
   nav a:hover{color:var(--fg);background:var(--card)}
   nav a.on{color:var(--fg);background:var(--card);border-color:var(--line)}
   .empty{color:var(--dim);padding:22px 0;text-align:center}
+  /* Range chips. Smaller than nav tabs so the two never read as one row. */
+  .chips{gap:6px;margin-bottom:12px}
+  .chips a{padding:5px 11px;font-size:12px;background:var(--card);
+           border:1px solid var(--line);color:var(--dim)}
+  .chips a.on{color:var(--fg);border-color:var(--accent)}
+  .note.warn{color:var(--warn)}
   /* Touch targets: these pages are read on a phone now. */
   @media (max-width:560px){
     body{padding:12px}
