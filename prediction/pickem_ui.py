@@ -93,8 +93,8 @@ def _price_live(side: str, player: str, stat: str, line: float,
             leg.n_books = len(per_line[bl])
             ps = per_line[bl]
             leg.dispersion = (max(ps) - min(ps)) if len(ps) > 1 else None
-            ages = [q["price_age_s"] for q in quotes
-                    if q["price_age_s"] is not None]
+            ages = [q["age_seconds"] for q in quotes
+                    if q["age_seconds"] is not None]
             leg.note = (f"live stream, {len(per_line[bl])} book(s)"
                         + (f", {min(ages):.0f}s old" if ages else ""))
             break
@@ -307,7 +307,20 @@ def leg_detail(player: str, stat: str, line: float) -> dict:
             "books": m.get("books") or [],
         })
     out["rungs"] = [rungs[k] for k in sorted(rungs)]
-    out["league"] = next((r["league"] for r in out["rungs"] if r.get("league")), None)
+    # The matched file only knows legs the last match priced, so fall back to
+    # the board -- a leg it never saw has no league here and would drop the
+    # live prices below, which are exactly what such a leg has instead.
+    out["league"] = (next((r["league"] for r in out["rungs"] if r.get("league")),
+                          None)
+                     or _league_for(player, stat, line))
+
+    # --- the odds each book is actually posting, free ---
+    # The rungs above are medians written at match time. These are the
+    # individual two-sided prices behind a line, live off the stream.
+    try:
+        out["live_books"] = _live_book_detail(player, stat, out.get("league"))
+    except Exception as e:  # noqa: BLE001 -- a free extra must never break detail
+        out["live_books"], out["live_books_why"] = [], f"{type(e).__name__}: {e}"
 
     # --- exact three-way decomposition where the rungs allow it ---
     dec = {}
@@ -605,6 +618,19 @@ _live_sports: dict[str, dict] = {}  # sport_key -> {"task":..., "ws":...}
 _live_loop: "asyncio.AbstractEventLoop | None" = None
 _live_thread: threading.Thread | None = None
 
+# Quotes changed since the last flush to SQLite: (player_key, market, line, book)
+_live_dirty: set[tuple] = set()
+LIVE_FLUSH_S = 5.0
+# How recently the store must have been WRITTEN for a warm start to count --
+# ingest, not price age. The question is whether something was maintaining this
+# store until moments ago, not whether the prices are fresh: a line no book has
+# moved in an hour is still the current price, and a REST pull would return
+# exactly it. Measured on one pull, quote ages ran 490s to 3535s.
+WARM_MAX_AGE_S = 900.0
+# Below this many usable rows the warm start is not a real seed; the REST pull
+# that seeded MLB returned ~11,300, so a few hundred means a half-written store.
+WARM_MIN_ROWS = 500
+
 
 _PERIOD_RE = re.compile(r"(\d(?:H|Q|P)|SZN|LIVE)$")
 
@@ -625,7 +651,8 @@ def base_league(league: str | None) -> str:
     return _PERIOD_RE.sub("", lg) or lg
 
 
-def _live_on_row(payload: dict) -> None:
+def _live_on_row(payload: dict, sport: str | None = None,
+                 source_ts: float | None = None) -> None:
     """Record one streamed quote. Called from the websocket thread."""
     from shared.names import name_key
 
@@ -667,26 +694,190 @@ def _live_on_row(payload: dict) -> None:
     market = normalize_market(raw_market, float(line))
     if not market:
         return          # a market we do not map; not an error, just not ours
-    key = (name_key(player), market)
+    now = time.time()
+    # The feed times the PRICE, `at` times US -- shared/envelope.py makes the
+    # argument for keeping them apart. `price_age_s` is only a fallback, and a
+    # poor one to keep verbatim: it is the age AT DELIVERY, so a row that then
+    # sits in the store for ten minutes goes on reporting the age it arrived
+    # with. Stored as an absolute source_ts, age is a subtraction against now
+    # and stays correct however long the row sits.
+    if source_ts is None:
+        age = payload.get("price_age_s")
+        source_ts = (now - float(age)) if age is not None else now
+
+    pkey = name_key(player)
+    key = (pkey, market)
     with _live_lock:
         _live.setdefault(key, {})[(float(line), book)] = {
             "book": book, "line": float(line),
             "over_american": payload.get("over_american"),
             "under_american": payload.get("under_american"),
-            "price_age_s": payload.get("price_age_s"),
+            "source_ts": source_ts,
             "commence_time": payload.get("commence_time"),
-            "at": time.time(),
+            "player": player, "sport": sport,
+            "at": now,
         }
+        # Written to SQLite by the flusher rather than here: the seed alone
+        # calls this 11,000 times in a loop, and a transaction each would turn
+        # one REST pull into 11,000 commits on the websocket's own thread.
+        _live_dirty.add((pkey, market, float(line), book))
+
+
+def _flush_live(limit: int | None = None) -> int:
+    """Write changed quotes through to SQLite. Returns rows written.
+
+    Write-behind rather than write-through. The store in memory stays the hot
+    path for pricing -- it is read per leg per side every three seconds -- and
+    SQLite is its durable mirror, which is what lets a restart come back
+    without paying for a REST reseed.
+    """
+    from shared import quotestore
+
+    with _live_lock:
+        if not _live_dirty:
+            return 0
+        keys = list(_live_dirty)
+        if limit is not None and len(keys) > limit:
+            keys, keep = keys[:limit], keys[limit:]
+            _live_dirty.clear()
+            _live_dirty.update(keep)
+        else:
+            _live_dirty.clear()
+        rows = []
+        for pkey, market, line, book in keys:
+            q = _live.get((pkey, market), {}).get((line, book))
+            if q is None:
+                continue                # pruned between dirtying and flushing
+            rows.append({**q, "market": market,
+                         "player": q.get("player") or pkey})
+    by_sport: dict[str | None, list[dict]] = {}
+    for r in rows:
+        by_sport.setdefault(r.get("sport"), []).append(r)
+    n = 0
+    for sport, rs in by_sport.items():
+        n += quotestore.upsert(rs, sport)
+    return n
+
+
+def _flusher(stop: threading.Event) -> None:
+    while not stop.wait(LIVE_FLUSH_S):
+        try:
+            _flush_live()
+        except Exception as e:  # noqa: BLE001 -- persistence must not kill pricing
+            print(f"[live] flush failed: {type(e).__name__}: {e}", flush=True)
+
+
+def warm_live(sport: str) -> int:
+    """Refill the in-memory store from SQLite. Free, and the point of the table.
+
+    A restart used to lose the whole store and pay 3 credits x 3 books to pull
+    it back from REST. That was tolerable when restarts were a development
+    accident; it is not once the thing runs in a container, where a rebuild or
+    a crash loop makes restarts routine and the quota is 1000 a month.
+    """
+    from shared import quotestore
+
+    n = 0
+    for q in quotestore.all_quotes(max_age_s=WARM_MAX_AGE_S):
+        if sport and q.get("sport") and q["sport"] != sport:
+            continue
+        # `at` is set to now so the row survives LIVE_TTL_S, which gates on
+        # ingest recency. Its real staleness is not hidden: age_seconds still
+        # measures from source_ts, and the UI colours it red past ten minutes.
+        key = (q["player_key"], q["market"])
+        with _live_lock:
+            _live.setdefault(key, {})[(float(q["line"]), q["book"])] = {
+                "book": q["book"], "line": float(q["line"]),
+                "over_american": q["over_american"],
+                "under_american": q["under_american"],
+                # None stays None: a quote whose pricing time was never
+                # recorded must not acquire one by being reloaded.
+                "source_ts": (time.time() - q["age_seconds"]
+                              if q["age_seconds"] is not None else None),
+                "commence_time": q["commence_time"],
+                "player": q["player"], "sport": q["sport"],
+                "at": time.time(),
+            }
+        n += 1
+    return n
 
 
 def _live_quotes(player: str, market: str) -> list[dict]:
-    """Fresh streamed quotes for one player/market, newest state per book."""
+    """Fresh streamed quotes for one player/market, newest state per book.
+
+    `age_seconds` is derived here, against now, rather than read off the row.
+    The feed's `price_age_s` used to be stored verbatim and handed to callers,
+    which froze it at delivery: a quote sitting in the store for ten minutes
+    still reported the age it arrived with, in the one column the live UI says
+    is the number that matters in play.
+
+    Two clocks, and they answer different questions: `at` is ingest, and gates
+    the TTL below, while `age_seconds` is how long ago the BOOK set the price.
+    """
     from shared.names import name_key
 
     now = time.time()
     with _live_lock:
         rows = list(_live.get((name_key(player), market), {}).values())
-    return [r for r in rows if now - r["at"] <= LIVE_TTL_S]
+    return [{**r, "age_seconds": (now - r["source_ts"]
+                                  if r.get("source_ts") is not None else None)}
+            for r in rows if now - r["at"] <= LIVE_TTL_S]
+
+
+def _live_book_detail(player: str, stat: str, league: str | None) -> list[dict]:
+    """Per-book prices behind each rung, from the stream. Costs nothing.
+
+    The snapshot rungs in `matched_latest.jsonl` carry only book NAMES -- the
+    matcher medians the prices away before writing the row, so "who quotes
+    this" could be answered and "at what odds" could not. The stream store
+    keeps the raw two-sided American price per book, which is the number that
+    separates three books agreeing on a price from one book quoting alone.
+
+    Same shape as the per-rung `books` list the paid refresh builds, so the
+    page renders both with one function.
+    """
+    from batch_pickem.league_markets import map_stat_for
+    from shared.devig import devig_two_way
+
+    market = map_stat_for((league or "").upper(), stat) if league else None
+    if not market:
+        return []
+
+    per_line: dict[float, list[dict]] = {}
+    for q in _live_quotes(player, market):
+        po = None
+        if q["over_american"] is not None and q["under_american"] is not None:
+            try:
+                po = devig_two_way(q["over_american"],
+                                   q["under_american"]).prob_over
+            except Exception:  # noqa: BLE001
+                po = None
+        age = q.get("age_seconds")
+        per_line.setdefault(float(q["line"]), []).append({
+            "book": q["book"], "p_over": po,
+            "over_american": q["over_american"],
+            "under_american": q["under_american"],
+            "age_seconds": age,
+            "one_sided": q["over_american"] is None or q["under_american"] is None,
+            "stale": bool(age is not None and age > LIVE_STALE_S),
+            "fresh": bool(age is not None and age <= LIVE_FRESH_S),
+        })
+
+    out = []
+    for ln, bs in sorted(per_line.items()):
+        ps = [b["p_over"] for b in bs if b["p_over"] is not None]
+        med = statistics.median(ps) if ps else None
+        for b in bs:
+            # how far this book sits from its peers -- what marks a quote as an
+            # outlier rather than a price. Meaningless against a single book.
+            b["delta"] = (b["p_over"] - med if len(ps) > 1
+                          and med is not None and b["p_over"] is not None
+                          else None)
+        bs.sort(key=lambda b: b["book"] or "")
+        out.append({"book_line": ln, "p_over": med, "n_books": len(bs),
+                    "dispersion": (max(ps) - min(ps)) if len(ps) > 1 else None,
+                    "books": bs})
+    return out
 
 
 def _ensure_live_thread() -> None:
@@ -743,7 +934,7 @@ def seed_live(sport: str) -> int:
                     "price_age_s": r.get("age_seconds"),
                     "commence_time": r.get("commence_time"),
                     "is_dfs_flat_payout": r.get("is_dfs_flat_payout"),
-                })
+                }, sport=sport)
                 n += 1
     except Exception as e:  # noqa: BLE001 -- a failed seed must not stop the stream
         print(f"[live] seed {sport} failed: {type(e).__name__}: {e}", flush=True)
@@ -769,7 +960,17 @@ def start_live(sport: str) -> None:
         def publish(self, env):
             try:
                 if env.kind == "quote":
-                    _live_on_row(env.payload)
+                    # env.source_ts is the feed's own last_update WHEN IT SENT
+                    # ONE -- and `envelope.make` defaults it to ingest_ts when
+                    # it did not, so it is never None and a quote the book
+                    # never timestamped reads as priced this instant. Equal
+                    # stamps therefore mean "not timestamped", not "zero
+                    # latency": fall back to price_age_s, which ParlayAPI does
+                    # send per row.
+                    src = getattr(env, "source_ts", None)
+                    if src is not None and src >= getattr(env, "ingest_ts", 0):
+                        src = None
+                    _live_on_row(env.payload, sport=sport, source_ts=src)
             except Exception:
                 pass
 
@@ -782,6 +983,24 @@ def start_live(sport: str) -> None:
     # Seed off-thread: the REST pull takes seconds and must not block the
     # render that asked for the stream.
     def _seed():
+        from shared import quotestore
+
+        # Warm from SQLite first. A restart used to lose the whole store and
+        # pay 3 credits x 3 books to pull back prices it had held moments
+        # earlier -- affordable as a development accident, not as the routine
+        # cost of a container rebuild.
+        warmed = warm_live(sport)
+        held = quotestore.sport_coverage(WARM_MAX_AGE_S).get(sport, 0)
+        if warmed >= WARM_MIN_ROWS:
+            _live_sports[sport]["warmed"] = warmed
+            _live_sports[sport]["seeded"] = 0
+            print(f"[live] warmed {sport} with {warmed} rows from the store "
+                  f"-- no REST seed, 0 credits", flush=True)
+            return
+        if warmed:
+            print(f"[live] store held only {warmed} rows for {sport} "
+                  f"({held} written recently); seeding from REST", flush=True)
+        _live_sports[sport]["warmed"] = warmed
         _live_sports[sport]["seeded"] = seed_live(sport)
 
     threading.Thread(target=_seed, daemon=True,
@@ -808,8 +1027,8 @@ def live_tracked(limit: int = 60) -> list[dict]:
         out.append({"player_key": nk, "market": market,
                     "lines": sorted({r["line"] for r in two}),
                     "books": sorted({r["book"] for r in two}),
-                    "min_age": min((r["price_age_s"] for r in two
-                                    if r["price_age_s"] is not None),
+                    "min_age": min((now - r["source_ts"] for r in two
+                                    if r.get("source_ts") is not None),
                                    default=None)})
         if len(out) >= limit:
             break
@@ -841,7 +1060,7 @@ def why_no_price(player: str, stat: str, line: float) -> dict:
     out["live_quotes"] = len(quotes)
     out["quotes"] = [{"book": q["book"], "line": q["line"],
                       "over": q["over_american"], "under": q["under_american"],
-                      "age_s": q["price_age_s"]} for q in quotes]
+                      "age_s": q["age_seconds"]} for q in quotes]
     if not quotes:
         with _live_lock:
             same_player = sorted({m for (nk, m) in _live if nk == name_key(player)})
@@ -886,16 +1105,28 @@ def why_no_price(player: str, stat: str, line: float) -> dict:
 
 
 def live_status() -> dict:
+    from shared import quotestore
+
     with _live_lock:
         keys = len(_live)
         rows = sum(len(v) for v in _live.values())
+        pending = len(_live_dirty)
+    try:
+        store = quotestore.stats()
+    except Exception as e:  # noqa: BLE001 -- diagnostics must not throw
+        store = {"error": f"{type(e).__name__}: {e}"}
     return {
         "sports": [{"sport": s, "connected": d["ws"].connected,
                     "frames": d["ws"].frames, "rows": d["ws"].rows,
                     "cap_hits": d["ws"].cap_hits,
-                    "seeded": d.get("seeded", 0)}
+                    # `seeded` is rows bought from REST, `warmed` rows read back
+                    # free from SQLite. seeded=0 with warmed>0 is a restart that
+                    # cost nothing, which is the whole point of the table.
+                    "seeded": d.get("seeded", 0),
+                    "warmed": d.get("warmed", 0)}
                    for s, d in _live_sports.items()],
         "players_tracked": keys, "quotes": rows,
+        "store": store, "unflushed": pending,
     }
 
 
@@ -1376,6 +1607,29 @@ PAGE = """<!doctype html>
 <script>
 const pct = v => v==null ? "—" : (v*100).toFixed(1)+"%";
 const sgn = v => (v>=0?"+":"")+(v*100).toFixed(1)+"%";
+const am = v => v==null ? "—" : (v>0?"+"+v:""+v);
+// Age is the number that decides whether an in-play quote means anything.
+const ageTxt = s => s==null ? "—"
+  : (s<90 ? s.toFixed(0)+"s" : (s<5400 ? (s/60).toFixed(0)+"m"
+                                       : (s/3600).toFixed(1)+"h"));
+// One rung's per-book prices: who posted what, and how far each sits from its
+// peers. Shared by the free detail panel and the paid refresh.
+function bookRows(q){
+  let h="";
+  q.books.forEach((b,i)=>{
+    const dl = b.delta==null ? '<span class="dim">—</span>'
+      : `<span class="${Math.abs(b.delta)>0.04?'bad':'dim'}">${sgn(b.delta)}</span>`;
+    // Green under 2 min, red past 10.
+    const ac = b.fresh?"good":(b.stale?"bad":"dim");
+    if(i) h+=`<tr>`;
+    h+=`<td>${b.book}</td><td>${am(b.over_american)}</td>
+        <td>${am(b.under_american)}</td>
+        <td>${b.p_over==null?'<span class="dim">one-sided</span>':pct(b.p_over)}</td>
+        <td>${dl}</td>
+        <td class="${ac}">${ageTxt(b.age_seconds)}</td></tr>`;
+  });
+  return h;
+}
 function render(d){
   const sub=document.getElementById("sub"), root=document.getElementById("root");
   if(d.status!=="ok"){
@@ -1637,32 +1891,13 @@ async function refreshAll(){
       }
       // per-book detail: which book posted what, and how far each sits from
       // its peers -- a lone book against two others is usually a broken quote
-      const ageTxt=(s)=>{
-        if(s==null) return "—";
-        if(s<90) return s.toFixed(0)+"s";
-        if(s<5400) return (s/60).toFixed(0)+"m";
-        return (s/3600).toFixed(1)+"h";
-      };
       h+=`<table class="mini"><tr><th>line</th><th>book</th><th>over</th>
           <th>under</th><th>P(over)</th><th>vs median</th><th>age</th></tr>`;
       (l.quotes||[]).forEach(q=>{
         const disp = q.dispersion!=null
           ? ` <span class="${q.dispersion>0.03?'warn':'dim'}">±${(q.dispersion*100).toFixed(1)}c</span>` : "";
-        h+=`<tr><td rowspan="${q.books.length}"><b>${q.book_line}</b>${disp}</td>`;
-        q.books.forEach((b,i)=>{
-          const am=(v)=>v==null?"—":(v>0?"+"+v:""+v);
-          const dl = b.delta==null ? "—"
-            : `<span class="${Math.abs(b.delta)>0.04?'bad':'dim'}">${sgn(b.delta)}</span>`;
-          // Age is the number that decides whether an in-play quote means
-          // anything. Green under 2 min, red past 10.
-          const ac = b.fresh?"good":(b.stale?"bad":"dim");
-          if(i) h+=`<tr>`;
-          h+=`<td>${b.book}</td><td>${am(b.over_american)}</td>
-              <td>${am(b.under_american)}</td>
-              <td>${b.p_over==null?'<span class="dim">one-sided</span>':pct(b.p_over)}</td>
-              <td>${dl}</td>
-              <td class="${ac}">${ageTxt(b.age_seconds)}</td></tr>`;
-        });
+        h+=`<tr><td rowspan="${q.books.length}"><b>${q.book_line}</b>${disp}</td>`
+         + bookRows(q);
       });
       h+=`</table></div>`;
     });
@@ -1724,6 +1959,27 @@ function detailHtml(d,q,i){
     h+=`</table><div class="note">snapshot from the last match. Dispersion over
         3c is flagged: books that far apart are not agreeing on a price.</div>`;
   } else h+=`<span class="dim">no book prices this player/stat</span><br>`;
+
+  // What each book is posting, not just the median of them. The snapshot above
+  // names its books but cannot show their odds -- the matcher medians them away
+  // before writing the row -- so these come live off the stream, free.
+  if(d.live_books&&d.live_books.length){
+    h+=`<div style="margin-top:10px"><b>Odds by book</b>
+        <span class="note">· live stream, no credits</span>
+        <table class="mini"><tr><th>line</th><th>book</th><th>over</th>
+        <th>under</th><th>P(over)</th><th>vs median</th><th>age</th></tr>`;
+    d.live_books.forEach(q=>{
+      const disp = q.dispersion!=null
+        ? ` <span class="${q.dispersion>0.03?'warn':'dim'}">±${(q.dispersion*100).toFixed(1)}c</span>` : "";
+      h+=`<tr><td rowspan="${q.books.length}"><b>${q.book_line}</b>${disp}</td>`
+       + bookRows(q);
+    });
+    h+=`</table></div>`;
+  } else if(d.rungs&&d.rungs.length){
+    h+=`<div class="note">no live quote for this player right now, so the
+        snapshot's book names above come without their odds — the match stores
+        the median, not the individual prices.</div>`;
+  }
 
   if(dec.over||dec.under){
     h+=`<div style="margin-top:10px"><b>Exact decomposition of ${d.line}</b><table class="mini">`;
@@ -1917,6 +2173,8 @@ def main() -> None:
     stop = threading.Event()
     t = threading.Thread(target=_worker, args=(stop,), daemon=True)
     t.start()
+    threading.Thread(target=_flusher, args=(stop,), daemon=True,
+                     name="quote-flush").start()
     with Server((HOST, args.port), Handler) as srv:
         print(f"slip monitor -> http://{HOST}:{args.port}")
         print("keep `python -m prediction.pickem_bridge` running alongside this.")
@@ -1927,6 +2185,17 @@ def main() -> None:
             pass
         finally:
             stop.set()
+            # A clean shutdown is the one restart whose quotes are worth the
+            # most: flush what the last interval collected so the next start
+            # warms instead of paying for a reseed.
+            try:
+                n = _flush_live()
+                from shared import db
+                db.checkpoint()
+                print(f"[live] flushed {n} quotes on exit", flush=True)
+            except Exception as e:  # noqa: BLE001
+                print(f"[live] final flush failed: "
+                      f"{type(e).__name__}: {e}", flush=True)
 
 
 if __name__ == "__main__":

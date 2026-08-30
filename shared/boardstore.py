@@ -36,14 +36,14 @@ from __future__ import annotations
 
 import json
 import sqlite3
-import threading
 import time
 from pathlib import Path
 
+from shared import db
 from shared.names import name_key
 
 ROOT = Path(__file__).resolve().parent.parent
-DB_PATH = ROOT / "data" / "board.db"
+DB_PATH = db.DB_PATH
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS board(
@@ -69,32 +69,17 @@ CREATE INDEX IF NOT EXISTS ix_board_player ON board(player_key);
 CREATE INDEX IF NOT EXISTS ix_board_updated ON board(updated);
 """
 
-_write_lock = threading.Lock()
-_local = threading.local()
+db.register(_SCHEMA)
+
+# Connection handling, the PRAGMAs and the write lock moved to shared/db.py
+# when quotes became the second table in this file. The reasoning that was here
+# -- one connection per thread, WAL so readers never block the bridge's writes
+# -- now lives there and is shared by every table.
+_write_lock = db.write_lock
 
 
 def _connect() -> sqlite3.Connection:
-    """One connection per thread.
-
-    sqlite3 connections are not safe to share across threads, and this store is
-    read from the HTTP handler threads and the repricing worker while the
-    bridge writes to it from another process entirely. WAL is what makes that
-    concurrency work: readers do not block the writer.
-    """
-    con = getattr(_local, "con", None)
-    if con is None:
-        DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-        con = sqlite3.connect(DB_PATH, timeout=10.0)
-        con.row_factory = sqlite3.Row
-        con.execute("PRAGMA journal_mode=WAL")
-        # NORMAL rather than FULL: a crash can lose the last transaction, which
-        # for a board that is re-pushed every few seconds costs nothing, and it
-        # removes an fsync from the hot path.
-        con.execute("PRAGMA synchronous=NORMAL")
-        con.executescript(_SCHEMA)
-        con.commit()
-        _local.con = con
-    return con
+    return db.connect()
 
 
 def _row_tuple(r: dict, source: str) -> tuple | None:
@@ -198,9 +183,7 @@ def stats() -> dict:
         "SELECT source, COUNT(*) n FROM board GROUP BY source").fetchall()}
     return {"rows": r["n"], "players": r["players"],
             "newest_age_s": (time.time() - r["newest"]) if r["newest"] else None,
-            "by_source": by_src,
-            "db_mb": round(DB_PATH.stat().st_size / 1024 / 1024, 1)
-            if DB_PATH.exists() else 0.0}
+            "by_source": by_src, "db_mb": db.db_mb()}
 
 
 def prune(max_age_s: float = 36 * 3600) -> int:
