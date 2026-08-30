@@ -3,3 +3,4 @@ playwright>=1.50
 websockets>=13.0  # Kalshi feed + the local server the browser extension pushes into
 cryptography>=42.0  # RSA-PSS request signing for the Kalshi API
 tzdata>=2024.1  # IANA tz database (Windows ships without it) for --tonight
+segno>=1.6  # QR code for pairing a phone with the UI; pure Python, no deps

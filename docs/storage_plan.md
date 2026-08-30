@@ -137,10 +137,14 @@ transaction endpoints the way it already captures `/v1/entries`.
 
 ## Order of work
 
-1. **`quotes` table** — raw per-book prices, live stream writes to it,
-   `matched_latest.jsonl` retires. Fixes the data-loss bug and the restart cost
-   together.
-2. **Token auth + `--host`** — before anything binds to the LAN, not after.
+1. ~~**`quotes` table**~~ — DONE 2026-08-30 (`shared/quotestore.py`). Raw
+   per-book prices; the live stream writes through a 5s flusher and a restart
+   warms from SQLite for 0 credits. `matched_latest.jsonl` still backs the
+   snapshot rung table and still needs retiring, which means changing
+   `batch_pickem/price_slip.py` — the daily 5PM scan depends on it, so do that
+   swap while watching a run.
+2. ~~**Token auth + `--host`**~~ — DONE 2026-08-30 (`shared/lanauth.py`).
+   Auth follows the bind address, so exposure cannot silently skip it.
 3. **Containerise** — named volume, one container, restarts now free.
 4. **Split the UI into static files**, then add pages one at a time.
 5. **Transactions capture** — new hook route, new table.

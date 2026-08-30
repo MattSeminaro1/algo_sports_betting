@@ -2081,7 +2081,52 @@ tick(); setInterval(tick, 1000);
 """
 
 
+AUTH = None     # set in main(); None means "loopback, no auth" for direct use
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
+    def _guard(self) -> bool:
+        """True if the request may proceed. Otherwise a reply has been sent.
+
+        Runs before every route, GET and POST alike. Putting it in one place
+        rather than per-endpoint is deliberate: the next four pages will add
+        routes, and a scheme where a new endpoint is public until someone
+        remembers to protect it fails in exactly the direction that matters --
+        `/api/refresh_all` spends credits.
+        """
+        if AUTH is None or not AUTH.enabled:
+            return True
+        from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
+
+        u = urlparse(self.path)
+        q = parse_qs(u.query)
+        from_url = q.get("t", [None])[0]
+        supplied = (from_url
+                    or AUTH.cookie_token(self.headers.get("Cookie"))
+                    or self.headers.get("X-Auth-Token"))
+        if not AUTH.valid(supplied):
+            body = b"unauthorised -- scan the QR code printed by the server\n"
+            self.send_response(401)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return False
+        if from_url:
+            # Swap the token for a cookie and redirect to the clean URL. A
+            # token left in the address bar lingers in history and phone
+            # autocomplete, and would ride along in any Referer sent later.
+            q.pop("t", None)
+            clean = urlunparse(("", "", u.path or "/", u.params,
+                                urlencode(q, doseq=True), u.fragment))
+            self.send_response(302)
+            self.send_header("Location", clean or "/")
+            self.send_header("Set-Cookie", AUTH.cookie_header())
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return False
+        return True
+
     def _json(self, obj, code=200):
         body = json.dumps(obj, default=str).encode("utf-8")
         self.send_response(code)
@@ -2099,6 +2144,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802
         # Credit-spending lives behind POST so nothing can trigger it by
         # navigation, prefetch or a refresh of the page.
+        if not self._guard():
+            return
         try:
             if self.path.startswith("/api/refresh_all"):
                 return self._json(refresh_slip())
@@ -2112,6 +2159,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return self._json({"error": "not found"}, 404)
 
     def do_GET(self):  # noqa: N802
+        if not self._guard():
+            return
         if self.path.startswith("/api/slip"):
             with _lock:
                 return self._json(_state)
@@ -2166,17 +2215,36 @@ class Server(socketserver.ThreadingTCPServer):
 
 
 def main() -> None:
+    global AUTH
+    from shared import lanauth
+
     ap = argparse.ArgumentParser(description="live slip monitor")
     ap.add_argument("--port", type=int, default=PORT)
+    ap.add_argument("--host", default=HOST,
+                    help="bind address; 0.0.0.0 to reach it from a phone. "
+                         "Anything but loopback turns token auth on.")
+    ap.add_argument("--no-auth", action="store_true",
+                    help="serve a non-loopback bind with NO token. This puts "
+                         "your positions and the credit-spending endpoints on "
+                         "the network for anyone to use.")
+    ap.add_argument("--rotate-token", action="store_true",
+                    help="mint a new token, unpairing every device")
     args = ap.parse_args()
+
+    # Auth follows the bind address, so exposing the UI cannot silently skip
+    # it. --no-auth is the only way past, and it says what it costs.
+    AUTH = lanauth.Auth(args.host, enabled=False if args.no_auth else None)
+    if args.rotate_token:
+        AUTH.rotate()
+        print("[auth] token rotated; every paired device must scan again")
 
     stop = threading.Event()
     t = threading.Thread(target=_worker, args=(stop,), daemon=True)
     t.start()
     threading.Thread(target=_flusher, args=(stop,), daemon=True,
                      name="quote-flush").start()
-    with Server((HOST, args.port), Handler) as srv:
-        print(f"slip monitor -> http://{HOST}:{args.port}")
+    with Server((args.host, args.port), Handler) as srv:
+        print(lanauth.banner(args.port, args.host, AUTH))
         print("keep `python -m prediction.pickem_bridge` running alongside this.")
         print("Ctrl-C to stop.")
         try:

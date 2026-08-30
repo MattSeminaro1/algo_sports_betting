@@ -14,6 +14,30 @@ then open <http://127.0.0.1:8789>. **Run the UI from the repo root** — startin
 it from another directory is what produced a misleading "no ParlayAPI key"
 error, since the config path is resolved relative to the module, not the CWD.
 
+## Reaching it from a phone
+
+```
+python -m prediction.pickem_ui --host 0.0.0.0
+```
+
+The console prints a QR code; scanning it pairs the phone. **Binding anything
+but loopback turns token auth on automatically** — the UI shows open positions
+and computed edges, and `/api/refresh_all` spends credits, so an unauthenticated
+LAN bind hands both to anything on the network, guest wifi included.
+
+The token rides in the URL the QR encodes, is swapped for a cookie on first
+contact and redirected away, so it does not linger in history or autocomplete.
+It persists in `data/.ui_token`, so a restart does not mean re-scanning;
+`--rotate-token` invalidates every paired device. `--no-auth` exists and says
+what it costs.
+
+The bridge on 8788 stays on loopback: the extension runs on this machine, so it
+never needs to be exposed.
+
+This is one bearer token over plain HTTP. It stops a housemate, a guest and a
+port scan. For access from outside the LAN use Tailscale rather than forwarding
+a port.
+
 ---
 
 ## Four moving parts
