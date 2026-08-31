@@ -105,6 +105,65 @@ def find_transactions(sc: PrizePicksScraper) -> tuple[str | None, list[dict]]:
     return None, []
 
 
+TXN_PAGE = "https://app.prizepicks.com/transaction-log"
+
+
+def discover_transactions(sc: PrizePicksScraper,
+                          settle_ms: int = 6000) -> tuple[str | None, list[dict]]:
+    """Open the transaction-log page and watch what it fetches.
+
+    Guessing endpoint names was the wrong tool -- eight candidates all missed.
+    The page itself knows the answer: whatever URL it calls to fill the table
+    IS the endpoint. So navigate there, record every api.prizepicks.com
+    response the app makes, and keep the one that comes back as a list.
+
+    This is the same method that found /users/current and /v1/entries, just
+    driven from here instead of waiting for the browser extension to happen to
+    capture it.
+    """
+    seen: list[str] = []
+    page = sc.page
+
+    def on_response(resp):
+        try:
+            if "prizepicks.com" in resp.url and "/js/" not in resp.url:
+                seen.append(resp.url)
+        except Exception:  # noqa: BLE001 -- a listener must never raise
+            pass
+
+    page.on("response", on_response)
+    try:
+        page.goto(TXN_PAGE, wait_until="domcontentloaded")
+        page.wait_for_timeout(settle_ms)
+    except Exception as e:  # noqa: BLE001
+        print(f"  navigation to the transaction log failed: "
+              f"{type(e).__name__}: {str(e)[:90]}")
+    finally:
+        page.remove_listener("response", on_response)
+
+    api = [u for u in dict.fromkeys(seen) if "api.prizepicks.com" in u]
+    print(f"  page made {len(api)} API call(s):")
+    for u in api:
+        print(f"    {u[:110]}")
+
+    # Re-fetch rather than reading the response bodies in the listener: bodies
+    # can already be gone by the time we look, and an authenticated GET through
+    # the page is the mechanism the rest of this module uses anyway.
+    for u in api:
+        if not any(w in u.lower() for w in
+                   ("transact", "wallet", "payment", "ledger", "activity",
+                    "deposit", "withdraw")):
+            continue
+        try:
+            payload = sc.get_json(u)
+        except ScrapeError:
+            continue
+        data = payload.get("data")
+        if isinstance(data, list) and data:
+            return u, data
+    return None, []
+
+
 def poll(headless: bool = False, with_entries: bool = True) -> dict:
     """One pass: balances and entries into the store. Returns a summary."""
     res: dict = {}
@@ -141,17 +200,22 @@ def poll(headless: bool = False, with_entries: bool = True) -> dict:
             res["entries_fetched"] = len(entries)
             res["entries_written"] = accountstore.record_entries(entries)
 
+        # Named guesses first because they cost one cheap GET each; if none
+        # answers, ask the page itself, which cannot be wrong about the URL it
+        # uses to fill its own table.
         url, rows = find_transactions(sc)
+        if not url:
+            url, rows = discover_transactions(sc)
         if url:
             res["transactions_url"] = url
             res["transactions_written"] = accountstore.record_transactions(rows)
         else:
             res["transactions_url"] = None
             res["transactions_note"] = (
-                "no transactions endpoint found among the candidates. Open your "
-                "cashier / transaction history page once in Chrome with the "
-                "extension running, then check data/pickem_capture for the real "
-                "URL -- that is how /users/current and /v1/entries were found.")
+                "no transactions endpoint answered, and the transaction-log "
+                "page made no matching API call -- it may render server-side "
+                "or use a name none of the keywords match. The call list "
+                "printed above is the place to look.")
     return res
 
 
@@ -193,11 +257,67 @@ def login(wait_minutes: float = 5.0) -> bool:
         return False
 
 
+def discover(wait_minutes: float = 5.0) -> bool:
+    """Sign in if needed, then find the transaction-log's data source.
+
+    One window for both steps: discovery needs a signed-in session, and asking
+    for a separate --login run first would mean opening Chrome twice for what
+    is one sitting at the keyboard.
+    """
+    import time as _t
+
+    from batch_pickem.prizepicks import APP_URL
+
+    with PrizePicksScraper(headless=False) as sc:
+        sc.warm_up()
+        signed_in = False
+        try:
+            signed_in = bool((sc.get_json(USERS_URL).get("data") or {})
+                             .get("attributes"))
+        except ScrapeError:
+            pass
+
+        if not signed_in:
+            sc.page.goto(APP_URL + "login", wait_until="domcontentloaded")
+            print("Not signed in. Sign in in the Chrome window that just opened;")
+            print(f"this waits up to {wait_minutes:.0f} minutes, then continues "
+                  f"automatically.")
+            deadline = _t.time() + wait_minutes * 60
+            while _t.time() < deadline:
+                _t.sleep(5)
+                try:
+                    if (sc.get_json(USERS_URL).get("data") or {}).get("attributes"):
+                        signed_in = True
+                        break
+                except ScrapeError:
+                    continue
+            if not signed_in:
+                print("timed out waiting for a sign-in; nothing was changed")
+                return False
+            print("signed in — profile saved")
+
+        print(f"opening {TXN_PAGE} and watching what it fetches…")
+        url, rows = discover_transactions(sc)
+        if not url:
+            print("\nNo API call on that page returned a list of transactions.")
+            print("The call list above is the place to look; if the table is "
+                  "rendered server-side there may be no JSON endpoint at all.")
+            return False
+        n = accountstore.record_transactions(rows)
+        print(f"\nFOUND: {url}")
+        print(f"stored {n} transaction(s)")
+        print(json.dumps(accountstore.performance("all"), indent=2, default=str))
+        return True
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="poll the PrizePicks account")
     ap.add_argument("--login", action="store_true",
                     help="one-time: open Chrome so you can sign in, then save "
                          "the session into the persistent profile")
+    ap.add_argument("--discover", action="store_true",
+                    help="sign in if needed, then open the transaction-log "
+                         "page and report which API call fills it")
     ap.add_argument("--headless", action="store_true",
                     help="headless draws a DataDome captcha and poisons the "
                          "trusted profile; it uses a throwaway one instead")
@@ -212,6 +332,8 @@ def main() -> None:
         return
     if args.login:
         raise SystemExit(0 if login() else 1)
+    if args.discover:
+        raise SystemExit(0 if discover() else 1)
     try:
         res = poll(headless=args.headless, with_entries=not args.no_entries)
     except NotSignedIn as e:
