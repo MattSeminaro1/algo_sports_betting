@@ -425,8 +425,22 @@ def _mk_slip(kind: str, legs: list[Leg], lift: float, mult: float, note: str) ->
     )
 
 
-def recommend(date: str | None = None, top: int = 5) -> list[Slip]:
+def recommend(date: str | None = None, top: int = 5,
+              in_slate=None) -> list[Slip]:
+    """`in_slate` (legs -> legs) narrows the pool before anything is built.
+
+    The matched file carries no start times, so the caller -- which has the
+    board -- is the only place that can tell a tonight leg from a game weeks
+    out. daily.py passes its slate filter here; without it, NFL Week 1 lines
+    posted in August out-price every real leg and end up in every entry.
+    """
     legs = load_legs()
+    if in_slate is not None:
+        n_all = len(legs)
+        legs = in_slate(legs)
+        if len(legs) < n_all:
+            print(f"Dropped {n_all - len(legs)} leg(s) whose games fall outside "
+                  f"the current slate (future-week board postings)")
     print(f"Usable legs (standard, line-matched, book>={MIN_LEG_PROB}): {len(legs)}")
     by_league: dict[str, list[Leg]] = {}
     for l in legs:

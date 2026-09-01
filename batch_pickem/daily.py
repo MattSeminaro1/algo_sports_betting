@@ -192,6 +192,41 @@ def _tonight_cutoff():
     return _local_midnight(1)
 
 
+def _slate_cutoff():
+    """Games starting at/after this belong to a FUTURE slate, not this one.
+
+    The board carries props for games weeks out -- NFL Week 1 lines sit on it
+    from August -- and until this existed nothing bounded how far AHEAD a leg
+    could be. Only flashes were checked (_flash_reject_reason); everything else
+    was gated solely on 'has it started yet'. On 2026-09-01 that put UNDER Tre'
+    Harris and UNDER Carnell Tate, both Sept-14 games, into every top play: they
+    were the highest-probability legs on the board, so they became the partner
+    for all three flashes at once. Such an entry ties the money up for two
+    weeks, and a same-slate pair's measured lift says nothing about it.
+    """
+    return _local_midnight(2)
+
+
+def _in_slate(legs: list) -> list:
+    """Legs whose game falls inside the current slate (see _slate_cutoff).
+
+    A leg with no start time on the board is KEPT here -- _apply_locks already
+    drops it, with a reason that names the player, and duplicating that rule
+    here would only make the drop harder to explain.
+    """
+    smap = _start_map()
+    if not smap:            # empty map = board has no start times; see
+        return legs         # _apply_locks -- don't filter on nothing
+    cutoff = _slate_cutoff()
+    out = []
+    for l in legs:
+        t = smap.get(name_key(l.player))
+        if t is not None and t >= cutoff:
+            continue
+        out.append(l)
+    return out
+
+
 def _apply_locks(tonight_only: bool = False) -> None:
     """Drop already-locked plays and annotate the rest with minutes-to-lock.
 
@@ -211,6 +246,7 @@ def _apply_locks(tonight_only: bool = False) -> None:
         return
     now = datetime.datetime.now(datetime.timezone.utc)
     cutoff = _tonight_cutoff() if tonight_only else None
+    slate = _slate_cutoff()
     reasons: dict[str, int] = {}
     survivors = []
     for p in _PLAYS:
@@ -231,6 +267,12 @@ def _apply_locks(tonight_only: bool = False) -> None:
             if mins <= 1:                       # already locked -> unplaceable
                 _bump(reasons, "already locked (earliest leg started)")
                 continue
+            latest = max(starts)
+            if latest >= slate:                 # a future slate -> not today's
+                _bump(reasons, f"leg starts "
+                      f"{latest.astimezone().strftime('%b %d')}, outside the "
+                      f"current slate")
+                continue
             if cutoff and earliest >= cutoff:   # starts after tonight -> skip
                 _bump(reasons, "starts after tonight (--tonight)")
                 continue
@@ -245,14 +287,17 @@ def _bump(counts: dict[str, int], key: str) -> None:
 
 
 def _leg_placeable(player: str, smap: dict, now) -> bool:
-    """True when a leg on `player` can still be tapped into the app.
+    """True when a leg on `player` can still be tapped into THIS slate.
 
-    Deliberately mirrors _apply_locks' rule (missing from the board, or the
-    game already started), so a lineup ranked with this cannot be deleted
-    later for a reason that was visible while ranking.
+    Deliberately mirrors _apply_locks' rule (missing from the board, the game
+    already started, or the game belongs to a future slate), so a lineup ranked
+    with this cannot be deleted later for a reason that was visible while
+    ranking.
     """
     t = smap.get(name_key(player))
     if t is None:                     # not on today's board -> nothing to tap
+        return False
+    if t >= _slate_cutoff():          # weeks out -- see _slate_cutoff
         return False
     return (t - now).total_seconds() / 60.0 > 1
 
@@ -436,7 +481,9 @@ def _third_leg_pool(date: str) -> list:
     if "legs" not in _POOL_CACHE:
         book = _fresh_book_legs()
         model = _model_legs(date) if not book else []
-        _POOL_CACHE["legs"] = book + model
+        # Slate-filtered here rather than at each call site: a completion leg
+        # from a game two weeks out locks up the whole entry (see _slate_cutoff).
+        _POOL_CACHE["legs"] = _in_slate(book + model)
     return _POOL_CACHE["legs"]
 
 
@@ -451,7 +498,7 @@ def section_edges() -> str:
                 f"  Re-run without --free to refresh it (costs Odds API quota).")
     buf = io.StringIO()
     with redirect_stdout(buf):
-        recs = corr_bets.recommend()
+        recs = corr_bets.recommend(in_slate=_in_slate)
         kinds = {"same_game_2": "SAME-GAME CORRELATED 2-PICKS",
                  "team_stack_3": "TEAM-STACK 3-PICKS",
                  "cross_game_2": "CROSS-GAME MISPRICING 2-PICKS"}
@@ -829,7 +876,7 @@ def _flash_reject_reason(r: dict) -> str:
     now = datetime.datetime.now(datetime.timezone.utc)
     if (t - now).total_seconds() <= 60:
         return f"{who}: already locked"
-    if t >= _local_midnight(2):
+    if t >= _slate_cutoff():
         return (f"{who}: starts {t.astimezone().strftime('%b %d')}, "
                 f"outside the current slate")
     return ""
@@ -972,6 +1019,15 @@ def section_promos(date: str) -> str:
         now = datetime.datetime.now(datetime.timezone.utc)
         book_legs = [l for l in book_legs if _leg_placeable(l.player, smap, now)]
 
+    # Partners already spent on an earlier flash's lineup. Every flash used to
+    # be built from the same pool independently, so they all picked the SAME
+    # best one or two partners -- and _dedupe_plays, which forbids two entries
+    # sharing a player, then kept only the highest-EV flash and silently
+    # dropped the rest. On 2026-09-01 that lost the Coco Gauff promo (Total
+    # Games 17.5 -> 14.5, +55.9% EV) and the Gerrit Cole one: both were built
+    # on the same two partners as the Luzardo flash. Discounts are single-use
+    # and rare, so each one deserves a lineup it can actually be placed in.
+    used_partners: set[str] = set()
     for fl in flashes:
         name = fl["player_display_name"]
         league = fl.get("league")
@@ -1001,9 +1057,11 @@ def section_promos(date: str) -> str:
             return _app_leg(l.side, l.player, l.stat, l.line, l.team,
                             note=_third_leg_note(l))
 
-        # candidate partners: best available legs from another game
+        # candidate partners: best available legs from another game, minus the
+        # ones an earlier flash already claimed (see used_partners)
         partners = [l for l in book_legs
-                    if _eligible_third(l, team, [name])][:3]
+                    if _eligible_third(l, team, [name])
+                    and l.player not in used_partners][:3]
         goblin_p2 = IMPLIED_GOBLIN_PROB_2PICK
         goblin_p3 = IMPLIED_GOBLIN_PROB_3PICK
         cands = []  # (ev, j, mult, display_legs, app_legs, players)
@@ -1053,6 +1111,7 @@ def section_promos(date: str) -> str:
                 legs=app_legs, players=players, confidence=conf,
                 flash_player=name,  # promo entries are built on this flash leg
                 note=f"needs app payout >= {1/j:.2f}x"))
+            used_partners.update(pl for pl in players if pl != name)
     lines.append("\n  NOTE: goblin probabilities are payout-ratio-implied "
                  f"({IMPLIED_GOBLIN_PROB_2PICK}/{IMPLIED_GOBLIN_PROB_3PICK}); "
                  "verify the app's displayed multiplier matches 2x / 3.5x before betting.")
