@@ -1786,6 +1786,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 from shared import jobs
                 n = int(self.headers.get("Content-Length") or 0)
                 body = json.loads(self.rfile.read(n) or b"{}")
+                kind = str(body.get("kind") or "instruct")
+                if kind == "restart":
+                    # Text is required by the queue and irrelevant here, so it
+                    # carries the reason rather than an instruction.
+                    jid = jobs.enqueue("restart the daemon", source="ui",
+                                       kind="restart")
+                    return self._json({"ok": True, "id": jid})
                 jid = jobs.enqueue(str(body.get("text", "")), source="ui")
                 return self._json({"ok": True, "id": jid})
             except ValueError as e:

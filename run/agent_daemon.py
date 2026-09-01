@@ -40,6 +40,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import json
+import os
 import subprocess
 import sys
 import time
@@ -266,9 +267,42 @@ def run_instruction(text: str) -> dict:
     push = git("push", "origin", "main", timeout=300)
     pushed = push.returncode == 0
     log(f"instruction committed {sha}; push {'ok' if pushed else 'FAILED'}")
+    # The diff is what makes the page reviewable rather than just a receipt.
+    # Capped: a large refactor would otherwise put a megabyte of patch into a
+    # row the phone has to render.
+    stat = git("show", "--stat", "--format=", sha).stdout.strip()
+    patch = git("show", "--format=", sha).stdout
     return {"ok": True, "sha": sha, "pushed": pushed, "files": changed,
-            "said": said,
+            "said": said, "stat": stat[:4000], "patch": patch[:20000],
+            "patch_truncated": len(patch) > 20000,
+            "restart_needed": _needs_restart(changed),
             "push_err": "" if pushed else (push.stderr or "")[-300:]}
+
+
+# Files whose contents this process is already holding in memory. A patch to
+# any of them changes nothing until the process is replaced.
+_SELF_PREFIXES = ("run/agent_daemon.py", "run/watchdog.py", "shared/notify.py",
+                  "shared/jobs.py", "shared/db.py", "shared/config.py")
+
+
+def _needs_restart(files: list[str]) -> bool:
+    return any(f.replace("\\", "/").startswith(_SELF_PREFIXES) for f in files)
+
+
+def restart_self() -> None:
+    """Replace this process with a fresh one running the code on disk.
+
+    The daemon can patch its own source, and then goes on running the version
+    it started with -- which is the single most confusing failure this thing
+    has: an instruction reports success, and the behaviour it changed does not
+    change. Anyone watching concludes the agent lied.
+
+    execv rather than spawn-and-exit so the PID, the console and any scheduled
+    task watching this process all survive the swap.
+    """
+    log("restarting to pick up patched code…")
+    sys.stdout.flush()
+    os.execv(sys.executable, [sys.executable, "-m", "run.agent_daemon"])
 
 
 def job_worker(stop) -> None:
@@ -290,6 +324,15 @@ def job_worker(stop) -> None:
         if not job:
             continue
         log(f"JOB {job['id']} from {job.get('source')}: {job['text'][:100]}")
+        if job.get("kind") == "restart":
+            # A control job, not an instruction: nothing to patch, so it is
+            # recorded as done BEFORE the process is replaced. Marking it after
+            # would be marking it in a process that no longer exists.
+            jobs.finish(job["id"], True, {"ok": True, "note": "restarted"})
+            notify.push("Daemon restarting", "picked up code on disk",
+                        tags="arrows_counterclockwise")
+            restart_self()
+            return
         try:
             r = run_instruction(job["text"])
         except Exception as e:  # noqa: BLE001 -- a bad job must not kill the worker
@@ -302,11 +345,17 @@ def job_worker(stop) -> None:
             notify.push(
                 f"Done: {job['text'][:60]}",
                 f"committed {r['sha']}, pushed={r.get('pushed')}\n"
-                f"{', '.join(r.get('files') or [])[:300]}",
+                f"{', '.join(r.get('files') or [])[:300]}"
+                + ("\n\nrestarting to load the change"
+                   if r.get("restart_needed") else ""),
                 tags="robot",
                 actions=[{"label": "Revert",
                           "command": notify.make_command(
                               "revert", f"job{job['id']}", sha=r["sha"])}])
+            if r.get("restart_needed"):
+                # After the job is recorded and the push has gone out, so the
+                # swap cannot lose the result of the work that caused it.
+                restart_self()
         else:
             notify.push(f"Not done: {job['text'][:60]}",
                         f"{r.get('why')}\n\n{(r.get('said') or '')[-500:]}",
