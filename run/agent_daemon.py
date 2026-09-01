@@ -1,0 +1,337 @@
+"""Listen for signed commands from the phone and act on them.
+
+    python -m run.agent_daemon              # listen
+    python -m run.agent_daemon --once       # handle one command, then exit
+    python -m run.agent_daemon --self-test  # verify signing end to end, no network
+
+Pairs with run.watchdog, which sends the notification carrying the buttons.
+Tapping one publishes a signed command to the command topic; this subscribes to
+that topic and does the work.
+
+RUN IT IN AN INTERACTIVE SESSION. The daily scrape drives a HEADED Chrome to
+clear DataDome, so a daemon running as a service or as SYSTEM cannot re-run the
+batch -- and worse, a headless-looking visit poisons .browser_profile for the
+next real run. run_daily.cmd says the same thing for the same reason.
+
+WHAT IT WILL DO WITHOUT ASKING
+------------------------------
+Configured for full auto by the repo owner, with the trade understood: on
+`autofix` this invokes Claude with permissions bypassed, lets it patch the
+working tree, commits to main and pushes. There is no human review step.
+
+Two rails that do not weaken that, and are the difference between full auto
+that works and full auto that ships broken code at 2am:
+
+  * A PATCH MUST PROVE ITSELF. The failing command is re-run after the patch,
+    and a patch that does not turn a failure into a success is never committed
+    to main -- it is parked on an `autofix-failed/` branch and main is reset,
+    so the attempt is preserved for reading without the next scheduled run
+    inheriting it.
+  * EVERY AUTO-COMMIT IS ONE TAP FROM GONE. The success notification carries a
+    signed Revert button, so undoing it does not require finding a laptop.
+
+Every command received and every action taken is appended to
+data/logs/agent_daemon.log, which is the only record of what changed while
+nobody was watching.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from shared import notify
+
+ROOT = Path(__file__).resolve().parent.parent
+LOG = ROOT / "data" / "logs" / "agent_daemon.log"
+GIT = ROOT / ".tools" / "mingit" / "cmd" / "git.exe"
+CLAUDE = Path.home() / ".local" / "bin" / "claude.exe"
+
+# The commands a target maps to. Nothing else is runnable: the daemon dispatches
+# from this table rather than from anything in the message, so a command can
+# only ever select one of these, never supply a shell string of its own.
+TARGETS = {
+    "scan": {
+        "cmd": [str(ROOT / "run_daily.cmd")],
+        "label": "daily scan",
+        "timeout": 45 * 60,
+        # ~24 ParlayAPI credits against 1000/month. Said out loud in the reply
+        # so a habit of tapping Re-run does not quietly drain the quota.
+        "cost": "~24 ParlayAPI credits",
+    },
+    "settle": {
+        "cmd": [str(ROOT / ".venv" / "Scripts" / "python.exe"), "-u",
+                "-m", "batch_pickem.settle_board", "--days", "5", "--save"],
+        "label": "settlement grading",
+        "timeout": 20 * 60,
+        "cost": "free (Kalshi settlement)",
+    },
+}
+
+
+def log(msg: str) -> None:
+    line = f"{datetime.datetime.now():%Y-%m-%d %H:%M:%S}  {msg}"
+    print(line, flush=True)
+    LOG.parent.mkdir(parents=True, exist_ok=True)
+    with LOG.open("a", encoding="utf-8") as fh:
+        fh.write(line + "\n")
+
+
+def git(*args, timeout: int = 120) -> subprocess.CompletedProcess:
+    exe = str(GIT) if GIT.exists() else "git"
+    return subprocess.run([exe, *args], cwd=ROOT, capture_output=True,
+                          text=True, timeout=timeout)
+
+
+def run_target(target: str) -> tuple[bool, str]:
+    """Run one known command. Returns (ok, tail of output)."""
+    t = TARGETS.get(target)
+    if not t:
+        return False, f"unknown target {target!r}"
+    log(f"running {t['label']}: {' '.join(t['cmd'][:2])} …")
+    try:
+        p = subprocess.run(t["cmd"], cwd=ROOT, capture_output=True, text=True,
+                           timeout=t["timeout"])
+    except subprocess.TimeoutExpired:
+        return False, f"timed out after {t['timeout']//60} min"
+    out = (p.stdout or "") + (p.stderr or "")
+    tail = "\n".join(out.strip().splitlines()[-40:])
+    return p.returncode == 0, tail
+
+
+def _dirty() -> bool:
+    return bool(git("status", "--porcelain").stdout.strip())
+
+
+def autofix(target: str, issue: str) -> dict:
+    """Re-run; if it fails, let Claude patch, prove the patch, then ship it."""
+    ok, tail = run_target(target)
+    if ok:
+        return {"ok": True, "fixed_by": "rerun", "tail": tail}
+
+    if not CLAUDE.exists():
+        return {"ok": False, "why": f"claude CLI not found at {CLAUDE}",
+                "tail": tail}
+    if _dirty():
+        # Refuse rather than sweep someone's work into an unattended commit.
+        return {"ok": False, "why": "working tree is dirty; refusing to patch "
+                                    "on top of uncommitted changes", "tail": tail}
+
+    before = git("rev-parse", "HEAD").stdout.strip()
+    prompt = (
+        f"The scheduled task '{target}' is failing and this is unattended: fix "
+        f"the root cause in this repository.\n\n"
+        f"Issue reported by the watchdog: {issue}\n\n"
+        f"Last 40 lines of the failing run:\n{tail}\n\n"
+        f"Constraints:\n"
+        f"- Change the minimum necessary to fix the failure.\n"
+        f"- Do NOT commit, push, or run git. The caller handles that.\n"
+        f"- Do NOT weaken or delete a check to make an error go away.\n"
+        f"- If the cause is environmental (no disk, no network, expired "
+        f"credentials, exhausted quota) make NO code change at all and say so.\n"
+    )
+    log(f"invoking claude to patch: {issue}")
+    try:
+        p = subprocess.run(
+            [str(CLAUDE), "-p", prompt, "--dangerously-skip-permissions"],
+            cwd=ROOT, capture_output=True, text=True, timeout=25 * 60)
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "why": "claude timed out after 25 min", "tail": tail}
+    said = (p.stdout or "").strip()[-1200:]
+
+    if not _dirty():
+        return {"ok": False, "why": "no code change was made", "said": said,
+                "tail": tail}
+
+    # The patch has to prove itself against the thing that was broken.
+    ok2, tail2 = run_target(target)
+    if not ok2:
+        stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        branch = f"autofix-failed/{issue}-{stamp}"
+        git("checkout", "-b", branch)
+        git("add", "-A")
+        git("commit", "-m", f"[auto] FAILED autofix attempt for {issue}\n\n"
+                            f"Did not fix the failure; parked for review.\n"
+                            f"Kept off main deliberately.")
+        git("checkout", "main")
+        git("reset", "--hard", before)
+        log(f"patch did not fix it; parked on {branch}, main reset")
+        return {"ok": False, "why": "patch did not fix the failure",
+                "branch": branch, "said": said, "tail": tail2}
+
+    git("add", "-A")
+    git("commit", "-m",
+        f"[auto] fix {issue}\n\n"
+        f"Patched unattended by run.agent_daemon after '{target}' failed and a "
+        f"plain re-run did not help. Verified by re-running '{target}' to "
+        f"success before commit.\n\n"
+        f"NOT REVIEWED BY A HUMAN.")
+    sha = git("rev-parse", "--short", "HEAD").stdout.strip()
+    push = git("push", "origin", "main", timeout=300)
+    pushed = push.returncode == 0
+    log(f"committed {sha}; push {'ok' if pushed else 'FAILED'}")
+    return {"ok": True, "fixed_by": "patch", "sha": sha, "pushed": pushed,
+            "said": said, "tail": tail2,
+            "push_err": "" if pushed else (push.stderr or "")[-300:]}
+
+
+def revert(sha: str) -> dict:
+    if not sha or not sha.isalnum():
+        return {"ok": False, "why": "bad sha"}
+    if _dirty():
+        return {"ok": False, "why": "working tree dirty; not reverting"}
+    r = git("revert", "--no-edit", sha)
+    if r.returncode != 0:
+        return {"ok": False, "why": (r.stderr or "")[-300:]}
+    push = git("push", "origin", "main", timeout=300)
+    return {"ok": True, "pushed": push.returncode == 0,
+            "sha": git("rev-parse", "--short", "HEAD").stdout.strip()}
+
+
+def handle(payload: dict) -> None:
+    action = payload.get("action")
+    target = payload.get("target", "")
+    issue = payload.get("issue", "?")
+    log(f"COMMAND action={action} target={target} issue={issue}")
+
+    if action == "revert":
+        r = revert(payload.get("sha", ""))
+        notify.push("Revert " + ("done" if r["ok"] else "failed"),
+                    json.dumps(r, indent=2)[:900],
+                    tags="leftwards_arrow_with_hook")
+        return
+
+    if action == "rerun":
+        cost = TARGETS.get(target, {}).get("cost", "?")
+        ok, tail = run_target(target)
+        notify.push(
+            f"{TARGETS.get(target, {}).get('label', target)}: "
+            f"{'fixed' if ok else 'still failing'}",
+            f"cost: {cost}\n\n{tail[-800:]}",
+            tags="white_check_mark" if ok else "x",
+            actions=([{"label": "Auto-fix",
+                       "command": notify.make_command("autofix", issue,
+                                                      target=target)}]
+                     if not ok else None))
+        return
+
+    if action == "autofix":
+        r = autofix(target, issue)
+        if r.get("ok") and r.get("fixed_by") == "patch":
+            notify.push(
+                f"Auto-patched and pushed: {r['sha']}",
+                f"{issue} was fixed by a code change nobody reviewed.\n"
+                f"pushed: {r.get('pushed')}\n\n{(r.get('said') or '')[-500:]}",
+                tags="robot",
+                actions=[{"label": "Revert",
+                          "command": notify.make_command("revert", issue,
+                                                         sha=r["sha"])}])
+        elif r.get("ok"):
+            notify.push(f"{issue}: fixed by re-run", r.get("tail", "")[-800:],
+                        tags="white_check_mark")
+        else:
+            notify.push(f"Auto-fix failed: {issue}",
+                        f"{r.get('why')}\n"
+                        f"{'parked on ' + r['branch'] if r.get('branch') else ''}"
+                        f"\n\n{(r.get('tail') or '')[-600:]}",
+                        tags="x", priority="high")
+        return
+
+    log(f"ignored unknown action {action!r}")
+
+
+def listen(once: bool = False) -> None:
+    """Subscribe to the command topic and handle what arrives."""
+    topic = notify.command_topic()
+    if not topic:
+        raise SystemExit("no ntfy_command_topic; run: "
+                         "python -m run.watchdog --setup")
+    url = f"{notify.BASE}/{topic}/json"
+    log(f"listening on ntfy topic {topic[:14]}… (ctrl-C to stop)")
+    from curl_cffi import requests as _rq
+
+    while True:
+        try:
+            # Long-lived streaming GET; ntfy emits one JSON object per line.
+            r = _rq.get(url, stream=True, timeout=None)
+            for line in r.iter_lines():
+                if not line:
+                    continue
+                try:
+                    msg = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if msg.get("event") != "message":
+                    continue          # open / keepalive frames
+                raw = notify.decode_body(msg.get("message", ""))
+                payload, why = notify.verify(raw)
+                if payload is None:
+                    # Logged, never acted on. On a public topic this is the
+                    # line between a notification and remote code execution.
+                    log(f"REFUSED a command: {why}")
+                    continue
+                handle(payload)
+                if once:
+                    return
+        except KeyboardInterrupt:
+            log("stopped")
+            return
+        except Exception as e:  # noqa: BLE001 -- reconnect, never die
+            log(f"stream error ({type(e).__name__}: {str(e)[:90]}); "
+                f"reconnecting in 10s")
+            time.sleep(10)
+
+
+def self_test() -> bool:
+    """Prove the signing rules hold, without touching the network."""
+    ok = True
+
+    def check(name, cond):
+        nonlocal ok
+        print(f"  {'PASS' if cond else 'FAIL'}  {name}")
+        ok = ok and bool(cond)
+
+    good = notify.make_command("rerun", "settlement_stale", target="settle")
+    p, why = notify.verify(good)
+    check("a freshly signed command verifies", p is not None and why == "ok")
+    p2, why2 = notify.verify(good)
+    check(f"the same command is refused twice ({why2})", p2 is None)
+
+    tampered = json.loads(good)
+    tampered["payload"]["target"] = "scan"
+    p3, why3 = notify.verify(json.dumps(tampered))
+    check(f"altering the target breaks the signature ({why3})", p3 is None)
+
+    p4, why4 = notify.verify('{"payload":{"action":"rerun"},"sig":"x"}')
+    check(f"an unsigned command is refused ({why4})", p4 is None)
+
+    old = notify.sign({"action": "rerun", "issue": "x", "target": "settle",
+                       "ts": time.time() - notify.MAX_AGE_S - 60,
+                       "nonce": "stale-test-nonce"})
+    p5, why5 = notify.verify(old)
+    check(f"an expired command is refused ({why5})", p5 is None)
+
+    b = notify.decode_body(__import__("base64").urlsafe_b64encode(
+        good.encode()).decode())
+    check("base64 action-button bodies round-trip", b == good)
+    return ok
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="act on signed phone commands")
+    ap.add_argument("--once", action="store_true")
+    ap.add_argument("--self-test", action="store_true")
+    args = ap.parse_args()
+    if args.self_test:
+        raise SystemExit(0 if self_test() else 1)
+    listen(once=args.once)
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
+    main()

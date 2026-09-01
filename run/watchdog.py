@@ -1,0 +1,251 @@
+"""Notice when the pipeline has gone quiet, and offer a one-tap fix.
+
+    python -m run.watchdog              # check, alert if anything is wrong
+    python -m run.watchdog --dry-run    # print findings, send nothing
+    python -m run.watchdog --force      # alert even when everything is fine
+
+Run it from Task Scheduler an hour or so after the daily batch, and again in
+the morning. Each finding becomes an ntfy notification carrying a signed
+button; tapping it publishes a command that run.agent_daemon acts on.
+
+WHY A SEPARATE PROCESS FROM daily.py
+------------------------------------
+The most valuable check is "the batch did not run at all", and a check living
+inside the batch cannot make it. daily.py exiting 0 today while settlement had
+not run for four days is the same blind spot in miniature: a process reports on
+what it did, never on what nobody did.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from shared import notify
+
+ROOT = Path(__file__).resolve().parent.parent
+DATA = ROOT / "data"
+LOGS = DATA / "logs"
+TASK_NAME = "PrizePicks Daily 5PM CT"
+
+# Settlement grades yesterday's board, so a day plus a margin is normal and two
+# days is not. 36h catches a miss without paging on a late run.
+SETTLE_MAX_H = 36.0
+# The board is rewritten by the 5PM batch. Past this it has missed a run.
+BOARD_MAX_H = 26.0
+# Below this many ParlayAPI credits a full run cannot be completed.
+CREDITS_FLOOR = 60
+
+
+def _age_h(p: Path) -> float | None:
+    if not p.exists():
+        return None
+    return (time.time() - p.stat().st_mtime) / 3600.0
+
+
+def check_settlement() -> dict | None:
+    age = _age_h(DATA / "settled_legs.jsonl")
+    if age is None:
+        return {"issue": "settlement_missing", "action": "settle",
+                "title": "Settlement has never run",
+                "body": "data/settled_legs.jsonl does not exist. Nothing is "
+                        "measuring whether the picks land."}
+    if age > SETTLE_MAX_H:
+        return {"issue": "settlement_stale", "action": "settle",
+                "title": f"Settlement {age/24:.1f} days stale",
+                "body": (f"settled_legs.jsonl last written {age:.0f}h ago "
+                         f"(limit {SETTLE_MAX_H:.0f}h). Without it there is no "
+                         f"measured hit rate, so every EV number is unchecked.")}
+    return None
+
+
+def check_board() -> dict | None:
+    age = _age_h(DATA / "board_latest.jsonl")
+    if age is None:
+        return {"issue": "board_missing", "action": "scan",
+                "title": "No board on disk",
+                "body": "data/board_latest.jsonl is missing entirely."}
+    if age > BOARD_MAX_H:
+        return {"issue": "board_stale", "action": "scan",
+                "title": f"Board {age:.0f}h stale",
+                "body": (f"board_latest.jsonl is {age:.0f}h old (limit "
+                         f"{BOARD_MAX_H:.0f}h), so the batch has missed at "
+                         f"least one run.")}
+    return None
+
+
+def check_task_ran() -> dict | None:
+    """Did the scheduled task actually fire, and did it succeed?
+
+    The failure nothing else can see: a sleeping machine, a disabled task or a
+    reboot leaves no log to be stale-checked, because no process ran to write
+    one.
+    """
+    try:
+        out = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+             f"$t = Get-ScheduledTask -TaskName '{TASK_NAME}' "
+             f"-ErrorAction Stop | Get-ScheduledTaskInfo; "
+             f"@{{last=$t.LastRunTime.ToString('o'); "
+             f"result=$t.LastTaskResult}} | ConvertTo-Json -Compress"],
+            capture_output=True, text=True, timeout=60)
+        info = json.loads(out.stdout.strip())
+    except Exception as e:  # noqa: BLE001
+        return {"issue": "task_unknown", "action": "none",
+                "title": "Cannot read the scheduled task",
+                "body": f"{type(e).__name__}: {str(e)[:120]}"}
+
+    last = datetime.datetime.fromisoformat(info["last"])
+    if last.tzinfo is not None:
+        last = last.astimezone().replace(tzinfo=None)
+    age_h = (datetime.datetime.now() - last).total_seconds() / 3600.0
+    if age_h > BOARD_MAX_H:
+        return {"issue": "task_not_run", "action": "scan",
+                "title": f"Batch has not run in {age_h:.0f}h",
+                "body": (f"'{TASK_NAME}' last ran {last:%Y-%m-%d %H:%M}. The "
+                         f"machine may have been asleep or the task disabled.")}
+    if info.get("result") not in (0, None):
+        return {"issue": "task_failed", "action": "scan",
+                "title": f"Batch exited {info['result']}",
+                "body": (f"'{TASK_NAME}' ran {last:%Y-%m-%d %H:%M} and failed "
+                         f"with code {info['result']}.")}
+    return None
+
+
+def check_credits() -> dict | None:
+    """ParlayAPI quota, so a run does not silently produce nothing."""
+    try:
+        from shared.feeds.parlayapi import ParlayClient
+        c = ParlayClient()
+        left = getattr(c, "quota_remaining", None)
+        if callable(left):
+            left = left()
+    except Exception as e:  # noqa: BLE001
+        return {"issue": "credits_unknown", "action": "none",
+                "title": "Cannot read the ParlayAPI quota",
+                "body": f"{type(e).__name__}: {str(e)[:120]}"}
+    if left is None:
+        return None                      # nothing reported; not a finding
+    if left < CREDITS_FLOOR:
+        return {"issue": "credits_low", "action": "none",
+                "title": f"ParlayAPI credits low: {left}",
+                "body": (f"{left} credits left, below the {CREDITS_FLOOR} a "
+                         f"full run needs. A run will refuse or produce a "
+                         f"partial board.")}
+    return None
+
+
+CHECKS = (check_task_ran, check_board, check_settlement, check_credits)
+
+
+def run_checks() -> list[dict]:
+    found = []
+    for fn in CHECKS:
+        try:
+            r = fn()
+        except Exception as e:  # noqa: BLE001 -- one bad check must not hide the rest
+            r = {"issue": f"{fn.__name__}_error", "action": "none",
+                 "title": f"{fn.__name__} raised",
+                 "body": f"{type(e).__name__}: {str(e)[:140]}"}
+        if r:
+            found.append(r)
+    return found
+
+
+def alert(f: dict, dry: bool = False) -> bool:
+    actions = []
+    if f["action"] != "none":
+        # Two buttons: fix it, or fix it and let the agent patch code if the
+        # plain re-run fails again. Both are signed, single-use and expire.
+        #
+        # An unconfigured secret costs the BUTTONS, never the ALERT. Losing the
+        # notification because the convenience half is unset would turn a setup
+        # gap into exactly the silence this whole module exists to break.
+        try:
+            actions = [
+                {"label": "Re-run",
+                 "command": notify.make_command("rerun", f["issue"],
+                                                target=f["action"])},
+                {"label": "Auto-fix",
+                 "command": notify.make_command("autofix", f["issue"],
+                                                target=f["action"])},
+            ]
+        except RuntimeError as e:
+            print(f"  (no action buttons: {e})")
+            f = {**f, "body": f["body"] + "\n\n[no fix button: "
+                                          "run `python -m run.watchdog --setup`]"}
+    if dry:
+        print(f"  [dry] {f['title']}")
+        print(f"        {f['body']}")
+        print(f"        buttons: {[a['label'] for a in actions] or 'none'}")
+        return True
+    return notify.push(f["title"], f["body"], actions=actions,
+                       priority="high", tags="rotating_light")
+
+
+def setup() -> None:
+    """Generate the command topic and signing secret into config.local.json.
+
+    Both are random. The topic is unguessable because ntfy.sh has no access
+    control and a memorable name would be a public inbox for the daemon; the
+    secret is what actually authorises a command, and never leaves this file.
+    """
+    import secrets as _s
+
+    from shared.config import _load_local
+    cfg_path = ROOT / "config.local.json"
+    cfg = _load_local()
+    made = []
+    if not cfg.get("ntfy_command_topic"):
+        cfg["ntfy_command_topic"] = "algo-cmd-" + _s.token_urlsafe(18)
+        made.append("ntfy_command_topic")
+    if not cfg.get("ntfy_command_secret"):
+        cfg["ntfy_command_secret"] = _s.token_urlsafe(32)
+        made.append("ntfy_command_secret")
+    if not made:
+        print("already configured; delete the keys to regenerate")
+        return
+    cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+    print(f"wrote {', '.join(made)} to config.local.json (gitignored)")
+    print()
+    print("Do NOT subscribe your phone to the command topic -- it is the "
+          "daemon's inbox, not a feed.")
+    print("Alerts keep arriving on the existing ntfy_topic as before.")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="watch the batch pipeline")
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--setup", action="store_true",
+                    help="generate the command topic and signing secret")
+    ap.add_argument("--force", action="store_true",
+                    help="send an all-clear even when nothing is wrong")
+    args = ap.parse_args()
+
+    if args.setup:
+        return setup()
+
+    found = run_checks()
+    if not found:
+        print("all checks pass")
+        if args.force:
+            alert({"issue": "ok", "action": "none", "title": "All clear",
+                   "body": "board fresh, settlement current, batch ran, "
+                           "credits fine."}, args.dry_run)
+        return
+
+    print(f"{len(found)} finding(s):")
+    for f in found:
+        print(f"  {f['issue']}: {f['title']}")
+        alert(f, args.dry_run)
+    raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
+    main()
