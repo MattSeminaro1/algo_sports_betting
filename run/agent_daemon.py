@@ -433,8 +433,18 @@ def listen(once: bool = False) -> None:
     if not topic:
         raise SystemExit("no ntfy_command_topic; run: "
                          "python -m run.watchdog --setup")
-    url = f"{notify.BASE}/{topic}/json"
-    log(f"listening on ntfy topic {topic[:14]}… (ctrl-C to stop)")
+    # `since` matters when the laptop was asleep or off. A bare /json stream
+    # delivers only what arrives while connected, so a button tapped while this
+    # was down vanished silently -- the phone showed the tap working and
+    # nothing ever ran.
+    #
+    # Replaying is safe precisely because commands expire: notify.verify
+    # refuses anything older than MAX_AGE_S, so the catch-up window is set to
+    # match. Older taps are still delivered, still refused, and now logged as
+    # expired rather than never seen at all.
+    since = f"{int(notify.MAX_AGE_S)}s"
+    url = f"{notify.BASE}/{topic}/json?since={since}"
+    log(f"listening on ntfy topic {topic[:14]}… (catch-up {since}, ctrl-C to stop)")
 
     # Typed instructions arrive through the database, not through ntfy -- see
     # shared/jobs.py for why a public topic is the wrong carrier for free text.
