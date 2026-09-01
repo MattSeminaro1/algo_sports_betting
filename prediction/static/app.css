@@ -61,6 +61,16 @@
            border:1px solid var(--line);color:var(--dim)}
   .chips a.on{color:var(--fg);border-color:var(--accent)}
   .note.warn{color:var(--warn)}
+  /* Ops instruction box. 16px on the textarea is deliberate: iOS Safari zooms
+     the whole page when a focused input is smaller, which on a phone reads as
+     the layout breaking on tap. */
+  textarea{width:100%;padding:10px;border-radius:8px;border:1px solid var(--line);
+           background:var(--bg);color:var(--fg);font:16px/1.4 inherit;resize:vertical}
+  .row{display:flex;align-items:center;gap:10px;margin-top:10px;flex-wrap:wrap}
+  button{padding:9px 16px;border-radius:8px;border:0;background:var(--accent);
+         color:#fff;font-weight:600;cursor:pointer;font-size:14px}
+  button:disabled{opacity:.5;cursor:default}
+  .empty.good{color:var(--good)}
   /* Touch targets: these pages are read on a phone now. */
   @media (max-width:560px){
     body{padding:12px}

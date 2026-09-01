@@ -180,6 +180,129 @@ def autofix(target: str, issue: str) -> dict:
             "push_err": "" if pushed else (push.stderr or "")[-300:]}
 
 
+def run_instruction(text: str) -> dict:
+    """Do what the typed instruction says, then commit and push.
+
+    The free-text sibling of autofix. autofix knows what broke and can prove a
+    patch by re-running the broken thing; an instruction is open-ended, so
+    there is nothing equivalent to verify against. What replaces that check:
+
+      * the tree must be clean first, so the commit contains this instruction's
+        changes and nothing that was lying around;
+      * every Python file that changed must still parse, which is the cheapest
+        check that catches the most common way an unattended edit breaks a repo;
+      * the instruction text goes in the commit message, so `git log` says what
+        was asked for, not just what changed.
+    """
+    if not CLAUDE.exists():
+        return {"ok": False, "why": f"claude CLI not found at {CLAUDE}"}
+    if _dirty():
+        return {"ok": False, "why": "working tree is dirty; commit or stash "
+                                    "first so the auto-commit is only this"}
+
+    before = git("rev-parse", "HEAD").stdout.strip()
+    prompt = (
+        f"{text}\n\n"
+        f"---\n"
+        f"You are running unattended in this repository; nobody will review "
+        f"this before it is committed and pushed to main.\n"
+        f"- Make the change and stop. Do NOT commit, push, or run git.\n"
+        f"- Keep it minimal and in the style of the surrounding code.\n"
+        f"- Do NOT weaken or delete a test or a check to make something pass.\n"
+        f"- If the request is unclear or looks unsafe, make NO change and "
+        f"explain why instead.\n")
+    log(f"instruction: {text[:120]}")
+    try:
+        p = subprocess.run(
+            [str(CLAUDE), "-p", prompt, "--dangerously-skip-permissions"],
+            cwd=ROOT, capture_output=True, text=True, timeout=25 * 60)
+    except subprocess.TimeoutExpired:
+        git("reset", "--hard", before)
+        return {"ok": False, "why": "claude timed out after 25 min"}
+    said = (p.stdout or "").strip()[-1500:]
+
+    if not _dirty():
+        # A deliberate refusal and a silent failure look identical from here,
+        # so the reply carries what it said rather than just "nothing changed".
+        return {"ok": False, "why": "no change was made", "said": said}
+
+    changed = [ln[3:].strip() for ln in
+               git("status", "--porcelain").stdout.splitlines()]
+    bad = []
+    for f in changed:
+        if f.endswith(".py") and (ROOT / f).exists():
+            c = subprocess.run(
+                [str(ROOT / ".venv" / "Scripts" / "python.exe"), "-c",
+                 f"import ast,pathlib;ast.parse(pathlib.Path(r'{ROOT / f}')"
+                 f".read_text(encoding='utf-8'))"],
+                capture_output=True, text=True)
+            if c.returncode != 0:
+                bad.append(f"{f}: {(c.stderr or '').strip().splitlines()[-1]}")
+    if bad:
+        git("reset", "--hard", before)
+        git("clean", "-fd")
+        log(f"instruction produced unparseable Python; reverted: {bad}")
+        return {"ok": False, "why": "changed Python does not parse; reverted",
+                "errors": bad, "said": said}
+
+    first = text.strip().splitlines()[0][:68]
+    git("add", "-A")
+    git("commit", "-m",
+        f"[auto] {first}\n\n"
+        f"Instruction received from the phone UI and applied unattended by "
+        f"run.agent_daemon.\n\nAsked for:\n{text[:1500]}\n\n"
+        f"NOT REVIEWED BY A HUMAN.")
+    sha = git("rev-parse", "--short", "HEAD").stdout.strip()
+    push = git("push", "origin", "main", timeout=300)
+    pushed = push.returncode == 0
+    log(f"instruction committed {sha}; push {'ok' if pushed else 'FAILED'}")
+    return {"ok": True, "sha": sha, "pushed": pushed, "files": changed,
+            "said": said,
+            "push_err": "" if pushed else (push.stderr or "")[-300:]}
+
+
+def job_worker(stop) -> None:
+    """Poll the jobs table and run typed instructions.
+
+    A thread rather than a second process: it shares the daemon's lifetime, so
+    stopping the daemon stops the worker, and there is no way to end up with an
+    instruction runner alive while the thing that reports results is not.
+    """
+    from shared import jobs
+
+    jobs.reset_stuck()
+    while not stop.wait(3.0):
+        try:
+            job = jobs.claim()
+        except Exception as e:  # noqa: BLE001
+            log(f"job claim failed: {type(e).__name__}: {e}")
+            continue
+        if not job:
+            continue
+        log(f"JOB {job['id']} from {job.get('source')}: {job['text'][:100]}")
+        try:
+            r = run_instruction(job["text"])
+        except Exception as e:  # noqa: BLE001 -- a bad job must not kill the worker
+            r = {"ok": False, "why": f"{type(e).__name__}: {e}"}
+        try:
+            jobs.finish(job["id"], bool(r.get("ok")), r)
+        except Exception as e:  # noqa: BLE001
+            log(f"could not record job {job['id']}: {e}")
+        if r.get("ok"):
+            notify.push(
+                f"Done: {job['text'][:60]}",
+                f"committed {r['sha']}, pushed={r.get('pushed')}\n"
+                f"{', '.join(r.get('files') or [])[:300]}",
+                tags="robot",
+                actions=[{"label": "Revert",
+                          "command": notify.make_command(
+                              "revert", f"job{job['id']}", sha=r["sha"])}])
+        else:
+            notify.push(f"Not done: {job['text'][:60]}",
+                        f"{r.get('why')}\n\n{(r.get('said') or '')[-500:]}",
+                        tags="x", priority="high")
+
+
 def revert(sha: str) -> dict:
     if not sha or not sha.isalnum():
         return {"ok": False, "why": "bad sha"}
@@ -253,6 +376,15 @@ def listen(once: bool = False) -> None:
                          "python -m run.watchdog --setup")
     url = f"{notify.BASE}/{topic}/json"
     log(f"listening on ntfy topic {topic[:14]}… (ctrl-C to stop)")
+
+    # Typed instructions arrive through the database, not through ntfy -- see
+    # shared/jobs.py for why a public topic is the wrong carrier for free text.
+    import threading
+    stop = threading.Event()
+    threading.Thread(target=job_worker, args=(stop,), daemon=True,
+                     name="job-worker").start()
+    log("job worker started (typed instructions from the phone UI)")
+
     from curl_cffi import requests as _rq
 
     while True:

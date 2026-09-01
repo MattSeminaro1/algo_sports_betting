@@ -43,6 +43,7 @@ const PAGES = [
   {href:"/",             label:"Slip"},
   {href:"/recommendations", label:"Recommendations"},
   {href:"/performance",  label:"Performance"},
+  {href:"/ops",          label:"Ops"},
 ];
 
 function renderNav(){

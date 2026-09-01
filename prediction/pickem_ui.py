@@ -1554,10 +1554,25 @@ _ROUTES = {
     "/": "slip.html",
     "/recommendations": "recommendations.html",
     "/performance": "performance.html",
+    "/ops": "ops.html",
 }
 _TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
           ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml",
           ".json": "application/json", ".ico": "image/x-icon"}
+
+
+def _daemon_age_s() -> float | None:
+    """Seconds since the agent daemon last wrote its log, or None if never.
+
+    The daemon logs on start and on every command, so a recent mtime means it
+    is at least alive. Crude, but it is the difference between "queued, being
+    worked on" and "queued, and nothing is running" -- which the page must not
+    render identically.
+    """
+    p = STATIC_DIR.parent.parent / "data" / "logs" / "agent_daemon.log"
+    if not p.exists():
+        return None
+    return time.time() - p.stat().st_mtime
 
 
 def _static_path(rel: str) -> Path | None:
@@ -1762,6 +1777,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
         # navigation, prefetch or a refresh of the page.
         if not self._guard():
             return
+        if self.path.startswith("/api/instruct"):
+            # Queue a typed instruction for the agent daemon. POST only, and
+            # behind the same pairing token as everything else -- this is the
+            # authenticated channel that ntfy cannot be, which is the whole
+            # reason typed instructions come in here rather than over a topic.
+            try:
+                from shared import jobs
+                n = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(n) or b"{}")
+                jid = jobs.enqueue(str(body.get("text", "")), source="ui")
+                return self._json({"ok": True, "id": jid})
+            except ValueError as e:
+                return self._json({"error": str(e)}, 400)
+            except Exception as e:  # noqa: BLE001
+                return self._json({"error": f"{type(e).__name__}: {e}"}, 500)
         try:
             if self.path.startswith("/api/refresh_all"):
                 return self._json(refresh_slip())
@@ -1786,6 +1816,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         if not self._guard():
             return
+        if self.path.startswith("/api/ops"):
+            try:
+                from shared import jobs
+                from run import watchdog
+                return self._json({
+                    "jobs": jobs.recent(15),
+                    "findings": watchdog.run_checks(),
+                    # Whether anything is listening. A queued instruction with
+                    # no daemon running just sits there, and the page has to be
+                    # able to say so rather than look like it is thinking.
+                    "daemon_seen_s": _daemon_age_s(),
+                })
+            except Exception as e:  # noqa: BLE001
+                return self._json({"error": f"{type(e).__name__}: {e}"})
         if self.path.startswith("/api/recommendations"):
             # Not built yet. Returned as a shaped 501 rather than a 404 so the
             # page can say "not built" instead of "not reachable" -- those look

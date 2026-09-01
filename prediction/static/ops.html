@@ -1,0 +1,21 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ops</title>
+<link rel="stylesheet" href="/static/app.css">
+<nav id="nav"></nav>
+<h1>Ops</h1>
+<div class="sub" id="sub">tell it what to change</div>
+<div class="card">
+  <div class="k" style="margin-bottom:8px">Instruction</div>
+  <textarea id="text" rows="4" placeholder="e.g. settlement is skipping WNBA legs — find out why and fix it"></textarea>
+  <div class="row">
+    <button id="send" onclick="send()">Run it</button>
+    <span class="note" id="status"></span>
+  </div>
+  <div class="note">Runs unattended on the host, then commits to main and
+    pushes. Nobody reviews it first.</div>
+</div>
+<div id="root"><div class="empty">loading…</div></div>
+<script src="/static/shell.js"></script>
+<script src="/static/ops.js"></script>
