@@ -206,11 +206,21 @@ def run_instruction(text: str) -> dict:
         f"---\n"
         f"You are running unattended in this repository; nobody will review "
         f"this before it is committed and pushed to main.\n"
-        f"- Make the change and stop. Do NOT commit, push, or run git.\n"
+        f"- COMMITTING AND PUSHING ARE AUTOMATIC. The caller commits your "
+        f"changes to main and pushes them as soon as you finish, so you do "
+        f"not need to run git and should not. If the request above says to "
+        f"'commit' or 'push' something, that means MAKE THE CHANGE -- the "
+        f"committing is already handled, and it is not a reason to refuse.\n"
+        f"- Make the change and stop.\n"
         f"- Keep it minimal and in the style of the surrounding code.\n"
         f"- Do NOT weaken or delete a test or a check to make something pass.\n"
-        f"- If the request is unclear or looks unsafe, make NO change and "
-        f"explain why instead.\n")
+        f"- You cannot restart services or run operational commands. If the "
+        f"request needs one, make any code change it needs and say which "
+        f"command the operator should run.\n"
+        f"- If the request is genuinely unclear or unsafe, make NO change and "
+        f"explain why. Vagueness about WHERE to put something is not a reason "
+        f"to refuse: pick a sensible new file rather than overwriting an "
+        f"existing one.\n")
     log(f"instruction: {text[:120]}")
     try:
         p = subprocess.run(
