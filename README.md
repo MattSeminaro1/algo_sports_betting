@@ -205,6 +205,23 @@ three-section report saved to `data/reports/daily_<date>.txt`:
    Goblin hit probabilities are implied from observed payout ratios
    (2-pick w/ goblin = 2x ⇒ p≈0.75; 3-pick w/ one goblin = 3.5x ⇒ p≈0.714).
 
+## Remote access over Tailscale — **working**
+
+The pick'em UI is reachable from the phone anywhere, not just at home.
+`install_tasks.ps1` binds it to this machine's tailnet address
+(`100.106.50.113:8789`) rather than the LAN IP, so the tailnet reaches it and
+the LAN does not. Verified: the port listens on the Tailscale interface and an
+unauthenticated GET gets a 401.
+
+- `--auth` is not redundant with the bind address. `shared/lanauth.py` turns
+  auth on automatically when the bind looks exposed, but moving this behind
+  `tailscale serve` makes the bind loopback again — the flag keeps the token
+  required either way.
+- `--url-base` sets the address the QR encodes. Without it the QR carries the
+  bind address, which is unscannable nonsense from off the tailnet.
+
+Off-tailnet exposure is still nobody's plan: no port is forwarded.
+
 ## Why the scraper opens a Chrome window
 
 PrizePicks' projections API is behind DataDome bot protection. Findings from
