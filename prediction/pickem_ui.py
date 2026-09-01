@@ -1938,15 +1938,35 @@ def main() -> None:
                     help="serve a non-loopback bind with NO token. This puts "
                          "your positions and the credit-spending endpoints on "
                          "the network for anyone to use.")
+    ap.add_argument("--auth", action="store_true",
+                    help="force token auth ON even when bound to loopback. "
+                         "REQUIRED behind a reverse proxy such as `tailscale "
+                         "serve`, where the bind is 127.0.0.1 but the page is "
+                         "reachable by every device on the tailnet.")
     ap.add_argument("--rotate-token", action="store_true",
                     help="mint a new token, unpairing every device")
+    ap.add_argument("--url-base", default=None,
+                    help="public base URL a phone should use, e.g. "
+                         "https://host.tailnet.ts.net -- used for the QR and "
+                         "the pairing link when that differs from the bind "
+                         "address (as it does behind `tailscale serve`)")
     args = ap.parse_args()
 
     # Auth follows the bind address, so exposing the UI cannot silently skip
     # it. --no-auth is the only way past, and it says what it costs.
+    #
+    # --auth exists because that heuristic has one blind spot: a reverse proxy.
+    # `tailscale serve` forwards to 127.0.0.1, so the bind looks private while
+    # every device on the tailnet can reach the page -- exposure with no
+    # non-loopback bind to infer it from. Left to the heuristic, the setup that
+    # makes the UI reachable from OUTSIDE the house is exactly the one that
+    # would serve positions and the credit-spending POST with no token at all.
     global _BOUND_PORT
     _BOUND_PORT = args.port
-    AUTH = lanauth.Auth(args.host, enabled=False if args.no_auth else None)
+    if args.auth and args.no_auth:
+        raise SystemExit("--auth and --no-auth contradict each other")
+    forced = True if args.auth else (False if args.no_auth else None)
+    AUTH = lanauth.Auth(args.host, enabled=forced, base_url=args.url_base)
     if args.rotate_token:
         AUTH.rotate()
         print("[auth] token rotated; every paired device must scan again")

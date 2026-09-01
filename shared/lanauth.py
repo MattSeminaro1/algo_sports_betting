@@ -88,7 +88,14 @@ def lan_ip() -> str | None:
 
 class Auth:
     def __init__(self, host: str, enabled: bool | None = None,
-                 token: str | None = None):
+                 token: str | None = None, base_url: str | None = None):
+        # An explicit public base URL, for when the address a phone must use is
+        # not the address this process is bound to. `tailscale serve` is the
+        # case that needs it: it terminates TLS on the tailnet and forwards to
+        # 127.0.0.1, so the working link is https://<host>.<tailnet>.ts.net
+        # with no port, and a QR encoding the LAN IP would be unscannable
+        # nonsense from outside the house.
+        self.base_url = (base_url or "").rstrip("/") or None
         # Exposure implies authentication. Deriving this from the bind address
         # rather than a separate flag means the safe thing happens without
         # anyone remembering to ask for it.
@@ -138,9 +145,11 @@ class Auth:
         return (f"{COOKIE}={self.token}; Path=/; Max-Age={COOKIE_MAX_AGE}; "
                 f"HttpOnly; SameSite=Strict")
 
-    def url(self, port: int, host: str | None = None) -> str:
+    def url(self, port: int, host: str | None = None, path: str = "/") -> str:
+        if self.base_url:
+            return f"{self.base_url}{path}?t={self.token}"
         ip = host or lan_ip() or "127.0.0.1"
-        return f"http://{ip}:{port}/?t={self.token}"
+        return f"http://{ip}:{port}{path}?t={self.token}"
 
 
 def qr_lines(text: str) -> list[str]:
@@ -197,8 +206,11 @@ def banner(port: int, host: str, auth: "Auth") -> str:
                        "this network can read your positions and spend credits.")
         return "\n".join(out)
 
-    ip = lan_ip()
-    out.append(f"slip monitor -> http://{ip or host}:{port}")
+    if auth.base_url:
+        out.append(f"slip monitor -> {auth.base_url}")
+        out.append(f"  (bound to {host}:{port}; reachable at the address above)")
+    else:
+        out.append(f"slip monitor -> http://{lan_ip() or host}:{port}")
     out.append("  scan to pair a phone (the code carries the token):")
     out.append("")
     lines = qr_lines(auth.url(port))

@@ -167,19 +167,30 @@ def push(title: str, body: str, topic: str | None = None,
         return False
     headers = {"Title": title, "Priority": priority, "Tags": tags}
     if actions:
+        # Two button shapes. `command` fires a signed HTTP publish the daemon
+        # acts on; `url` just opens a page on the phone.
+        #
+        # A `url` button is how a TYPED instruction gets started at all: ntfy
+        # has no text-input action -- its buttons are view, http and broadcast
+        # -- so a notification can never itself carry a reply box. The nearest
+        # thing is a button that opens the Ops page, which does have one and is
+        # behind the pairing token.
+        import base64
         cmd_topic = command_topic()
-        if cmd_topic:
-            # ntfy action syntax: http, <label>, <url>, method=POST, body=<...>
-            # Commas and semicolons inside the body would be read as field
-            # separators, so the body is base64'd into a form ntfy passes
-            # through untouched and the daemon decodes.
-            import base64
-            parts = []
-            for a in actions:
+        parts = []
+        for a in actions:
+            if a.get("url"):
+                parts.append(f"view, {a['label']}, {a['url']}, clear=true")
+            elif a.get("command") and cmd_topic:
+                # ntfy action syntax: http, <label>, <url>, method=POST,
+                # body=<...>. Commas and semicolons inside the body would be
+                # read as field separators, so the body is base64'd into a form
+                # ntfy passes through untouched and the daemon decodes.
                 b64 = base64.urlsafe_b64encode(
                     a["command"].encode("utf-8")).decode("ascii")
                 parts.append(f"http, {a['label']}, {BASE}/{cmd_topic}, "
                              f"method=POST, body={b64}, clear=true")
+        if parts:
             headers["Actions"] = "; ".join(parts)
     try:
         from curl_cffi import requests as _rq
