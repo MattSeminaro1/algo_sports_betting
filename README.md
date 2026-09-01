@@ -205,22 +205,30 @@ three-section report saved to `data/reports/daily_<date>.txt`:
    Goblin hit probabilities are implied from observed payout ratios
    (2-pick w/ goblin = 2x ⇒ p≈0.75; 3-pick w/ one goblin = 3.5x ⇒ p≈0.714).
 
-## Remote access over Tailscale — **working**
+## Remote access over Tailscale — **working, over HTTPS**
 
-The pick'em UI is reachable from the phone anywhere, not just at home.
-`install_tasks.ps1` binds it to this machine's tailnet address
-(`100.106.50.113:8789`) rather than the LAN IP, so the tailnet reaches it and
-the LAN does not. Verified: the port listens on the Tailscale interface and an
-unauthenticated GET gets a 401.
+The pick'em UI is reachable from the phone anywhere, not just at home, at
+<https://desktop-p53n379.tail16be59.ts.net>. `tailscale serve` terminates TLS
+on the tailnet and proxies to `127.0.0.1:8789`, so the UI binds loopback again:
+the LAN cannot reach the port at all, and the token no longer rides over plain
+HTTP. Verified: an unauthenticated GET at that URL gets a 401.
+
+```powershell
+tailscale serve --bg 8789    # https://<host>.<tailnet>.ts.net -> 127.0.0.1:8789
+tailscale serve status       # what is proxied where
+```
 
 - `--auth` is not redundant with the bind address. `shared/lanauth.py` turns
-  auth on automatically when the bind looks exposed, but moving this behind
-  `tailscale serve` makes the bind loopback again — the flag keeps the token
-  required either way.
-- `--url-base` sets the address the QR encodes. Without it the QR carries the
-  bind address, which is unscannable nonsense from off the tailnet.
+  auth on automatically when the bind looks exposed, but behind
+  `tailscale serve` the bind *is* loopback — without the flag, auth-by-bind
+  would silently switch itself off on the one path that is remotely reachable.
+- `--url-base` sets the address the QR encodes: the `ts.net` name, no port.
+  Without it the QR carries the loopback bind, which is unscannable nonsense
+  from a phone.
 
-Off-tailnet exposure is still nobody's plan: no port is forwarded.
+This is `serve` (tailnet only), not `funnel`: the certificate is public, the
+site is not. Off-tailnet exposure is still nobody's plan — no port is
+forwarded.
 
 ## Why the scraper opens a Chrome window
 

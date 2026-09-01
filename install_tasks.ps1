@@ -22,19 +22,20 @@ $Root = $PSScriptRoot
 $Py   = Join-Path $Root ".venv\Scripts\python.exe"
 $User = "$env:USERDOMAIN\$env:USERNAME"
 
-# Bound to the Tailscale interface, so the UI is reachable from the phone and
-# NOT from the LAN. --auth is not redundant: if this is ever moved behind
-# `tailscale serve` the bind becomes loopback while the tailnet can still reach
-# it, and auth-by-bind-address would silently switch off.
-$TsIp  = "100.106.50.113"
-$TsUrl = "http://desktop-p53n379.tail16be59.ts.net:8789"
+# Behind `tailscale serve`, which terminates TLS on the tailnet and proxies to
+# loopback -- so the bind is 127.0.0.1 and the LAN cannot reach the port at all.
+# --auth is not redundant: the bind now looks private, so auth-by-bind-address
+# would switch off on the one path that is remotely reachable.
+# Requires `tailscale serve --bg 8789` once; it persists across reboots.
+$Bind  = "127.0.0.1"
+$TsUrl = "https://desktop-p53n379.tail16be59.ts.net"
 
 $Tasks = @(
   @{ Name = "algo: bridge"
      Args = "-m prediction.pickem_bridge"
      Desc = "PrizePicks capture bridge on 127.0.0.1:8788" },
   @{ Name = "algo: ui"
-     Args = "-m prediction.pickem_ui --host $TsIp --auth --url-base $TsUrl"
+     Args = "-m prediction.pickem_ui --host $Bind --auth --url-base $TsUrl"
      Desc = "Slip monitor / ops UI, tailnet only" },
   @{ Name = "algo: agent daemon"
      Args = "-m run.agent_daemon"
