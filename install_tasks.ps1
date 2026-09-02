@@ -47,10 +47,10 @@ $Tasks = @(
 # game -- auditing the night before measures a board they have not priced yet
 # and reports gaps that are really just timing.
 $Jobs = @(
-  @{ Name = "algo: mapping audit 8AM CT"
-     Cmd  = Join-Path $Root "run_map_audit.cmd"
+  @{ Name = "algo: coverage audit 8AM CT"
+     Cmd  = Join-Path $Root "run_coverage_audit.cmd"
      At   = "08:00"
-     Desc = "Audits board-to-book mapping coverage and queues fixes for the agent" },
+     Desc = "Studies ParlayAPI sports/markets against the board, maps what it can, tests, pushes, notifies" },
   @{ Name = "algo: account batch"
      Cmd  = Join-Path $Root "run_account.cmd"
      At   = "09:00"
