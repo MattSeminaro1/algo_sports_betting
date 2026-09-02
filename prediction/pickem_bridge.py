@@ -52,6 +52,25 @@ CAPTURE_BODY_MAX = 256 * 1024
 # to fill a disk -- this one did.
 CAPTURE_BUDGET = 64 * 1024 * 1024
 
+# Account endpoints the app calls on its own. The bridge already SAW these --
+# they sat in the raw capture, parsed by nothing -- which is why the
+# Performance page had a lifetime deposit total from a hand-run poll and
+# nothing since.
+#
+# Capturing them here is strictly better than polling for them:
+#   * free -- no extra browser, no DataDome round trip, no credits
+#   * no login of its own -- it rides your real Chrome session
+#   * correctly timed -- these change when you open the app, place an entry or
+#     move money, which is exactly when the app fetches them
+#
+# The cost is that it only updates while you are looking at PrizePicks. For
+# settlement that lands overnight, see prediction/pp_account.py.
+ACCOUNT_URL = "/users/current"
+ENTRIES_URL = "/v1/entries"
+# The transaction endpoint has never been observed; whatever the cashier page
+# calls will match one of these, and will be stored the first time you open it.
+TXN_HINTS = ("transact", "wallet", "payment", "ledger", "cashier")
+
 
 def _projection_rows(doc: dict) -> list[dict]:
     """Flatten a /projections JSON:API document into board rows.
@@ -111,6 +130,9 @@ class PickemBridge:
         self.board_pushes = 0
         self.board_truncated = 0
         self.board_bad = 0
+        self.account_rows = 0
+        self.entry_rows = 0
+        self.txn_rows = 0
         self.capture_bytes = 0
         self.capture_full = False
         self.by_kind: collections.Counter = collections.Counter()
@@ -201,6 +223,50 @@ class PickemBridge:
         self.board_rows += upsert(rows, source="live")
         self.board_pushes += 1
 
+    def _store_account(self, frame: dict) -> int:
+        """Route an account response into accountstore. Returns rows written.
+
+        Never raises: this is a passenger on the capture path, and a schema
+        change at PrizePicks must not take down slip capture, which is the
+        thing you are actually looking at when it happens.
+        """
+        url = str(frame.get("url") or "")
+        body = frame.get("data")
+        if not body or not isinstance(body, str):
+            return 0
+        try:
+            doc = json.loads(body)
+        except (json.JSONDecodeError, TypeError):
+            return 0
+        try:
+            from shared import accountstore
+            if ACCOUNT_URL in url:
+                attrs = (doc.get("data") or {}).get("attributes") or {}
+                if not attrs:
+                    return 0
+                accountstore.record_account(attrs)
+                self.account_rows += 1
+                return 1
+            data = doc.get("data")
+            if not isinstance(data, list) or not data:
+                return 0
+            if ENTRIES_URL in url:
+                n = accountstore.record_entries(data)
+                self.entry_rows += n
+                return n
+            if any(h in url.lower() for h in TXN_HINTS):
+                n = accountstore.record_transactions(data)
+                self.txn_rows += n
+                if n:
+                    # Worth saying out loud: this endpoint had never been seen,
+                    # and finding it is what unblocks the deposits page.
+                    print(f"  transactions endpoint found: "
+                          f"{url.split('?')[0][:90]} ({n} rows)")
+                return n
+        except Exception as e:  # noqa: BLE001
+            print(f"  account capture failed: {type(e).__name__}: {str(e)[:80]}")
+        return 0
+
     def _write_slip(self, frame: dict) -> None:
         """Append a slip snapshot, and keep the newest one at a fixed path.
 
@@ -269,6 +335,8 @@ class PickemBridge:
                     self._classify(url, frame.get("data") or "")
                     if "/projections" in url:
                         self._store_board(frame)
+                    else:
+                        self._store_account(frame)
 
                 if self.capture:
                     self._write_capture(frame)
@@ -297,6 +365,10 @@ class PickemBridge:
         if self.slips:
             print(f"  {self.slips} slip snapshot(s) read off the page -> "
                   f"{SLIP_DIR / 'slip_latest.json'}")
+        if self.account_rows or self.entry_rows or self.txn_rows:
+            print(f"  account: {self.account_rows} balance snapshot(s), "
+                  f"{self.entry_rows} entry row(s), "
+                  f"{self.txn_rows} transaction(s) -> Performance page")
         if self.board_rows:
             from shared.boardstore import DB_PATH, stats as board_stats
             s = board_stats()
