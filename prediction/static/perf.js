@@ -106,6 +106,8 @@ function render(d){
 
   // ---- deposits and withdrawals ----
   if(d.transactions_available){
+    const cov = d.coverage || {};
+    const months = (cov.months || []).length;
     h += card("Money in and out",
       `<div class="grid">`
       + kv("deposited", money(d.deposits_cents))
@@ -114,9 +116,29 @@ function render(d){
       + kv("deposits", d.n_deposits)
       + kv("withdrawals", d.n_withdrawals)
       + `</div>`,
-      d.other ? `${d.other.n} transaction(s) worth ${money(d.other.cents)} did not
-                 map to a deposit or a withdrawal and are excluded from both
-                 totals — listed below as "other"` : "");
+      // The ledger pages by MONTH, so these totals cover the months that were
+      // fetched and no others. Saying which stops a partial figure being read
+      // as lifetime.
+      (months
+        ? `ledger covers ${months} month${months===1?"":"s"}: ${esc(cov.first)}
+           → ${esc(cov.last)}. /member_transactions pages by month, so anything
+           earlier is simply not fetched yet — these are not lifetime totals.`
+        : "")
+      + (d.other ? ` ${d.other.n} row(s) worth ${money(d.other.cents)} did not map
+                    to a known type and are excluded from both totals.` : ""),
+      "warn");
+
+    h += card("Betting, from the ledger",
+      `<div class="grid">`
+      + kv("staked", money(d.ledger_staked_cents))
+      + kv("returned", money(d.ledger_returned_cents))
+      + kv("net", money(d.ledger_net_cents), signClass(d.ledger_net_cents))
+      + kv("ROI", d.ledger_roi==null ? "—" : pct(d.ledger_roi),
+           d.ledger_roi==null ? "" : signClass(d.ledger_roi))
+      + `</div>`,
+      `stakes and payouts move money inside the account, so they are kept out
+       of deposited/withdrawn above. This is the more complete betting record —
+       the ledger has every entry, the entries table only what a capture saw.`);
   } else {
     // An empty result and a missing feed both render as zero. Say which.
     h += card("Money in and out",
@@ -164,7 +186,7 @@ function render(d){
     // Deposits and withdrawals in their OWN columns rather than one signed
     // amount: the two are read differently, and a column you scan down is the
     // point of a ledger.
-    h += card("Transactions",
+    h += card("Deposits &amp; withdrawals",
       `<table><thead><tr><th>date</th><th class="num">deposited</th>
        <th class="num">withdrawn</th><th>status</th><th>method</th>
        </tr></thead><tbody>`

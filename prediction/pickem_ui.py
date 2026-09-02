@@ -1902,6 +1902,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     "ranges": [{"key": k, "label": accountstore.RANGE_LABELS[k]}
                                for k in accountstore.RANGES],
                     "transactions": accountstore.transactions(rng),
+                    "coverage": accountstore.ledger_coverage(),
                     "account": accountstore.pnl().get("account"),
                     "stats": accountstore.stats(),
                 })

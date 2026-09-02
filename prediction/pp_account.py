@@ -35,6 +35,7 @@ building; that remains the browser extension's job.
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import sys
 
@@ -106,6 +107,53 @@ def find_transactions(sc: PrizePicksScraper) -> tuple[str | None, list[dict]]:
 
 
 TXN_PAGE = "https://app.prizepicks.com/transaction-log"
+TXN_URL = f"{API_BASE}/member_transactions"
+_MONTHS = ("January", "February", "March", "April", "May", "June", "July",
+           "August", "September", "October", "November", "December")
+
+
+def backfill_transactions(sc: PrizePicksScraper, months_back: int = 36,
+                          stop_after_empty: int = 4) -> dict:
+    """Walk the ledger backwards a month at a time.
+
+    /member_transactions pages by MONTH -- ?month=September&year=2026 -- not by
+    offset or cursor, so there is no "next page" to follow and the only way to
+    reach older history is to ask for each month by name. Capturing what the
+    app fetches gets exactly the months you opened, which is why the store held
+    August and September against an account opened in 2023.
+
+    Stops after `stop_after_empty` consecutive empty months rather than always
+    walking the full range: an account has a start date, and hammering the
+    endpoint for months that predate it is pointless load.
+    """
+    from shared import accountstore
+
+    now = datetime.datetime.now()
+    total, empty_run, months = 0, 0, []
+    y, m = now.year, now.month
+    for _ in range(months_back):
+        url = f"{TXN_URL}?month={_MONTHS[m - 1]}&year={y}"
+        try:
+            doc = sc.get_json(url)
+        except ScrapeError as e:
+            print(f"  {_MONTHS[m-1]} {y}: {type(e).__name__} {str(e)[:60]}")
+            doc = None
+        rows = accountstore.unwrap_transactions(doc) if doc is not None else []
+        n = accountstore.record_transactions(rows) if rows else 0
+        total += n
+        if rows:
+            empty_run = 0
+            months.append(f"{y}-{m:02d}")
+            print(f"  {_MONTHS[m-1]} {y}: {n} row(s)")
+        else:
+            empty_run += 1
+            if empty_run >= stop_after_empty:
+                print(f"  {empty_run} empty months in a row; stopping")
+                break
+        m -= 1
+        if m == 0:
+            m, y = 12, y - 1
+    return {"rows": total, "months": months}
 
 
 def discover_transactions(sc: PrizePicksScraper,
@@ -164,8 +212,9 @@ def discover_transactions(sc: PrizePicksScraper,
     return None, []
 
 
-def poll(headless: bool = False, with_entries: bool = True) -> dict:
-    """One pass: balances and entries into the store. Returns a summary."""
+def poll(headless: bool = False, with_entries: bool = True,
+         months_back: int = 36) -> dict:
+    """One pass: balances, entries and the month-walked ledger."""
     res: dict = {}
     with PrizePicksScraper(headless=headless) as sc:
         sc.warm_up()
@@ -199,23 +248,20 @@ def poll(headless: bool = False, with_entries: bool = True) -> dict:
             entries = _entries_pages(sc)
             res["entries_fetched"] = len(entries)
             res["entries_written"] = accountstore.record_entries(entries)
+            # NOTE: _entries_pages returns only `data`, so legs are not stored
+            # from this path -- the bridge is what captures `included`. Worth
+            # fixing if this ever becomes the primary entry source.
 
-        # Named guesses first because they cost one cheap GET each; if none
-        # answers, ask the page itself, which cannot be wrong about the URL it
-        # uses to fill its own table.
-        url, rows = find_transactions(sc)
-        if not url:
-            url, rows = discover_transactions(sc)
-        if url:
-            res["transactions_url"] = url
-            res["transactions_written"] = accountstore.record_transactions(rows)
-        else:
-            res["transactions_url"] = None
+        # The endpoint is known now -- /member_transactions, found by reading
+        # the capture -- and it pages by MONTH, so a poll walks months rather
+        # than fetching one and calling the history complete.
+        res["transactions"] = backfill_transactions(sc, months_back=months_back)
+        if not res["transactions"]["rows"]:
             res["transactions_note"] = (
-                "no transactions endpoint answered, and the transaction-log "
-                "page made no matching API call -- it may render server-side "
-                "or use a name none of the keywords match. The call list "
-                "printed above is the place to look.")
+                "no transaction rows returned. If this is a fresh session the "
+                "profile may not be signed in; otherwise the month walk found "
+                "nothing, which for an active account means the endpoint or "
+                "its parameters have changed.")
     return res
 
 
@@ -322,6 +368,10 @@ def main() -> None:
                     help="headless draws a DataDome captcha and poisons the "
                          "trusted profile; it uses a throwaway one instead")
     ap.add_argument("--no-entries", action="store_true")
+    ap.add_argument("--months", type=int, default=36,
+                    help="how far back to walk the ledger (default 36); it "
+                         "pages by month, so this is the only way to reach "
+                         "older history")
     ap.add_argument("--show", action="store_true",
                     help="print what is stored and exit, fetching nothing")
     args = ap.parse_args()
@@ -335,7 +385,8 @@ def main() -> None:
     if args.discover:
         raise SystemExit(0 if discover() else 1)
     try:
-        res = poll(headless=args.headless, with_entries=not args.no_entries)
+        res = poll(headless=args.headless, with_entries=not args.no_entries,
+                   months_back=args.months)
     except NotSignedIn as e:
         print(f"NOT SIGNED IN: {e}")
         raise SystemExit(2) from e

@@ -582,18 +582,54 @@ def performance(rng: str = "30d", now: float | None = None) -> dict:
     }
 
 
-def transactions(rng: str = "30d", limit: int = 200) -> list[dict]:
+MONEY_KINDS = ("deposit", "withdrawal")
+
+
+def transactions(rng: str = "30d", limit: int = 200,
+                 kinds: tuple = MONEY_KINDS) -> list[dict]:
+    """Ledger rows in one window.
+
+    Defaults to money crossing the account boundary, because that is what the
+    deposited/withdrawn columns can display. Including stakes and returns put
+    87 of 125 rows on screen with both columns empty -- a table that says
+    nothing on two thirds of its lines reads as broken data rather than as
+    rows it has no column for. Pass kinds=None for the whole ledger.
+    """
     start = range_start(rng)
-    con = db.connect()
-    if start is None:
-        rows = con.execute(
-            "SELECT * FROM transactions ORDER BY ts DESC LIMIT ?",
-            (limit,)).fetchall()
-    else:
-        rows = con.execute(
-            "SELECT * FROM transactions WHERE ts >= ? ORDER BY ts DESC LIMIT ?",
-            (start, limit)).fetchall()
+    where, args = [], []
+    if start is not None:
+        where.append("ts >= ?")
+        args.append(start)
+    if kinds:
+        where.append(f"kind IN ({','.join('?' * len(kinds))})")
+        args.extend(kinds)
+    sql = "SELECT * FROM transactions"
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += " ORDER BY ts DESC LIMIT ?"
+    args.append(limit)
+    rows = db.connect().execute(sql, args).fetchall()
     return [{k: r[k] for k in r.keys() if k != "raw"} for r in rows]
+
+
+def ledger_coverage() -> dict:
+    """Which months the ledger actually holds.
+
+    /member_transactions pages by MONTH (?month=September&year=2026), not by
+    offset, so the store contains exactly the months that were fetched and
+    nothing else. Without saying so, a total reads as lifetime when it is only
+    the months someone happened to open -- which is how $780 of deposits sat
+    next to a $3,444.50 lifetime figure from /users/current.
+    """
+    rows = db.connect().execute(
+        """SELECT strftime('%Y-%m', created_at) m, COUNT(*) n
+           FROM transactions WHERE created_at IS NOT NULL
+           GROUP BY m ORDER BY m""").fetchall()
+    months = [r["m"] for r in rows if r["m"]]
+    return {"months": months,
+            "first": months[0] if months else None,
+            "last": months[-1] if months else None,
+            "by_month": {r["m"]: r["n"] for r in rows if r["m"]}}
 
 
 def leg_status(leg: dict) -> str:
