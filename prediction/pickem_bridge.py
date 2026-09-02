@@ -67,9 +67,16 @@ CAPTURE_BUDGET = 64 * 1024 * 1024
 # settlement that lands overnight, see prediction/pp_account.py.
 ACCOUNT_URL = "/users/current"
 ENTRIES_URL = "/v1/entries"
-# The transaction endpoint has never been observed; whatever the cashier page
-# calls will match one of these, and will be stored the first time you open it.
-TXN_HINTS = ("transact", "wallet", "payment", "ledger", "cashier")
+# The transaction endpoint has never been observed, so matching it by URL means
+# guessing a name. These hints are kept as the cheap first check --
+TXN_HINTS = ("transact", "wallet", "payment", "ledger", "cashier", "activity")
+# -- but the reliable test is the BODY. A ledger row says what it is, whatever
+# the route is called, so a list whose entries carry a direction word and an
+# amount is treated as transactions even from an unrecognised URL. Guessing a
+# URL is how the last eight candidates all missed.
+TXN_KIND_WORDS = ("deposit", "withdraw", "cashout", "cash_out", "payout",
+                  "purchase", "refund", "credit")
+TXN_AMOUNT_KEYS = ("amount_cents", "amount", "amount_in_cents", "value_cents")
 
 
 def _projection_rows(doc: dict) -> list[dict]:
@@ -113,6 +120,33 @@ def _projection_rows(doc: dict) -> list[dict]:
 # PrizePicks' own API hosts. Everything else the page talks to -- analytics,
 # session, CDN -- is noise for our purposes.
 API_HOSTS = ("api.prizepicks.com", "api.prizepicks.net", "prizepicks.com/api")
+
+
+def _looks_like_ledger(rows: list) -> bool:
+    """True when a JSON:API `data` list looks like money moving in and out.
+
+    Checked instead of trusting the URL, because the transaction endpoint has
+    never been observed and eight guessed names all missed. A row carrying a
+    direction word AND an amount is a ledger entry whatever the route is
+    called.
+
+    Deliberately strict: it must find BOTH, so it cannot match an entries list,
+    which also has amounts -- `new_wager` rows carry no direction word.
+    """
+    if not isinstance(rows, list) or not rows:
+        return False
+    first = rows[0]
+    if not isinstance(first, dict):
+        return False
+    attrs = first.get("attributes")
+    if not isinstance(attrs, dict):
+        attrs = first
+    if not any(k in attrs for k in TXN_AMOUNT_KEYS):
+        return False
+    blob = " ".join(str(attrs.get(k, "")) for k in
+                    ("type", "kind", "transaction_type", "category", "name"))
+    blob = (blob + " " + str(first.get("type", ""))).lower()
+    return any(w in blob for w in TXN_KIND_WORDS)
 
 
 class PickemBridge:
@@ -254,7 +288,7 @@ class PickemBridge:
                 n = accountstore.record_entries(data)
                 self.entry_rows += n
                 return n
-            if any(h in url.lower() for h in TXN_HINTS):
+            if any(h in url.lower() for h in TXN_HINTS) or _looks_like_ledger(data):
                 n = accountstore.record_transactions(data)
                 self.txn_rows += n
                 if n:

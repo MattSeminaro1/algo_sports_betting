@@ -11,7 +11,7 @@ import json
 
 import pytest
 
-from prediction.pickem_bridge import PickemBridge
+from prediction.pickem_bridge import PickemBridge, _looks_like_ledger
 
 
 @pytest.fixture
@@ -75,6 +75,52 @@ class TestRouting:
                                                     "amount_cents": 5000,
                                                     "created_at": "2026-09-01T10:00:00-04:00"}}]}
         assert bridge._store_account(frame(url, doc)) == 1
+        assert calls
+
+
+class TestLedgerDetectionByBody:
+    """The URL is guessed; the body is evidence.
+
+    Eight guessed endpoint names all missed, so a list whose rows carry a
+    direction word AND an amount is treated as transactions whatever the route
+    is called.
+    """
+
+    @pytest.mark.parametrize("rows", [
+        [{"id": "1", "attributes": {"type": "deposit", "amount_cents": 5000}}],
+        [{"id": "1", "attributes": {"kind": "withdrawal", "amount": 50.0}}],
+        [{"id": "1", "type": "cashout", "attributes": {"amount_cents": 100}}],
+        [{"id": "1", "attributes": {"transaction_type": "Deposit",
+                                    "amount_cents": 1}}],
+    ])
+    def test_ledger_shapes_are_recognised(self, rows):
+        assert _looks_like_ledger(rows)
+
+    def test_an_entries_list_is_NOT_mistaken_for_a_ledger(self):
+        """The trap: entries carry amounts too. They must not be double-stored
+        as transactions, which would count every bet as money leaving the
+        account on top of the entry row already recording it."""
+        assert not _looks_like_ledger(ENTRIES_DOC["data"])
+
+    @pytest.mark.parametrize("rows", [
+        [], None, "nope", [{"id": "1"}],
+        [{"id": "1", "attributes": {"type": "deposit"}}],       # no amount
+        [{"id": "1", "attributes": {"amount_cents": 500}}],     # no direction
+        [{"id": "1", "attributes": {"type": "league", "name": "MLB"}}],
+    ])
+    def test_non_ledger_shapes_are_refused(self, rows):
+        assert not _looks_like_ledger(rows)
+
+    def test_an_unguessable_url_still_gets_captured(self, bridge, monkeypatch):
+        """The whole point: a route nobody predicted still lands."""
+        calls = []
+        monkeypatch.setattr("shared.accountstore.record_transactions",
+                            lambda rows, **k: calls.append(rows) or len(rows))
+        doc = {"data": [{"id": "t1", "attributes": {
+            "type": "deposit", "amount_cents": 5000,
+            "created_at": "2026-09-01T10:00:00-04:00"}}]}
+        assert bridge._store_account(
+            frame("https://api.prizepicks.com/v3/account/history", doc)) == 1
         assert calls
 
 
