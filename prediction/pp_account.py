@@ -356,6 +356,51 @@ def discover(wait_minutes: float = 5.0) -> bool:
         return True
 
 
+def daily(headless: bool = False) -> dict:
+    """The once-a-day job. Cheap on purpose.
+
+    Walks only the CURRENT AND PREVIOUS month of the ledger. Older months are
+    immutable -- a 2024-03 page will never change again -- so re-walking 36 of
+    them daily is 34 requests to re-fetch identical bytes. Two is enough to
+    catch anything that settled overnight, and makes the job cheap enough to
+    run hourly if that ever matters.
+
+    Every write upserts by id, so a missed day self-heals on the next run and
+    re-running is harmless. Use --months for the one-off deep backfill.
+    """
+    from shared import accountstore
+
+    res: dict = {"mode": "daily"}
+    with PrizePicksScraper(headless=headless) as sc:
+        sc.warm_up()
+        try:
+            me = sc.get_json(USERS_URL)
+        except ScrapeError as e:
+            if "HTTP 401" in str(e) or "HTTP 403" in str(e):
+                raise NotSignedIn(
+                    "the .browser_profile Chrome profile is not signed in. "
+                    "Run `--login` once; the profile is persistent.") from e
+            raise
+        attrs = (me.get("data") or {}).get("attributes") or {}
+        if not attrs:
+            raise NotSignedIn("/users/current returned no attributes")
+        accountstore.record_account(attrs)
+        res["balance_cents"] = accountstore._cents(attrs.get("credit"))
+
+        entries = _entries_pages(sc)
+        res["entries_written"] = accountstore.record_entries(entries)
+        res["ledger"] = backfill_transactions(sc, months_back=2,
+                                              stop_after_empty=2)
+
+    # Mined AFTER the fetch, from whatever the ledger now holds. This is what
+    # turns the transaction rows into an entry history with outcomes, and it is
+    # the reason the daily job is worth running even when nothing was placed:
+    # yesterday's entries settle today.
+    res["mined"] = accountstore.mine_wagers_from_ledger()
+    res["pnl"] = accountstore.pnl()
+    return res
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="poll the PrizePicks account")
     ap.add_argument("--login", action="store_true",
@@ -372,6 +417,12 @@ def main() -> None:
                     help="how far back to walk the ledger (default 36); it "
                          "pages by month, so this is the only way to reach "
                          "older history")
+    ap.add_argument("--daily", action="store_true",
+                    help="the scheduled job: balances, entries, the two live "
+                         "ledger months, then mine wagers out of it")
+    ap.add_argument("--mine", action="store_true",
+                    help="mine entries out of the stored ledger and exit; "
+                         "no network, no browser")
     ap.add_argument("--show", action="store_true",
                     help="print what is stored and exit, fetching nothing")
     args = ap.parse_args()
@@ -380,10 +431,22 @@ def main() -> None:
         print(json.dumps({"stats": accountstore.stats(),
                           "pnl": accountstore.pnl()}, indent=2, default=str))
         return
+    if args.mine:
+        print(json.dumps(accountstore.mine_wagers_from_ledger(), indent=2))
+        print(json.dumps(accountstore.pnl(), indent=2, default=str))
+        return
     if args.login:
         raise SystemExit(0 if login() else 1)
     if args.discover:
         raise SystemExit(0 if discover() else 1)
+    if args.daily:
+        try:
+            res = daily(headless=args.headless)
+        except NotSignedIn as e:
+            print(f"NOT SIGNED IN: {e}")
+            raise SystemExit(2) from e
+        print(json.dumps(res, indent=2, default=str))
+        return
     try:
         res = poll(headless=args.headless, with_entries=not args.no_entries,
                    months_back=args.months)

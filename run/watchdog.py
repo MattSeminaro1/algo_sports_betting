@@ -40,6 +40,8 @@ SETTLE_MAX_H = 36.0
 BOARD_MAX_H = 26.0
 # Below this many ParlayAPI credits a full run cannot be completed.
 CREDITS_FLOOR = 60
+# The account batch runs daily; 30h allows a late run without paging.
+ACCOUNT_MAX_H = 30.0
 
 
 def _age_h(p: Path) -> float | None:
@@ -140,7 +142,42 @@ def check_credits() -> dict | None:
     return None
 
 
-CHECKS = (check_task_ran, check_board, check_settlement, check_credits)
+def check_account() -> dict | None:
+    """Has the account batch run, and is the entry history still growing?
+
+    Separate from the board checks because it fails differently: the scrape
+    dies loudly on DataDome, while this one dies silently when the persistent
+    Chrome profile's session expires -- the poll just starts returning 401 and
+    nothing writes. Without a check, the first symptom is a Performance page
+    that quietly stops moving.
+    """
+    from shared import accountstore
+
+    try:
+        st = accountstore.stats()
+    except Exception as e:  # noqa: BLE001
+        return {"issue": "account_store_error", "action": "none",
+                "title": "Cannot read the account store",
+                "body": f"{type(e).__name__}: {str(e)[:120]}"}
+
+    age = st.get("snapshot_age_s")
+    if age is None:
+        return {"issue": "account_never_polled", "action": "account",
+                "title": "The account has never been polled",
+                "body": "No balance snapshot exists. Run `pp_account --login` "
+                        "once, then the daily job."}
+    if age > ACCOUNT_MAX_H * 3600:
+        return {"issue": "account_stale", "action": "account",
+                "title": f"Account not polled in {age/3600:.0f}h",
+                "body": (f"Last balance snapshot {age/3600:.0f}h ago (limit "
+                         f"{ACCOUNT_MAX_H:.0f}h). Usually the Chrome profile's "
+                         f"PrizePicks session has expired -- the poll returns "
+                         f"401 and writes nothing.")}
+    return None
+
+
+CHECKS = (check_task_ran, check_board, check_settlement, check_credits,
+          check_account)
 
 
 def run_checks() -> list[dict]:

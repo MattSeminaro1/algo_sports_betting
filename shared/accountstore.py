@@ -77,6 +77,17 @@ CREATE TABLE IF NOT EXISTS entries(
     -- against a clean database.
     created_ts      REAL,
     settled         INTEGER,
+    -- The payout ladder THIS entry was actually written against, e.g.
+    -- [[6.0], [3.0, 0.0, 0.0], [1.5, 0.0, 0.0]] for a 3-pick. Stored because
+    -- it is ground truth for the table the EV math assumes: POWER_MULT is a
+    -- constant in this codebase and was already wrong once (5.5x where the app
+    -- paid 6.0x). A backtest that prices entries with an assumed ladder when
+    -- the real one is on the row is measuring the wrong thing.
+    payout_ladder   TEXT,
+    -- Where the row came from: 'entries' (/v1/entries) or 'ledger' (mined out
+    -- of a member_transactions object). The ledger is far more complete but
+    -- carries no leg detail, so a consumer needs to know which it has.
+    source          TEXT,
     -- The whole entry as the API sent it. Same argument as quotestore: the
     -- normalised columns answer today's questions, and the raw JSON is what
     -- lets a question nobody has asked yet be answered without re-fetching
@@ -143,9 +154,17 @@ db.register(_SCHEMA)
 # on every row is both slower and one format change away from silently matching
 # nothing. The epoch is computed once, on write.
 db.ensure_column("entries", "created_ts", "REAL")
+db.ensure_column("entries", "payout_ladder", "TEXT")
+db.ensure_column("entries", "source", "TEXT")
 
 # Result values that mean the entry is finished and the money has moved.
-_SETTLED = {"won", "lost", "loss", "refunded", "cancelled", "canceled", "void"}
+#
+# `partial_win` and `cashed_out` were missing until the ledger sweep surfaced
+# them in real data, so two finished entries were counted as open: their stake
+# sat in "open stake" forever and their outcome never reached the ROI. Neither
+# appears in /v1/entries often enough to have shown up any other way.
+_SETTLED = {"won", "lost", "loss", "refunded", "cancelled", "canceled", "void",
+            "partial_win", "cashed_out", "cashout"}
 
 
 def _cents(v) -> int | None:
@@ -304,7 +323,7 @@ def record_legs(entry_id: str, legs: list[dict], now: float | None = None) -> in
 
 
 def record_entries(entries: list[dict], now: float | None = None,
-                   included: list | None = None) -> int:
+                   included: list | None = None, source: str = "entries") -> int:
     """Upsert entries from /v1/entries `data`. Returns rows written.
 
     `included` is the rest of the JSON:API document. Passing it also stores the
@@ -318,7 +337,7 @@ def record_entries(entries: list[dict], now: float | None = None,
         if not eid:
             continue
         result = (a.get("result") or "").lower() or None
-        mult = a.get("payout_multipliers")
+        ladder = a.get("full_payout_multipliers") or a.get("payout_multipliers")
         vals.append((
             str(eid), a.get("code"), result, a.get("game_mode"), a.get("sport"),
             _int(a.get("parlay_count")),
@@ -327,6 +346,8 @@ def record_entries(entries: list[dict], now: float | None = None,
             _int(a.get("amount_to_win_cents")),
             a.get("created_at"), a.get("updated_at"),
             1 if result in _SETTLED else 0,
+            json.dumps(ladder, separators=(",", ":")) if ladder else None,
+            source,
             json.dumps(e, separators=(",", ":"), default=str),
             now,
             _epoch(a.get("created_at")),
@@ -338,14 +359,20 @@ def record_entries(entries: list[dict], now: float | None = None,
         con.executemany(
             """INSERT INTO entries(entry_id,code,result,game_mode,sport,
                    parlay_count,amount_bet_cents,amount_won_cents,
-                   amount_to_win_cents,created_at,updated_at,settled,raw,
-                   ingest_ts,created_ts)
-               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                   amount_to_win_cents,created_at,updated_at,settled,
+                   payout_ladder,source,raw,ingest_ts,created_ts)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                ON CONFLICT(entry_id) DO UPDATE SET
                  result=excluded.result,
                  amount_won_cents=excluded.amount_won_cents,
                  updated_at=excluded.updated_at,
                  settled=excluded.settled,
+                 payout_ladder=COALESCE(excluded.payout_ladder,
+                                        entries.payout_ladder),
+                 -- 'entries' wins over 'ledger': only that path carries legs,
+                 -- so a later ledger sweep must not relabel a richer row.
+                 source=CASE WHEN entries.source='entries' THEN entries.source
+                             ELSE excluded.source END,
                  raw=excluded.raw,
                  ingest_ts=excluded.ingest_ts,
                  created_ts=excluded.created_ts""", vals)
@@ -580,6 +607,47 @@ def performance(rng: str = "30d", now: float | None = None) -> dict:
         # "no transaction data exists at all". They render identically as zero.
         "transactions_available": bool(have_txns),
     }
+
+
+def mine_wagers_from_ledger() -> dict:
+    """Recover entries from the wagers embedded in transaction rows.
+
+    /member_transactions carries the whole wager inside each row's `object`,
+    and it is a far more complete record than /v1/entries: on the first run
+    here, 58 distinct wagers against 7 entries. Better still, it carries both
+    ends of the lifecycle -- a `stake` row holds the entry as placed, a
+    `return` row holds it settled, with result, amount_won_cents and
+    first_settled_at.
+
+    Processed OLDEST FIRST so the settled copy lands after the pending one and
+    wins the upsert. Doing it in arbitrary order would leave some entries
+    frozen at 'pending' with a payout already recorded against them.
+
+    No legs: the ledger's embedded wager references prediction ids but does not
+    include them, so these rows are labelled source='ledger' and the entries
+    path stays authoritative wherever it has seen the same entry.
+    """
+    con = db.connect()
+    rows = con.execute(
+        "SELECT raw FROM transactions WHERE ts IS NOT NULL ORDER BY ts ASC"
+    ).fetchall()
+    wagers, seen = [], set()
+    for r in rows:
+        try:
+            a = (json.loads(r["raw"]).get("attributes") or {})
+        except (json.JSONDecodeError, TypeError, AttributeError):
+            continue
+        obj = (a.get("object") or {}).get("data")
+        if not isinstance(obj, dict) or obj.get("type") != "new_wager":
+            continue
+        if obj.get("id") is None:
+            continue
+        wagers.append(obj)
+        seen.add(str(obj["id"]))
+    if not wagers:
+        return {"wagers": 0, "written": 0}
+    written = record_entries(wagers, source="ledger")
+    return {"wagers": len(wagers), "distinct": len(seen), "written": written}
 
 
 MONEY_KINDS = ("deposit", "withdrawal")

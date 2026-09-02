@@ -72,6 +72,14 @@ TARGETS = {
         "timeout": 20 * 60,
         "cost": "free (Kalshi settlement)",
     },
+    "account": {
+        "cmd": [str(ROOT / ".venv" / "Scripts" / "python.exe"), "-u",
+                "-m", "prediction.pp_account", "--daily"],
+        "label": "account batch",
+        "timeout": 20 * 60,
+        # Opens a headed Chrome for DataDome, same as the scrape.
+        "cost": "free (no ParlayAPI credits)",
+    },
 }
 
 
