@@ -1104,6 +1104,48 @@ def why_no_price(player: str, stat: str, line: float) -> dict:
     return out
 
 
+def priced_lineups(limit: int = 20) -> list[dict]:
+    """Open entries, with the still-live legs priced against the book stream.
+
+    Only the live legs are priced. A decided leg needs no probability, and
+    showing a book price beside one invites reading it as still in play. `still_needed` is the product over the live legs, which is
+    what the entry actually turns on now rather than what it was worth when it
+    was placed.
+    """
+    from shared import accountstore
+
+    out = []
+    for entry in accountstore.open_lineups(limit):
+        joint = 1.0
+        unpriced = 0
+        for leg in entry["legs"]:
+            if leg["status"] != "live":
+                leg["prob"] = None
+                continue
+            priced = _price(leg.get("side") or "over", leg.get("player") or "",
+                            leg.get("stat") or "",
+                            float(leg["line"]) if leg.get("line") is not None else 0.0,
+                            leg.get("league"))
+            leg["prob"] = priced.prob
+            leg["n_books"] = priced.n_books
+            leg["book_line"] = priced.book_line
+            leg["note"] = priced.note
+            leg["books"] = _live_book_detail(leg.get("player") or "",
+                                             leg.get("stat") or "",
+                                             leg.get("league"))
+            if priced.prob is None:
+                unpriced += 1
+            else:
+                joint *= priced.prob
+        entry["still_needed"] = None if (unpriced or entry["n_live"] == 0) else joint
+        entry["unpriced_live_legs"] = unpriced
+        # A missed leg kills the entry outright; say so rather than leaving a
+        # probability on screen beside a dead ticket.
+        entry["dead"] = entry["n_missed"] > 0
+        out.append(entry)
+    return out
+
+
 def live_status() -> dict:
     from shared import quotestore
 
@@ -1846,6 +1888,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                  "how": "structure first: this endpoint will rank single legs, "
                         "pooled correlations and whole slips off board.db"},
                 501)
+        if self.path.startswith("/api/lineups"):
+            try:
+                return self._json({"lineups": priced_lineups()})
+            except Exception as e:  # noqa: BLE001
+                return self._json({"error": f"{type(e).__name__}: {e}"})
         if self.path.startswith("/api/performance"):
             try:
                 from shared import accountstore

@@ -36,6 +36,67 @@ function chips(ranges, active){
         >${r.label}</a>`).join("") + `</nav>`;
 }
 
+const STATUS_CLS = {hit:"good", missed:"bad", live:"warn", push:"dim",
+                    unknown:"dim"};
+
+function legRow(l){
+  const cls = STATUS_CLS[l.status] || "dim";
+  const side = l.side === "under" ? "LESS" : "MORE";
+  // A decided leg shows its score, not a probability. Only the live ones get
+  // priced, so only they have a number that means anything.
+  const right = l.status === "live"
+    ? (l.prob == null
+        ? `<span class="dim">no book</span>`
+        : `<b>${pct(l.prob)}</b>${l.n_books ? ` <span class="dim">${l.n_books}bk</span>` : ""}`)
+    : `<span class="${cls}">${l.status}</span>`;
+  const at = (l.score == null) ? "" :
+    `<span class="dim"> · at ${l.score}</span>`;
+  return `<tr>
+    <td><span class="${cls}">●</span> ${esc(l.player||"")}
+        <div class="note">${esc(l.stat||"")} ${side} ${l.line ?? "—"}${at}</div></td>
+    <td class="num">${right}</td></tr>`;
+}
+
+function lineupCard(e){
+  const legs = (e.legs||[]);
+  const head = `<b>${e.n_legs||legs.length}-pick</b> · ${money(e.amount_bet_cents)}
+     to win ${money(e.amount_to_win_cents)}
+     <span class="note">${esc(e.sport||"")} ${esc(e.code||"")}</span>`;
+  const tally = `<span class="good">${e.n_hit} hit</span>`
+    + (e.n_live ? ` · <span class="warn">${e.n_live} live</span>` : "")
+    + (e.n_missed ? ` · <span class="bad">${e.n_missed} missed</span>` : "");
+  let foot;
+  if(e.dead){
+    foot = `<div class="note bad">dead — a leg has missed</div>`;
+  } else if(e.still_needed != null){
+    foot = `<div class="note">still needs <b>${pct(e.still_needed)}</b>
+            (all ${e.n_live} live leg${e.n_live===1?"":"s"} hitting)</div>`;
+  } else if(e.unpriced_live_legs){
+    foot = `<div class="note warn">${e.unpriced_live_legs} live leg(s) have no
+            book price, so the entry cannot be priced</div>`;
+  } else {
+    foot = `<div class="note good">all legs decided</div>`;
+  }
+  return `<div class="card"><div>${head}</div>
+    <div class="note" style="margin:4px 0 8px">${tally}</div>
+    <table class="mini"><tbody>${legs.map(legRow).join("")}</tbody></table>
+    ${foot}</div>`;
+}
+
+function renderLineups(d){
+  const el = document.getElementById("lineups");
+  if(!el) return;
+  const ls = (d && d.lineups) || [];
+  if(d && d.error){ el.innerHTML = `<div class="card bad">${esc(d.error)}</div>`; return; }
+  if(!ls.length){
+    el.innerHTML = `<div class="card"><div class="k">Open lineups</div>
+      <div class="empty">none open — open PrizePicks in Chrome to refresh</div></div>`;
+    return;
+  }
+  el.innerHTML = `<div class="k" style="margin-bottom:8px">Open lineups</div>`
+               + ls.map(lineupCard).join("");
+}
+
 function render(d){
   const root = document.getElementById("root");
   const sub  = document.getElementById("sub");
@@ -70,6 +131,9 @@ function render(d){
         `<div class="grid">`
         + kv("deposited (lifetime)", money(d.account.deposited_cents))
         + kv("won (lifetime)", money(d.account.won_cents))
+        // Withdrawn has its own cell rather than being silently absent, so the
+        // hole in the picture is visible where the number belongs.
+        + kv("withdrawn", `<span class="dim">not reported</span>`)
         + kv("balance", money(d.account.credit_cents))
         + kv("withdrawable", money(d.account.withdrawable_cents))
         + `</div>`,
@@ -97,15 +161,21 @@ function render(d){
   // ---- the ledger itself ----
   const txns = d.transactions || [];
   if(txns.length){
+    // Deposits and withdrawals in their OWN columns rather than one signed
+    // amount: the two are read differently, and a column you scan down is the
+    // point of a ledger.
     h += card("Transactions",
-      `<table><thead><tr><th>date</th><th>type</th><th class="num">amount</th>
-       <th>status</th><th>method</th></tr></thead><tbody>`
+      `<table><thead><tr><th>date</th><th class="num">deposited</th>
+       <th class="num">withdrawn</th><th>status</th><th>method</th>
+       </tr></thead><tbody>`
       + txns.map(t => `<tr>
-          <td>${(t.created_at||"").slice(0,10)}</td>
-          <td class="${t.kind==='deposit'?'':(t.kind==='withdrawal'?'good':'dim')}">${t.kind}</td>
-          <td class="num">${money(t.amount_cents)}</td>
-          <td class="dim">${t.status||"—"}</td>
-          <td class="dim">${t.method||"—"}</td></tr>`).join("")
+          <td>${esc((t.created_at||"").slice(0,10))}</td>
+          <td class="num">${t.kind==="deposit" ? money(t.amount_cents) : ""}</td>
+          <td class="num good">${t.kind==="withdrawal" ? money(t.amount_cents) : ""}</td>
+          <td class="dim">${esc(t.status||"—")}</td>
+          <td class="dim">${esc(t.method||"—")}${
+              t.kind==="other" ? ` <span class="warn">(${esc(t.kind)})</span>` : ""}</td>
+          </tr>`).join("")
       + `</tbody></table>`);
   }
 
@@ -125,6 +195,9 @@ function render(d){
     : `${st.entries||0} entries stored · last polled ${ageTxt(st.snapshot_age_s)} ago`;
 }
 
+const esc = s => String(s==null?"":s).replace(/[&<>"']/g,
+  c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
 async function tick(){
   try{
     render(await (await fetch(`/api/performance?range=${encodeURIComponent(RANGE)}`,
@@ -133,4 +206,13 @@ async function tick(){
     document.getElementById("sub").textContent = "not reachable";
   }
 }
+
+// Open lineups poll far faster than the money summary: a live leg's book price
+// moves minute to minute, and this is the half you watch during a game.
+async function tickLineups(){
+  try{ renderLineups(await (await fetch("/api/lineups",{cache:"no-store"})).json()); }
+  catch(e){ /* leave the last render up rather than blanking it */ }
+}
+
 tick(); setInterval(tick, 60000);
+tickLineups(); setInterval(tickLineups, 15000);

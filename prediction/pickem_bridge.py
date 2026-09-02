@@ -285,7 +285,11 @@ class PickemBridge:
             if not isinstance(data, list) or not data:
                 return 0
             if ENTRIES_URL in url:
-                n = accountstore.record_entries(data)
+                # `included` carries the legs: players, lines, sides and the
+                # LIVE score per leg. Without it an entry is a total with no
+                # visible contents, which is what the open-lineups view needs.
+                n = accountstore.record_entries(data,
+                                                included=doc.get("included"))
                 self.entry_rows += n
                 return n
             if any(h in url.lower() for h in TXN_HINTS) or _looks_like_ledger(data):

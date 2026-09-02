@@ -42,6 +42,7 @@ import json
 import time
 
 from shared import db
+from shared.names import name_key
 
 _SCHEMA = """
 -- One row per poll. ts is the primary key, so polling twice in a second is a
@@ -69,6 +70,12 @@ CREATE TABLE IF NOT EXISTS entries(
     amount_to_win_cents INTEGER,
     created_at      TEXT,
     updated_at      TEXT,
+    -- Epoch of created_at, for the date filters. Declared HERE as well as
+    -- being back-filled by ensure_column below: the migration only runs
+    -- against a database that already exists, so a schema that omitted this
+    -- left every FRESH install without the column. Found by the first test run
+    -- against a clean database.
+    created_ts      REAL,
     settled         INTEGER,
     -- The whole entry as the API sent it. Same argument as quotestore: the
     -- normalised columns answer today's questions, and the raw JSON is what
@@ -97,6 +104,37 @@ CREATE TABLE IF NOT EXISTS transactions(
 );
 CREATE INDEX IF NOT EXISTS ix_txn_ts ON transactions(ts);
 CREATE INDEX IF NOT EXISTS ix_txn_kind ON transactions(kind);
+
+-- One row per leg of an entry, resolved from the JSON:API `included` block at
+-- write time.
+--
+-- Resolved on the way in rather than stored raw because `included` is shared
+-- across every entry in a response: keeping it per-entry would store the same
+-- player and score objects once per entry that references them, and re-walking
+-- the graph on every page render is work that only has one answer.
+--
+-- `score` is the LIVE stat value and `is_final` says whether it can still
+-- move. Together they are what makes an open lineup readable: a leg is hit,
+-- missed, or still live, and only the still-live ones need pricing.
+CREATE TABLE IF NOT EXISTS entry_legs(
+    leg_id      TEXT PRIMARY KEY,     -- prediction id
+    entry_id    TEXT NOT NULL,
+    player      TEXT,
+    player_key  TEXT,
+    team        TEXT,
+    league      TEXT,
+    stat        TEXT,
+    line        REAL,
+    side        TEXT,                 -- over | under
+    odds_type   TEXT,                 -- standard | demon | goblin
+    result      TEXT,                 -- pending | won | lost
+    score       REAL,
+    is_final    INTEGER,
+    start_time  TEXT,
+    ingest_ts   REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_legs_entry ON entry_legs(entry_id);
+CREATE INDEX IF NOT EXISTS ix_legs_result ON entry_legs(result);
 """
 
 db.register(_SCHEMA)
@@ -179,8 +217,99 @@ def record_account(attrs: dict, now: float | None = None) -> bool:
     return True
 
 
-def record_entries(entries: list[dict], now: float | None = None) -> int:
-    """Upsert entries from /v1/entries `data`. Returns rows written."""
+def _index_included(included: list | None) -> dict:
+    """(type, id) -> object, for resolving JSON:API relationships."""
+    out = {}
+    for x in included or []:
+        if isinstance(x, dict) and x.get("type") and x.get("id") is not None:
+            out[(x["type"], str(x["id"]))] = x
+    return out
+
+
+def _rel(obj: dict, name: str, idx: dict) -> dict | None:
+    """Follow a to-one relationship into the included index."""
+    ref = ((obj.get("relationships") or {}).get(name) or {}).get("data")
+    if not isinstance(ref, dict):
+        return None
+    return idx.get((ref.get("type"), str(ref.get("id"))))
+
+
+def resolve_legs(entry: dict, idx: dict) -> list[dict]:
+    """Flatten one entry's predictions into leg rows.
+
+    The graph is prediction -> {new_player, projection -> stat_type, score}.
+    Everything the open-lineups view needs is on that path: who, what stat,
+    what line, which side, where the stat currently stands, and whether it can
+    still move.
+    """
+    refs = ((entry.get("relationships") or {}).get("predictions") or {}).get("data")
+    legs = []
+    for ref in refs or []:
+        pred = idx.get((ref.get("type"), str(ref.get("id"))))
+        if not pred:
+            continue
+        a = pred.get("attributes") or {}
+        player = _rel(pred, "new_player", idx) or {}
+        pa = player.get("attributes") or {}
+        proj = _rel(pred, "projection", idx) or {}
+        pra = proj.get("attributes") or {}
+        stat = _rel(proj, "stat_type", idx) or {}
+        score = _rel(pred, "score", idx) or {}
+        sa = score.get("attributes") or {}
+        legs.append({
+            "leg_id": str(pred.get("id")),
+            "player": pa.get("display_name") or pa.get("name"),
+            "team": pa.get("team"),
+            "league": pa.get("league") or pra.get("league"),
+            "stat": (stat.get("attributes") or {}).get("name"),
+            "line": a.get("line_score"),
+            "side": (a.get("wager_type") or "").lower() or None,
+            "odds_type": a.get("odds_type"),
+            # effective_result carries overrides; prefer it over `result`.
+            "result": (a.get("effective_result") or a.get("result") or "").lower()
+                      or None,
+            "score": sa.get("score"),
+            "is_final": bool(sa.get("is_final")),
+            "start_time": pra.get("start_time") or pra.get("board_time"),
+        })
+    return legs
+
+
+def record_legs(entry_id: str, legs: list[dict], now: float | None = None) -> int:
+    now = time.time() if now is None else now
+    vals = []
+    for l in legs:
+        if not l.get("leg_id"):
+            continue
+        player = l.get("player") or ""
+        vals.append((l["leg_id"], str(entry_id), player,
+                     name_key(player) if player else None,
+                     l.get("team"), l.get("league"), l.get("stat"),
+                     float(l["line"]) if l.get("line") is not None else None,
+                     l.get("side"), l.get("odds_type"), l.get("result"),
+                     float(l["score"]) if l.get("score") is not None else None,
+                     1 if l.get("is_final") else 0, l.get("start_time"), now))
+    if not vals:
+        return 0
+    con = db.connect()
+    with db.write_lock:
+        con.executemany(
+            """INSERT INTO entry_legs VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+               ON CONFLICT(leg_id) DO UPDATE SET
+                 result=excluded.result, score=excluded.score,
+                 is_final=excluded.is_final, ingest_ts=excluded.ingest_ts""",
+            vals)
+        con.commit()
+    return len(vals)
+
+
+def record_entries(entries: list[dict], now: float | None = None,
+                   included: list | None = None) -> int:
+    """Upsert entries from /v1/entries `data`. Returns rows written.
+
+    `included` is the rest of the JSON:API document. Passing it also stores the
+    resolved legs, which is what the open-lineups view reads.
+    """
     now = time.time() if now is None else now
     vals = []
     for e in entries:
@@ -221,6 +350,14 @@ def record_entries(entries: list[dict], now: float | None = None) -> int:
                  ingest_ts=excluded.ingest_ts,
                  created_ts=excluded.created_ts""", vals)
         con.commit()
+
+    if included is not None:
+        idx = _index_included(included)
+        for e in entries:
+            a = e.get("attributes") or {}
+            eid = a.get("uuid") or e.get("id")
+            if eid:
+                record_legs(str(eid), resolve_legs(e, idx), now)
     return len(vals)
 
 
@@ -378,6 +515,71 @@ def transactions(rng: str = "30d", limit: int = 200) -> list[dict]:
             "SELECT * FROM transactions WHERE ts >= ? ORDER BY ts DESC LIMIT ?",
             (start, limit)).fetchall()
     return [{k: r[k] for k in r.keys() if k != "raw"} for r in rows]
+
+
+def leg_status(leg: dict) -> str:
+    """'hit' | 'missed' | 'live' | 'unknown' for one leg.
+
+    PrizePicks' own result is trusted when it has settled. Before that the
+    live score decides, and the two sides are NOT symmetric:
+
+      * An OVER is decided the moment the score passes the line -- 2 hits on a
+        1.5 line cannot be taken back.
+      * An UNDER is only decided when the game ends, however far below the line
+        it sits, because the stat can still climb.
+
+    Treating them the same is the mistake that would make an under look safe
+    with three innings left.
+    """
+    r = (leg.get("result") or "").lower()
+    if r in ("won", "win", "hit"):
+        return "hit"
+    if r in ("lost", "loss", "missed"):
+        return "missed"
+
+    score, line, side = leg.get("score"), leg.get("line"), leg.get("side")
+    if score is None or line is None or not side:
+        return "unknown"
+
+    if leg.get("is_final"):
+        if score == line:
+            return "push"
+        over = score > line
+        return "hit" if (over == (side == "over")) else "missed"
+
+    if side == "over":
+        # Irreversible once cleared.
+        return "hit" if score > line else "live"
+    # under: still live until final, but already dead if it has gone past.
+    return "missed" if score > line else "live"
+
+
+def open_lineups(limit: int = 20) -> list[dict]:
+    """Unsettled entries with their legs, newest first."""
+    con = db.connect()
+    rows = con.execute(
+        """SELECT * FROM entries WHERE settled=0
+           ORDER BY COALESCE(created_ts, 0) DESC LIMIT ?""", (limit,)).fetchall()
+    out = []
+    for e in rows:
+        legs = [dict(l) for l in con.execute(
+            "SELECT * FROM entry_legs WHERE entry_id=? ORDER BY rowid",
+            (e["entry_id"],)).fetchall()]
+        for l in legs:
+            l["status"] = leg_status(l)
+        out.append({
+            "entry_id": e["entry_id"], "code": e["code"],
+            "sport": e["sport"], "game_mode": e["game_mode"],
+            "n_legs": e["parlay_count"],
+            "amount_bet_cents": e["amount_bet_cents"],
+            "amount_to_win_cents": e["amount_to_win_cents"],
+            "created_at": e["created_at"],
+            "legs": legs,
+            "n_hit": sum(1 for l in legs if l["status"] == "hit"),
+            "n_missed": sum(1 for l in legs if l["status"] == "missed"),
+            "n_live": sum(1 for l in legs if l["status"] == "live"),
+        })
+    return out
 
 
 def balance_series(limit: int = 500) -> list[dict]:

@@ -6,6 +6,9 @@
 <nav id="nav"></nav>
 <h1>Performance</h1>
 <div class="sub" id="sub">money in, money out</div>
+<!-- Open lineups first: it is the only part that changes while you watch, and
+     it lives outside #root so the 60s money refresh cannot wipe it. -->
+<div id="lineups"></div>
 <div id="root"><div class="empty">loading…</div></div>
 <script src="/static/shell.js"></script>
 <script src="/static/perf.js"></script>
