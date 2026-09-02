@@ -42,8 +42,28 @@ $Tasks = @(
      Desc = "Runs instructions sent from the phone, commits and pushes" }
 )
 
+# Scheduled one-shot jobs, as opposed to the long-running services above.
+# 8AM CT for the audit because books post player props on the MORNING of the
+# game -- auditing the night before measures a board they have not priced yet
+# and reports gaps that are really just timing.
+$Jobs = @(
+  @{ Name = "algo: mapping audit 8AM CT"
+     Cmd  = Join-Path $Root "run_map_audit.cmd"
+     At   = "08:00"
+     Desc = "Audits board-to-book mapping coverage and queues fixes for the agent" },
+  @{ Name = "algo: account batch"
+     Cmd  = Join-Path $Root "run_account.cmd"
+     At   = "09:00"
+     Desc = "Balances, entries, two live ledger months, then mine wagers" },
+  @{ Name = "algo: watchdog"
+     Cmd  = Join-Path $Root ".venv\Scripts\python.exe"
+     Arg  = "-m run.watchdog"
+     At   = "18:30"
+     Desc = "Alerts when the batch, settlement or account polling goes quiet" }
+)
+
 if ($Remove) {
-  foreach ($t in $Tasks) {
+  foreach ($t in ($Tasks + $Jobs)) {
     if (Get-ScheduledTask -TaskName $t.Name -ErrorAction SilentlyContinue) {
       Unregister-ScheduledTask -TaskName $t.Name -Confirm:$false
       "removed $($t.Name)"
@@ -71,10 +91,33 @@ foreach ($t in $Tasks) {
   "registered $($t.Name)"
 }
 
+foreach ($j in $Jobs) {
+  $action = if ($j.Arg) {
+    New-ScheduledTaskAction -Execute $j.Cmd -Argument $j.Arg -WorkingDirectory $Root
+  } else {
+    New-ScheduledTaskAction -Execute $j.Cmd -WorkingDirectory $Root
+  }
+  # StartWhenAvailable so a missed run (asleep, powered off) fires on the next
+  # wake rather than being skipped -- the same setting the 5PM batch uses, and
+  # the reason a missed morning self-heals.
+  $settings = New-ScheduledTaskSettingsSet `
+      -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+      -StartWhenAvailable -WakeToRun `
+      -ExecutionTimeLimit (New-TimeSpan -Hours 2)
+  $trigger = New-ScheduledTaskTrigger -Daily -At $j.At
+  $principal = New-ScheduledTaskPrincipal -UserId $User -LogonType Interactive -RunLevel Limited
+
+  Register-ScheduledTask -TaskName $j.Name -Action $action -Trigger $trigger `
+      -Settings $settings -Principal $principal -Description $j.Desc -Force | Out-Null
+  "registered $($j.Name)  (daily $($j.At))"
+}
+
 ""
-"Start them now without logging out:"
+"Start the services now without logging out:"
 foreach ($t in $Tasks) { "  Start-ScheduledTask -TaskName '$($t.Name)'" }
 ""
-"The 5PM batch task is untouched -- it already exists as 'PrizePicks Daily 5PM CT'."
-"Add the watchdog too if you want alerts when the batch goes quiet:"
-"  see run/watchdog.py --setup, then schedule 'python -m run.watchdog' at 18:30"
+"The 5PM scan is untouched -- it already exists as 'PrizePicks Daily 5PM CT'."
+""
+"NOTE: the mapping audit only results in a CODE CHANGE while"
+"'algo: agent daemon' is running. Without it the audit still runs and queues"
+"the work; it simply waits."
