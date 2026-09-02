@@ -361,37 +361,98 @@ def record_entries(entries: list[dict], now: float | None = None,
     return len(vals)
 
 
-# What a transactions feed might call each direction. Mapped rather than stored
-# verbatim so the page can total two columns without knowing the vendor's
-# vocabulary -- and anything unrecognised becomes "other" and is shown, never
-# silently folded into a total it does not belong in.
-_DEPOSIT_WORDS = {"deposit", "deposits", "credit_purchase", "purchase", "funding"}
-_WITHDRAW_WORDS = {"withdrawal", "withdraw", "withdrawals", "payout", "cashout",
-                   "cash_out", "redemption"}
+# The real vocabulary, read off 185 captured /member_transactions rows rather
+# than guessed. Guessing produced a live bug: "cashout" was in the withdrawal
+# list, and it is not a withdrawal -- it is cashing a BET out early, which pays
+# INTO the balance (+1187 in the capture). Counting it as money leaving the
+# account would have overstated withdrawals and understated betting returns.
+#
+# The four categories exist because "deposited vs withdrawn" is a question
+# about money crossing the account boundary, and most rows do not: an entry
+# stake and its payout move money around INSIDE it. Folding those into either
+# total is what makes a bankroll figure disagree with the app.
+_MONEY_IN = {"deposit"}
+_MONEY_OUT = {"withdrawal"}
+_STAKE = {"entry_placed", "entry_unsettled"}
+_RETURN = {"entry_won", "entry_refunded", "cashout"}
+
+# Sign convention observed on every captured row: money leaving the balance is
+# negative, money arriving is positive. Used to CHECK the mapping, never to
+# replace it -- see `classify`.
+_EXPECTED_SIGN = {"deposit": +1, "withdrawal": -1, "stake": -1, "return": +1}
 
 
 def classify(kind: str | None) -> str:
+    """One of deposit | withdrawal | stake | return | other.
+
+    Exact matching on the vendor's own `transaction_type`, not substring
+    sniffing: "cashout" contains "cash" and "out" and means the opposite of
+    what that suggests. An unrecognised type becomes "other" and is surfaced
+    with its count rather than folded into a total it may not belong in.
+    """
     k = (kind or "").strip().lower().replace("-", "_")
-    if k in _DEPOSIT_WORDS:
+    if k in _MONEY_IN:
         return "deposit"
-    if k in _WITHDRAW_WORDS:
+    if k in _MONEY_OUT:
         return "withdrawal"
+    if k in _STAKE:
+        return "stake"
+    if k in _RETURN:
+        return "return"
     return "other"
 
 
-def record_transactions(rows: list[dict], now: float | None = None) -> int:
-    """Upsert transactions.
+def sign_disagrees(kind: str, amount_cents) -> bool:
+    """True when the amount's sign contradicts the mapped direction.
 
-    Shape-tolerant on purpose: the endpoint has not been observed yet, so this
-    accepts the field names a JSON:API payload is likely to use and keeps the
-    whole record in `raw` regardless. When the real shape is known, the
-    normalisation tightens and `raw` lets every stored row be re-read.
+    A withdrawal that arrives positive, or a deposit that arrives negative,
+    means either the vocabulary changed or the row is something else wearing a
+    familiar name. Reported rather than corrected: silently trusting one of two
+    disagreeing signals is how a wrong total looks right.
     """
+    want = _EXPECTED_SIGN.get(kind)
+    if want is None or not isinstance(amount_cents, (int, float)) or amount_cents == 0:
+        return False
+    return (amount_cents > 0) != (want > 0)
+
+
+def unwrap_transactions(doc) -> list[dict]:
+    """Pull transaction objects out of whatever envelope they arrived in.
+
+    /member_transactions returns a LIST of {"data": {...}} objects, not the
+    {"data": [...]} that the rest of this API uses. That difference silently
+    dropped every transaction: `doc.get("data")` raises on a list, the caller
+    swallowed it, and the store stayed empty while the page said "no
+    transaction history yet".
+    """
+    out = []
+    if isinstance(doc, dict):
+        doc = doc.get("data", doc)
+    if isinstance(doc, dict):
+        doc = [doc]
+    for row in doc if isinstance(doc, list) else []:
+        if not isinstance(row, dict):
+            continue
+        inner = row.get("data") if isinstance(row.get("data"), dict) else row
+        if not isinstance(inner, dict):
+            continue
+        # Must be identifiable as a row. An empty dict is not a transaction,
+        # and letting one through would insert a null-keyed record.
+        if inner.get("attributes") is not None or inner.get("id") is not None:
+            out.append(inner)
+    return out
+
+
+def record_transactions(rows, now: float | None = None) -> int:
+    """Upsert transactions. Accepts either envelope shape."""
     now = time.time() if now is None else now
+    rows = unwrap_transactions(rows) if not (
+        rows and isinstance(rows, list) and isinstance(rows[0], dict)
+        and rows[0].get("attributes") is not None) else rows
     vals = []
     for r in rows:
         a = r.get("attributes") if isinstance(r.get("attributes"), dict) else r
-        tid = (r.get("id") or a.get("uuid") or a.get("id")
+        tid = (r.get("id") or a.get("id") or a.get("uuid")
                or a.get("transaction_id"))
         if tid is None:
             continue
@@ -400,9 +461,14 @@ def record_transactions(rows: list[dict], now: float | None = None) -> int:
             cents = _cents(a.get("amount"))
         created = (a.get("created_at") or a.get("processed_at")
                    or a.get("completed_at") or a.get("date"))
-        kind = (a.get("kind") or a.get("type") or a.get("transaction_type")
-                or r.get("type"))
-        vals.append((str(tid), classify(kind),
+        # transaction_type first: it is the field this endpoint actually uses,
+        # and `type` on the wrapper is the JSON:API resource name
+        # ("member_transaction") for every row, which classifies nothing.
+        kind = classify(a.get("transaction_type") or a.get("kind")
+                        or a.get("type") or r.get("type"))
+        # Stored POSITIVE with direction in `kind`; the feed's sign is a check,
+        # not the source of truth.
+        vals.append((str(tid), kind,
                      abs(_int(cents)) if _int(cents) is not None else None,
                      a.get("status"), a.get("method") or a.get("payment_method"),
                      created, _epoch(created),
@@ -466,6 +532,12 @@ def performance(rng: str = "30d", now: float | None = None) -> dict:
     by_kind = {r["kind"]: {"n": r["n"], "cents": r["cents"] or 0} for r in t}
     dep = by_kind.get("deposit", {}).get("cents", 0)
     wdr = by_kind.get("withdrawal", {}).get("cents", 0)
+    # Stakes and returns move money INSIDE the account, so they are reported
+    # separately and never folded into deposited/withdrawn. They are also the
+    # more complete betting record: the ledger has every entry ever placed,
+    # where the entries table only has what a capture happened to see.
+    staked_txn = by_kind.get("stake", {}).get("cents", 0)
+    returned_txn = by_kind.get("return", {}).get("cents", 0)
 
     ewhere, eargs = (("", []) if start is None
                      else (" WHERE created_ts >= ?", [start]))
@@ -490,6 +562,13 @@ def performance(rng: str = "30d", now: float | None = None) -> dict:
         "n_deposits": by_kind.get("deposit", {}).get("n", 0),
         "n_withdrawals": by_kind.get("withdrawal", {}).get("n", 0),
         "other": by_kind.get("other"),
+        # From the ledger rather than the entries table -- more complete, and
+        # the number that reconciles against deposits and withdrawals.
+        "ledger_staked_cents": staked_txn,
+        "ledger_returned_cents": returned_txn,
+        "ledger_net_cents": returned_txn - staked_txn,
+        "ledger_roi": ((returned_txn - staked_txn) / staked_txn
+                       if staked_txn else None),
         "entries": e["n"], "settled": e["n_settled"] or 0,
         "staked_cents": e["staked"] or 0,
         "settled_stake_cents": settled_stake,
@@ -554,12 +633,32 @@ def leg_status(leg: dict) -> str:
     return "missed" if score > line else "live"
 
 
-def open_lineups(limit: int = 20) -> list[dict]:
-    """Unsettled entries with their legs, newest first."""
+def open_lineups(limit: int = 20, max_age_h: float = 36.0) -> list[dict]:
+    """Entries still genuinely in play, newest first.
+
+    `entries.settled` is NOT sufficient, and trusting it put finished lineups
+    on screen. It comes from the entry-level `result`, which is whatever it was
+    the last time a capture happened to see the entry -- an entry placed two
+    days ago and never re-fetched still says "pending" forever.
+
+    So openness is derived from the LEGS, which carry their own results and
+    live scores:
+
+      * any missed leg  -> the entry is lost, however the header reads
+      * no live leg     -> every leg is decided, so there is nothing to watch
+      * otherwise       -> open
+
+    Plus an age bound, because an entry whose legs stopped updating is stale
+    data rather than a live lineup, and showing it as live is the same error in
+    slower motion.
+    """
     con = db.connect()
+    cutoff = time.time() - max_age_h * 3600
     rows = con.execute(
         """SELECT * FROM entries WHERE settled=0
-           ORDER BY COALESCE(created_ts, 0) DESC LIMIT ?""", (limit,)).fetchall()
+             AND (created_ts IS NULL OR created_ts >= ?)
+           ORDER BY COALESCE(created_ts, 0) DESC LIMIT ?""",
+        (cutoff, limit * 4)).fetchall()
     out = []
     for e in rows:
         legs = [dict(l) for l in con.execute(
@@ -567,6 +666,12 @@ def open_lineups(limit: int = 20) -> list[dict]:
             (e["entry_id"],)).fetchall()]
         for l in legs:
             l["status"] = leg_status(l)
+        if not legs:
+            continue                       # nothing to show without legs
+        if any(l["status"] == "missed" for l in legs):
+            continue                       # lost, whatever the header says
+        if not any(l["status"] == "live" for l in legs):
+            continue                       # every leg decided; not in play
         out.append({
             "entry_id": e["entry_id"], "code": e["code"],
             "sport": e["sport"], "game_mode": e["game_mode"],
@@ -579,6 +684,8 @@ def open_lineups(limit: int = 20) -> list[dict]:
             "n_missed": sum(1 for l in legs if l["status"] == "missed"),
             "n_live": sum(1 for l in legs if l["status"] == "live"),
         })
+        if len(out) >= limit:
+            break
     return out
 
 

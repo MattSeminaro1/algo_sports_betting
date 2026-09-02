@@ -69,7 +69,8 @@ ACCOUNT_URL = "/users/current"
 ENTRIES_URL = "/v1/entries"
 # The transaction endpoint has never been observed, so matching it by URL means
 # guessing a name. These hints are kept as the cheap first check --
-TXN_HINTS = ("transact", "wallet", "payment", "ledger", "cashier", "activity")
+TXN_HINTS = ("member_transactions", "transact", "wallet", "payment", "ledger",
+             "cashier", "activity")
 # -- but the reliable test is the BODY. A ledger row says what it is, whatever
 # the route is called, so a list whose entries carry a direction word and an
 # amount is treated as transactions even from an unrecognised URL. Guessing a
@@ -274,6 +275,22 @@ class PickemBridge:
             return 0
         try:
             from shared import accountstore
+            # A LIST at the top level is /member_transactions, which wraps each
+            # row in its own {"data": {...}} instead of the {"data": [...]} the
+            # rest of this API uses. Handled first: doc.get() raises on a list,
+            # and that exception silently dropped every transaction.
+            if isinstance(doc, list):
+                rows = accountstore.unwrap_transactions(doc)
+                if not rows:
+                    return 0
+                n = accountstore.record_transactions(rows)
+                self.txn_rows += n
+                if n:
+                    print(f"  transactions: {n} row(s) from "
+                          f"{url.split('?')[0][:80]}")
+                return n
+            if not isinstance(doc, dict):
+                return 0
             if ACCOUNT_URL in url:
                 attrs = (doc.get("data") or {}).get("attributes") or {}
                 if not attrs:
