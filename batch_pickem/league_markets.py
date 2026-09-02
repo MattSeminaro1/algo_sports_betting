@@ -59,6 +59,46 @@ NFL_MAP: dict[str, str | None] = {
     "fantasy score": None,
 }
 
+# College football. NOT a copy of NFL_MAP: the feed uses different market keys
+# for the same stat -- player_receiving_yards here against player_reception_yds
+# for the NFL -- so reusing the NFL map would have mapped every CFB stat to a
+# market that does not exist and silently priced nothing.
+#
+# Measured 2026-09-01 across all three books: bet365 is the ONLY one with
+# two-sided NCAAF props (503 rows); DraftKings returns 2,041 rows and Fanatics
+# 130, all of them milestone/anytime markets ("25+ receiving yards", "anytime
+# TD") which are one-sided and cannot be devigged. So CFB coverage lives or
+# dies on bet365, and bet365 truncates at 5,000 rows on large slates.
+#
+# This also corrects docs/live_ui.md, which said CFB had no book coverage at
+# all. It had none through the OLD pipeline; the ParlayAPI feed carries it.
+CFB_MAP: dict[str, str | None] = {
+    "receiving yards": "player_receiving_yards",
+    "rush yards": "player_rushing_yards",
+    "pass yards": "player_passing_yards",
+    "receptions": "player_receptions",
+    "pass tds": "player_passing_tds",
+    "rush attempts": "player_rushing_attempts",
+    "pass attempts": "player_passing_attempts",
+    "pass completions": "player_pass_completions",
+    "kicking points": "player_kicking_points",
+    "longest reception": "player_longest_reception",
+    "longest rush": "player_longest_rush",
+    "longest completion": "player_longest_completion",
+    # On the board, with no two-sided market behind them. Listed explicitly so
+    # a future reader sees they were considered and rejected, not overlooked:
+    # touchdown and FG props are quoted as anytime/milestone markets only.
+    "player touchdowns": None,
+    "rec tds": None,
+    "rush tds": None,
+    "int": None,
+    "fg made": None,
+    "pat made": None,
+    "pass+rush yds": None,
+    "rush+rec yds": None,
+    "fantasy score": None,
+}
+
 NHL_MAP: dict[str, str | None] = {
     "points": "player_points",
     "shots on goal": "player_shots_on_goal",
@@ -79,6 +119,27 @@ LEAGUES: dict[str, dict] = {
     "NFL": {"sport_key": "americanfootball_nfl", "stat_map": NFL_MAP},
     "NBA": {"sport_key": "basketball_nba", "stat_map": WNBA_MAP},
     "NHL": {"sport_key": "icehockey_nhl", "stat_map": NHL_MAP},
+    "CFB": {"sport_key": "americanfootball_ncaaf", "stat_map": CFB_MAP},
+}
+
+# Leagues on the PrizePicks board with NO usable book reference, and why.
+# Kept as a record so the same probe is not run twice: each was checked across
+# all three DAILY_BOOKS on 2026-09-01 and returned zero two-sided rows, which
+# is what a devig needs. A league here is scraped and stored, just never
+# priced -- absence of a reference, not absence of interest.
+NO_BOOK_REFERENCE: dict[str, str] = {
+    "TENNIS": "no player props from any of the three books (0 rows)",
+    "EPL": "no player props from any book; soccer_epl returns nothing",
+    "SOCCER": "board league is a catch-all across competitions, so it maps to "
+              "no single sport key; would need per-game league resolution",
+    "KBO": "no player props from any book (0 rows)",
+    "NPB": "no player props from any book (0 rows)",
+    "CS2": "esports props are not carried two-sided",
+    "LoL": "esports props are not carried two-sided",
+    "VAL": "esports props are not carried two-sided",
+    "UFC": "fight props are one-sided (method/round markets)",
+    "MLBLIVE": "in-play inning props; books quote the full game, a different "
+               "event -- see the period-prop guard",
 }
 
 
@@ -114,4 +175,8 @@ CHEAP_MARKETS: dict[str, list[str]] = {
             "player_threes", "player_points_rebounds_assists"],
     "NHL": ["player_points", "player_shots_on_goal", "player_goals",
             "player_total_saves"],
+    # The four with the most two-sided rows on bet365, which is the only book
+    # quoting NCAAF two-sided at all.
+    "CFB": ["player_receiving_yards", "player_rushing_yards",
+            "player_receptions", "player_passing_yards"],
 }

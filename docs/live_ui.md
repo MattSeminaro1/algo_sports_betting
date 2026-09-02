@@ -223,9 +223,19 @@ having nothing, with the code blaming coverage instead of the clock.
 
 * **bet365's MLB response truncates at 5,000 rows**, so book coverage is
   incomplete on large slates. The warning is printed during a match.
-* **CFB and NFL have no book coverage** in this pipeline (`no props from
-  bet365`), so college football legs can only ever be promo/flash plays with no
-  sharp reference behind them.
+* **CFB coverage rests entirely on bet365.** Measured 2026-09-01 across all
+  three books: bet365 returns 503 two-sided NCAAF rows, while DraftKings
+  returns 2,041 and Fanatics 130 — all of them milestone/anytime markets
+  ("25+ receiving yards", "anytime TD"), which are one-sided and cannot be
+  devigged. So if bet365 is down or truncates, CFB has no reference at all.
+  (This entry previously said CFB and NFL had no coverage; that was true of the
+  old Odds API path, not the ParlayAPI feed.)
+* **Most of the board cannot be priced, and that is a book limitation.** Of
+  45,858 scraped rows only ~46% map to a two-sided market. Tennis (4,400 rows),
+  EPL (2,448), KBO, NPB and the esports leagues return *zero* two-sided props
+  from any of the three books — see `NO_BOOK_REFERENCE` in
+  `batch_pickem/league_markets.py`, which records the probe so it is not
+  repeated. Those leagues are scraped and stored, never priced.
 * **In-play quote age is the number that matters.** On one measured MLB pull
   the median book quote was 20 minutes old with only 4% fresher than two
   minutes. The age column is colour-coded: green under 2 min, red past 10.
