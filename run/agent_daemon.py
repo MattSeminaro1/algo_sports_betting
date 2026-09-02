@@ -109,6 +109,33 @@ def _dirty() -> bool:
     return bool(git("status", "--porcelain").stdout.strip())
 
 
+def run_tests(timeout: int = 600) -> tuple[bool, str]:
+    """The gate between an unattended patch and main. (ok, tail of output).
+
+    Until this existed, `ast.parse` was the only thing a patch had to satisfy
+    -- a syntax check. c1fdfad changed the logic that decides what gets bet,
+    and nothing verified either half of it; it happened to be correct.
+
+    A MISSING suite is not a pass. Returning ok=True when pytest is absent
+    would mean deleting tests/ silently restores the old no-gate behaviour,
+    which is exactly the failure this is here to prevent.
+    """
+    exe = str(ROOT / ".venv" / "Scripts" / "python.exe")
+    try:
+        p = subprocess.run([exe, "-m", "pytest", "tests/", "-q",
+                            "--no-header", "-x"],
+                           cwd=ROOT, capture_output=True, text=True,
+                           timeout=timeout)
+    except FileNotFoundError:
+        return False, "python not found; cannot run tests"
+    except subprocess.TimeoutExpired:
+        return False, f"tests timed out after {timeout // 60} min"
+    out = ((p.stdout or "") + (p.stderr or "")).strip()
+    if p.returncode == 5:                     # pytest's "no tests collected"
+        return False, "no tests were collected -- refusing to commit blind"
+    return p.returncode == 0, "\n".join(out.splitlines()[-25:])
+
+
 def autofix(target: str, issue: str) -> dict:
     """Re-run; if it fails, let Claude patch, prove the patch, then ship it."""
     ok, tail = run_target(target)
@@ -149,7 +176,18 @@ def autofix(target: str, issue: str) -> dict:
         return {"ok": False, "why": "no code change was made", "said": said,
                 "tail": tail}
 
-    # The patch has to prove itself against the thing that was broken.
+    # The patch has to prove itself twice: the thing that was broken now
+    # works, AND nothing else broke on the way. The second half matters most
+    # for a fix under time pressure -- "make the scan stop failing" has an
+    # easy wrong answer that removes whatever was raising.
+    ok_tests, test_out = run_tests()
+    if not ok_tests:
+        git("reset", "--hard", before)
+        git("clean", "-fd")
+        log("autofix broke the tests; reverted")
+        return {"ok": False, "why": "the test suite failed; reverted",
+                "tests": test_out, "said": said, "tail": tail}
+
     ok2, tail2 = run_target(target)
     if not ok2:
         stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -214,7 +252,11 @@ def run_instruction(text: str) -> dict:
         f"committing is already handled, and it is not a reason to refuse.\n"
         f"- Make the change and stop.\n"
         f"- Keep it minimal and in the style of the surrounding code.\n"
-        f"- Do NOT weaken or delete a test or a check to make something pass.\n"
+        f"- The test suite in tests/ runs before your change is committed, and "
+        f"a failure discards the whole patch. Do NOT weaken, skip or delete a "
+        f"test to make it pass -- if a test is genuinely wrong, say so and "
+        f"leave it. If you change behaviour deliberately, update the test to "
+        f"assert the NEW behaviour and explain why in your reply.\n"
         f"- You cannot restart services or run operational commands. If the "
         f"request needs one, make any code change it needs and say which "
         f"command the operator should run.\n"
@@ -255,6 +297,14 @@ def run_instruction(text: str) -> dict:
         log(f"instruction produced unparseable Python; reverted: {bad}")
         return {"ok": False, "why": "changed Python does not parse; reverted",
                 "errors": bad, "said": said}
+
+    ok_tests, test_out = run_tests()
+    if not ok_tests:
+        git("reset", "--hard", before)
+        git("clean", "-fd")
+        log("instruction broke the tests; reverted")
+        return {"ok": False, "why": "the test suite failed; reverted",
+                "tests": test_out, "said": said}
 
     first = text.strip().splitlines()[0][:68]
     git("add", "-A")

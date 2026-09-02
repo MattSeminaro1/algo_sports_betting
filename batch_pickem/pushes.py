@@ -30,17 +30,23 @@ WHAT A PUSH DOES TO AN ENTRY
 ----------------------------
 The pushed leg is voided and the entry reverts to the next size down, paid at
 that size's multiplier: a 3-pick with one push becomes a 2-pick at 3.0x rather
-than 5.5x. Below the minimum entry size the whole thing refunds.
+than 6.0x. Below the minimum entry size it pays 1.5x -- NOT a refund, which is
+what this said until the payout table was corrected from captured wagers.
 
 So a push DEMOTES rather than protects. The intuition that it is free downside
-cover is wrong here: surrendering 5.5x for 3.0x costs more than dodging one
+cover is wrong here: surrendering 6.0x for 3.0x costs more than dodging one
 leg's loss is worth, so a whole-number line is worse than the same edge on a
 half-point line, and needs a higher win rate to break even:
 
-    push rate    0%  ->  need 56.65% per leg      (3-pick at 5.5x)
-    push rate   10%  ->  need 57.09% per leg
-    push rate   20%  ->  need 57.98% per leg
-    push rate   30%  ->  need 59.36% per leg
+    push rate    0%  ->  need 55.03% per leg      (3-pick at 6.0x)
+    push rate   10%  ->  need 55.59% per leg
+    push rate   20%  ->  need 56.24% per leg
+    push rate   30%  ->  need 57.01% per leg
+
+These are pinned in tests/test_pushes.py. The numbers above were stale for long
+enough to be quotable as fact -- they were computed against the old 5.5x table
+and never revised when it moved to 6.0x -- which is the argument for asserting
+them against the code rather than trusting the prose.
 
 A push is a THIRD outcome that changes the payout table, which is why it cannot
 be folded into either probability.
@@ -188,7 +194,17 @@ def entry_ev(legs: list[LegProbs], correlation_lift: float = 1.0) -> dict:
         return {"ev": -1.0, "payout": 0.0, "push_any": 0.0}
 
     total = 0.0
-    push_any = 0.0
+    # P(at least one push) is the complement of nothing pushing. It CANNOT be
+    # accumulated from the loop below: `p` there is P(this subset pushes) with
+    # no factor for the others not pushing -- correct for the EV term, because
+    # `joint` supplies the survivors' outcomes -- but summing it over every
+    # subset gives (1+q)^n - 1, which is not a probability. At a 30% push rate
+    # that reported 119.7%, and the slip page renders it as "P(any push)".
+    push_any = 1.0
+    for leg in legs:
+        push_any *= (1.0 - leg.push)
+    push_any = 1.0 - push_any
+
     # iterate over every subset of pushed legs via a bitmask
     for mask in range(1 << n):
         p = 1.0
@@ -202,8 +218,6 @@ def entry_ev(legs: list[LegProbs], correlation_lift: float = 1.0) -> dict:
                 survivors.append(leg)
         if p <= 0.0:
             continue
-        if pushed:
-            push_any += p
         # survivors must all win
         joint = 1.0
         for leg in survivors:
