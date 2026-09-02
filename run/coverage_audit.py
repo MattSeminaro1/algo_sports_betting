@@ -299,6 +299,10 @@ def main() -> None:
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--no-apply", action="store_true",
                     help="write the evidence packet, do not call Claude")
+    ap.add_argument("--wait-revert", type=float, default=20.0,
+                    help="minutes to stay alive after pushing, listening for a "
+                         "Revert tap. This is what makes the button work with "
+                         "no daemon running; 0 disables it.")
     args = ap.parse_args()
 
     print("gathering evidence (0 credits: /sports and /props/markets)…")
@@ -353,17 +357,116 @@ def main() -> None:
     push = git("push", "origin", "main")
     print(f"committed {sha}; push {'ok' if push.returncode == 0 else 'FAILED'}")
     _notify_done(sha, before, after, summary, push.returncode == 0)
+    if args.wait_revert > 0:
+        await_revert(sha, minutes=args.wait_revert)
 
 
 def _notify_done(sha, before, after, summary, pushed):
     from shared import notify
     notify.push(
         f"Coverage {before*100:.1f}% → {after*100:.1f}%",
-        f"commit {sha}, pushed={pushed}\n\n{summary[:900]}",
+        f"commit {sha}, pushed={pushed}\n\n{summary[:800]}\n\n"
+        # The button only works while something is listening. The command is
+        # spelled out so there is always a path that needs nothing running.
+        f"To undo later:  git revert {sha}",
         tags="chart_with_upwards_trend",
         actions=[{"label": "Revert",
                   "command": notify.make_command("revert", "coverage_audit",
                                                  sha=sha)}])
+
+
+def await_revert(sha: str, minutes: float = 20.0) -> bool:
+    """Listen for a Revert tap for a while after pushing. Returns whether it
+    reverted.
+
+    This exists because the Revert BUTTON publishes to the ntfy command topic,
+    and the only thing that normally listens there is run.agent_daemon -- the
+    dependency this job was built not to have. Without this window, the
+    notification would offer a button that silently did nothing whenever the
+    daemon was down.
+
+    So the job stays alive briefly and listens for its own revert. Tap within
+    the window and it undoes itself with nothing else running; miss it and the
+    notification still carries the literal `git revert` command, and the Ops
+    page or the daemon can do it later.
+
+    Polling rather than streaming: this is a bounded wait with a definite end,
+    and a poll cannot leave a half-open connection behind when the process
+    exits.
+
+    IF THE DAEMON IS ALSO RUNNING, IT WILL USUALLY WIN. Both subscribe to the
+    same topic, and a command's nonce is single-use, so whoever verifies first
+    consumes it and the other sees "replay: nonce already used". That is
+    harmless -- the daemon performs the same revert -- but it makes this
+    function look broken when tested with the daemon up, which cost an hour
+    once. Either listener reverts; you do not get two reverts, and you do not
+    get none.
+    """
+    import time as _t
+
+    from shared import notify
+
+    topic = notify.command_topic()
+    if not topic:
+        return False
+    from curl_cffi import requests as _rq
+
+    deadline = _t.time() + minutes * 60
+    since = int(_t.time())
+    # ntfy re-delivers everything after `since` on every poll, and verify()
+    # burns a command's single-use nonce the first time it sees it. Without
+    # this set, the second poll refuses a still-valid command as a replay --
+    # and a command that arrived while we were looking at a different sha
+    # would be dead before it could ever match. Measured: three identical
+    # "replay: nonce already used" refusals per command.
+    seen_ids: set[str] = set()
+    print(f"listening {minutes:.0f} min for a Revert tap "
+          f"(nothing else needs to be running)…")
+    while _t.time() < deadline:
+        try:
+            r = _rq.get(f"{notify.BASE}/{topic}/json?poll=1&since={since}",
+                        timeout=30)
+            for line in (r.text or "").splitlines():
+                if not line.strip():
+                    continue
+                try:
+                    msg = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if msg.get("event") != "message":
+                    continue
+                mid = str(msg.get("id") or "")
+                if mid and mid in seen_ids:
+                    continue                    # already verified this one
+                if mid:
+                    seen_ids.add(mid)
+                payload, why = notify.verify(
+                    notify.decode_body(msg.get("message", "")))
+                if payload is None:
+                    print(f"  refused a command: {why}")
+                    continue
+                if payload.get("action") != "revert":
+                    continue
+                if payload.get("sha") and payload["sha"] != sha:
+                    continue
+                print(f"  revert requested for {sha}")
+                r1 = git("revert", "--no-edit", sha)
+                if r1.returncode != 0:
+                    notify.push("Revert failed",
+                                (r1.stderr or "")[-500:], tags="x",
+                                priority="high")
+                    return False
+                push = git("push", "origin", "main")
+                notify.push(
+                    "Reverted",
+                    f"{sha} undone; pushed={push.returncode == 0}",
+                    tags="leftwards_arrow_with_hook")
+                return True
+        except Exception as e:  # noqa: BLE001 -- a failed poll must not crash
+            print(f"  poll error ({type(e).__name__}); retrying")
+        _t.sleep(10)
+    print("  no revert requested")
+    return False
 
 
 def _notify_failed(test_out):
