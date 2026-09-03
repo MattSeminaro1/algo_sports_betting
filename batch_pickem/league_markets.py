@@ -3,6 +3,23 @@
 Only leagues with real sportsbook player-prop coverage earn an entry here;
 everything else on the PrizePicks board has no sharp reference and is skipped
 by the matcher (no reference = no trustworthy edge).
+
+THE ONE RULE FOR EVERY VALUE IN THESE MAPS: it must be a CANONICAL market key,
+meaning one that normalize_market() emits. The feed speaks a different
+namespace -- it sends player_hits and player_receiving_yards, and
+PARLAY_TO_ODDS_MARKET turns those into batter_hits and player_reception_yds
+before index_props() builds the index that match_board() searches. A map
+written in the feed namespace looks configured and matches nothing, silently.
+There is no error and no warning; the league simply reports zero.
+
+Two ways to get it wrong, both seen in this file:
+  * a feed alias of a real market (player_receiving_yards) -- the rows are
+    indexed, but under the canonical name, so the lookup misses;
+  * a key normalize_market() does not know at all (player_longest_reception) --
+    index_props() drops those rows outright, so no key can reach them from
+    here. Those need an alias in shared/feeds/parlayapi.py first.
+
+tests/test_league_coverage.py enforces this against normalize_market itself.
 """
 
 from __future__ import annotations
@@ -57,34 +74,84 @@ NFL_MAP: dict[str, str | None] = {
     "sacks": "player_sacks",
     "rush+rec tds": None,
     "fantasy score": None,
+    # --- the rest of the NFL board, checked 2026-09-02 and rejected ---
+    # Only anytime / first / last / "2+ TDs" markets exist. All one-sided.
+    "player touchdowns": None,
+    "rec tds": None,
+    "rush tds": None,
+    # Two-sided on bet365 and FanDuel, but player_longest_reception has no
+    # entry in PARLAY_TO_ODDS_MARKET, so index_props() drops the rows before
+    # the map is read. Same for longest rush. Needs a parlayapi.py alias, not
+    # a map entry -- see the CFB note above.
+    "longest reception": None,
+    "longest rush": None,
+    # Sleeper is the only book quoting these, and Sleeper is a DFS flat-payout
+    # app that _usable() excludes as circular (it is a PrizePicks competitor,
+    # not a reference). Zero usable rows behind all three.
+    "longest completion": None,
+    "pass+rush yds": None,
+    "fg made": None,
+    # player_rushing_receiving_yards is carried by 7 books, but it does not
+    # normalise either, and the canonical player_rush_reception_yds is never
+    # emitted for the NFL. "rush+rec yards" is the older board spelling; the
+    # board says "Rush+Rec Yds" today, so both are listed.
+    "rush+rec yards": None,
+    "rush+rec yds": None,
+    # No targets market at any book in the packet.
+    "rec targets": None,
 }
 
-# College football. NOT a copy of NFL_MAP: the feed uses different market keys
-# for the same stat -- player_receiving_yards here against player_reception_yds
-# for the NFL -- so reusing the NFL map would have mapped every CFB stat to a
-# market that does not exist and silently priced nothing.
+# College football.
 #
-# Measured 2026-09-01 across all three books: bet365 is the ONLY one with
-# two-sided NCAAF props (503 rows); DraftKings returns 2,041 rows and Fanatics
-# 130, all of them milestone/anytime markets ("25+ receiving yards", "anytime
-# TD") which are one-sided and cannot be devigged. So CFB coverage lives or
-# dies on bet365, and bet365 truncates at 5,000 rows on large slates.
+# CORRECTED 2026-09-02. This map used to hold player_receiving_yards /
+# player_rushing_yards / player_passing_yards on the belief that NCAAF names
+# the same stat differently from the NFL. It does not. Those are FEED keys:
+# PARLAY_TO_ODDS_MARKET translates player_receiving_yards -> player_reception_yds
+# for every sport, so the index that match_board() searches is keyed by the NFL
+# spelling in both leagues. The map asked for a key the index never contains.
+#
+# It failed exactly the way the old comment warned about, one namespace over.
+# Proof from data/matched_latest.jsonl (2026-09-02, 4,330 CFB board rows):
+#
+#     CFB  player_receptions        104   <- canonical key, matched
+#     CFB  player_pass_completions   14   <- canonical key, matched
+#     CFB  player_kicking_points     13   <- canonical key, matched
+#     (no rows at all for receiving/rushing/passing yards)
+#
+# 131 matched rows out of 4,330, while bet365 carried 1,196 receiving-yards
+# snapshots that day. The three canonical entries priced; every feed-key entry
+# priced nothing. Rewritten below in the canonical namespace, which is what
+# normalize_market() emits and therefore what this file must speak.
+#
+# Books: receiving/rushing/passing yards are carried by bet365, betr, caesars,
+# hardrock and parx. bet365 is DAILY_BOOKS[0], so these land on the daily run.
 #
 # This also corrects docs/live_ui.md, which said CFB had no book coverage at
 # all. It had none through the OLD pipeline; the ParlayAPI feed carries it.
 CFB_MAP: dict[str, str | None] = {
-    "receiving yards": "player_receiving_yards",
-    "rush yards": "player_rushing_yards",
-    "pass yards": "player_passing_yards",
+    "receiving yards": "player_reception_yds",
+    "rush yards": "player_rush_yds",
+    "pass yards": "player_pass_yds",
     "receptions": "player_receptions",
-    "pass tds": "player_passing_tds",
-    "rush attempts": "player_rushing_attempts",
-    "pass attempts": "player_passing_attempts",
     "pass completions": "player_pass_completions",
     "kicking points": "player_kicking_points",
-    "longest reception": "player_longest_reception",
-    "longest rush": "player_longest_rush",
-    "longest completion": "player_longest_completion",
+    # Thin but real and correctly named: an over/under passing-TD line, carried
+    # by betr only (83 snapshots). betr is not in DAILY_BOOKS, so this prices
+    # nothing today -- it is here because it is the honest key for the stat, and
+    # it starts working the day betr joins the book list.
+    "pass tds": "player_pass_tds",
+    # Reachable market, unreachable key. The feed quotes these two-sided on
+    # bet365, but normalize_market() has no entry for player_longest_reception /
+    # player_longest_rush / player_longest_completion / player_rushing_attempts
+    # / player_passing_attempts, so index_props() DROPS those rows before the
+    # map is ever consulted. Naming them here would look configured and price
+    # nothing, which is the bug above. Priceable only after an alias is added to
+    # PARLAY_TO_ODDS_MARKET in shared/feeds/parlayapi.py -- out of scope here.
+    "longest reception": None,
+    "longest rush": None,
+    "longest completion": None,
+    "rush attempts": None,
+    "pass attempts": None,
     # On the board, with no two-sided market behind them. Listed explicitly so
     # a future reader sees they were considered and rejected, not overlooked:
     # touchdown and FG props are quoted as anytime/milestone markets only.
@@ -128,13 +195,29 @@ LEAGUES: dict[str, dict] = {
 # is what a devig needs. A league here is scraped and stored, just never
 # priced -- absence of a reference, not absence of interest.
 NO_BOOK_REFERENCE: dict[str, str] = {
-    "TENNIS": "no player props from any of the three books (0 rows)",
-    "EPL": "no player props from any book; soccer_epl returns nothing",
+    "TENNIS": "no player props from any of the three books (0 rows); the only "
+              "canonical market under any tennis sport key is table_tennis "
+              "player_points, a different sport, and half the board is set-level "
+              "(1st Set Total Games), which is a period prop either way",
+    # Re-probed 2026-09-02: the old reason ("soccer_epl returns nothing") is out
+    # of date -- soccer_epl now lists 256 markets including two-sided goals,
+    # assists and shots on target. It is still unusable, for a different reason:
+    # those three come only from novig (a no-vig exchange, deliberately outside
+    # CONSENSUS_BOOKS) and sleeper (DFS flat payout, excluded by _usable as
+    # circular). No consensus book quotes an EPL player prop, so configuring it
+    # would spend 9 credits a day to match zero rows.
+    "EPL": "soccer_epl lists props, but only from novig (exchange, not in "
+           "CONSENSUS_BOOKS) and sleeper (DFS flat payout, excluded); no "
+           "consensus book quotes one",
     "SOCCER": "board league is a catch-all across competitions, so it maps to "
-              "no single sport key; would need per-game league resolution",
-    "KBO": "no player props from any book (0 rows)",
+              "no single sport key; would need per-game league resolution. "
+              "soccer_other/soccer_epl add nothing anyway -- novig and sleeper "
+              "only, same as EPL",
+    "KBO": "no player props from any book (0 rows); baseball_kbo lists 5 "
+           "markets and not one of them normalises to a canonical key",
     "NPB": "no player props from any book (0 rows)",
-    "CS2": "esports props are not carried two-sided",
+    "CS2": "esports props are not carried two-sided; the board's only CS2 stats "
+           "are MAPS 1-2 Kills/Headshots, which are period props regardless",
     "LoL": "esports props are not carried two-sided",
     "VAL": "esports props are not carried two-sided",
     "UFC": "fight props are one-sided (method/round markets)",
@@ -176,7 +259,9 @@ CHEAP_MARKETS: dict[str, list[str]] = {
     "NHL": ["player_points", "player_shots_on_goal", "player_goals",
             "player_total_saves"],
     # The four with the most two-sided rows on bet365, which is the only book
-    # quoting NCAAF two-sided at all.
-    "CFB": ["player_receiving_yards", "player_rushing_yards",
-            "player_receptions", "player_passing_yards"],
+    # quoting NCAAF two-sided at all. Canonical keys, corrected 2026-09-02
+    # alongside CFB_MAP -- this list is passed to the Odds API as a `markets=`
+    # filter, and the feed spellings are not Odds API keys either.
+    "CFB": ["player_reception_yds", "player_rush_yds",
+            "player_receptions", "player_pass_yds"],
 }
