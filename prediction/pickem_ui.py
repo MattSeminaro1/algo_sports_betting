@@ -1604,6 +1604,49 @@ _TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8"
           ".json": "application/json", ".ico": "image/x-icon"}
 
 
+_MARKETS_CACHE: dict[str, tuple[float, dict]] = {}
+_MARKETS_TTL_S = 900.0
+
+
+def _sport_markets_cached(sport_key: str) -> dict:
+    """One sport's market catalogue, cached briefly.
+
+    Cached because a tap on the phone is cheap to repeat and the answer moves
+    with the season, not the minute. 15 minutes keeps an idle browse from
+    re-fetching 500 rows every time a row is collapsed and reopened.
+    """
+    hit = _MARKETS_CACHE.get(sport_key)
+    if hit and (time.time() - hit[0]) < _MARKETS_TTL_S:
+        return hit[1]
+
+    from run.coverage_report import build  # noqa: F401  (shared normalisation)
+    from shared.feeds.parlayapi import normalize_market
+    from run.coverage_audit import sport_markets
+
+    rows = sport_markets(sport_key)
+    out = []
+    for m in rows:
+        raw = m.get("key")
+        try:
+            canon = normalize_market(raw, None)
+        except Exception:  # noqa: BLE001
+            canon = None
+        books = m.get("bookmakers") or []
+        out.append({
+            "market_key": canon or raw,
+            "feed_key": raw,
+            "canonical": canon,
+            "label": m.get("label"),
+            "books": books,
+            "n_books": len(books),
+            "snapshots": m.get("total_snapshots") or 0,
+        })
+    out.sort(key=lambda m: -(m["snapshots"] or 0))
+    res = {"sport_key": sport_key, "market_count": len(out), "markets": out}
+    _MARKETS_CACHE[sport_key] = (time.time(), res)
+    return res
+
+
 def _daemon_age_s() -> float | None:
     """Seconds since the agent daemon last wrote its log, or None if never.
 
@@ -1889,6 +1932,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
                  "how": "structure first: this endpoint will rank single legs, "
                         "pooled correlations and whole slips off board.db"},
                 501)
+        if self.path.startswith("/api/sport_markets"):
+            # Fetched live rather than baked into the report: there are 343
+            # sports and the four configured ones alone list 1,771 markets, so
+            # including every sport's catalogue would be a multi-megabyte file
+            # rebuilt daily to answer a question asked about one sport at a
+            # time. /props/markets is free, so on-demand costs nothing.
+            try:
+                key = self._args().get("key", "")
+                if not key or not re.fullmatch(r"[a-z0-9_]+", key):
+                    return self._json({"error": "bad sport key"}, 400)
+                return self._json(_sport_markets_cached(key))
+            except Exception as e:  # noqa: BLE001
+                return self._json({"error": f"{type(e).__name__}: {e}"})
         if self.path.startswith("/api/coverage"):
             # Served from the file the report job writes, not rebuilt per
             # request: building it walks the whole board and calls the feed

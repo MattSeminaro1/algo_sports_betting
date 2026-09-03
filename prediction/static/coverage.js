@@ -128,7 +128,21 @@ function sportRow(s, i){
 // configured; these show everything, which is what you want when asking "is
 // there even a sport for this" or "what else is on the board".
 
-let q = "";   // free-text filter, shared by both list views
+let q = "";           // free-text filter, shared by both list views
+const MARKETS = {};   // sport_key -> its market catalogue, fetched on first tap
+
+async function loadMarkets(key){
+  if(MARKETS[key] !== undefined) return;   // already loaded or loading
+  MARKETS[key] = undefined;
+  try{
+    const r = await fetch(`/api/sport_markets?key=${encodeURIComponent(key)}`,
+                          {cache:"no-store"});
+    MARKETS[key] = await r.json();
+  }catch(e){
+    MARKETS[key] = {error:"could not load markets", markets:[]};
+  }
+  if(open === key) render();
+}
 
 function searchBox(placeholder){
   return `<div class="card" style="padding:10px"><input id="q" type="search"
@@ -136,27 +150,46 @@ function searchBox(placeholder){
     autocomplete="off" autocapitalize="off" spellcheck="false"></div>`;
 }
 
+// league name -> its full stat list, taken from the analysis section so a tap
+// costs nothing: the same report already carries every stat per league.
+function statsForLeague(d, name){
+  return (d.leagues || []).find(l => l.league === name)?.stats || [];
+}
+
 function ppList(d){
   const rows = (d.catalogue?.leagues || []).filter(l =>
     !q || l.league.toLowerCase().includes(q.toLowerCase()));
-  return searchBox("filter leagues…")
+  let h = searchBox("filter leagues…")
     + `<div class="card wrap"><table><thead><tr>
         <th>PrizePicks league</th><th class="num">rows</th>
-        <th class="num">stats</th><th>ParlayAPI sport</th></tr></thead><tbody>`
-    + rows.map(l => {
-        let right;
-        if(l.sport_key) right = `<span class="good">${esc(l.sport_key)}</span>`;
-        else if(l.period_league) right = `<span class="dim">period / season prop</span>`;
-        else if(l.rejected_reason) right = `<span class="dim">${esc(l.rejected_reason).slice(0,52)}</span>`;
-        else right = `<span class="warn">not configured</span>`;
-        return `<tr><td><b>${esc(l.league)}</b></td>
-          <td class="num">${n(l.board_rows)}</td>
-          <td class="num dim">${l.n_stats}</td>
-          <td>${right}</td></tr>`;
-      }).join("")
-    + `</tbody></table></div>`
+        <th class="num">stats</th><th>ParlayAPI sport</th></tr></thead><tbody>`;
+  rows.forEach(l => {
+    let right;
+    if(l.sport_key) right = `<span class="good">${esc(l.sport_key)}</span>`;
+    else if(l.period_league) right = `<span class="dim">period / season prop</span>`;
+    else if(l.rejected_reason) right = `<span class="dim">${esc(l.rejected_reason).slice(0,52)}</span>`;
+    else right = `<span class="warn">not configured</span>`;
+    h += `<tr class="clickable" data-pp="${esc(l.league)}">
+        <td><b>${esc(l.league)}</b></td>
+        <td class="num">${n(l.board_rows)}</td>
+        <td class="num dim">${l.n_stats}</td>
+        <td>${right}</td></tr>`;
+    if(open === l.league){
+      const stats = statsForLeague(d, l.league);
+      h += `<tr><td colspan="4" class="detail">
+        <table class="mini"><thead><tr><th>PrizePicks market</th>
+          <th class="num">rows</th><th class="num">players</th>
+          <th>ParlayAPI market</th></tr></thead><tbody>`
+        + stats.map(s => `<tr><td>${esc(s.stat)}</td>
+            <td class="num">${n(s.rows)}</td>
+            <td class="num dim">${n(s.players)}</td>
+            <td>${statusCell(s)}</td></tr>`).join("")
+        + `</tbody></table></td></tr>`;
+    }
+  });
+  return h + `</tbody></table></div>`
     + `<div class="note">${rows.length} of ${d.catalogue?.leagues?.length||0}
-       leagues on the board.</div>`;
+       leagues on the board. Tap one for every market it posts.</div>`;
 }
 
 function apiList(d){
@@ -178,17 +211,39 @@ function apiList(d){
   for(const g of Object.keys(byGroup).sort()){
     h += `<div class="card wrap"><div class="k" style="margin-bottom:8px">
           ${esc(g)} <span class="dim">· ${byGroup[g].length}</span></div>
-          <table><tbody>`
-      + byGroup[g].map(s => `<tr>
+          <table><tbody>`;
+    byGroup[g].forEach(s => {
+      h += `<tr class="clickable" data-sk="${esc(s.key)}">
           <td>${s.configured ? "<b>"+esc(s.key)+"</b>" : esc(s.key)}
               ${s.configured ? ' <span class="good">· configured</span>' : ""}</td>
           <td class="dim">${esc(s.title||"")}</td>
-          <td class="dim">${s.active === false ? "inactive" : ""}</td></tr>`).join("")
-      + `</tbody></table></div>`;
+          <td class="dim">${s.active === false ? "inactive" : "tap"}</td></tr>`;
+      if(open === s.key){
+        const m = MARKETS[s.key];
+        h += `<tr><td colspan="3" class="detail">`
+          + (m === undefined ? `<div class="empty">loading markets…</div>`
+             : m.error ? `<div class="empty bad">${esc(m.error)}</div>`
+             : !m.markets.length ? `<div class="empty">no markets</div>`
+             : `<table class="mini"><thead><tr><th>market</th>
+                  <th class="num">books</th><th class="num">snaps</th>
+                  </tr></thead><tbody>`
+                + m.markets.slice(0,150).map(x => `<tr>
+                    <td>${esc(x.market_key)}${
+                      x.canonical && x.canonical !== x.feed_key
+                        ? `<div class="note">feed: ${esc(x.feed_key)}</div>` : ""}</td>
+                    <td class="num ${x.n_books>=3?'good':'dim'}">${x.n_books}</td>
+                    <td class="num dim">${n(x.snapshots)}</td></tr>`).join("")
+                + `</tbody></table>`
+                + (m.market_count > 150
+                    ? `<div class="note">showing 150 of ${n(m.market_count)}</div>` : ""))
+          + `</td></tr>`;
+      }
+    });
+    h += `</tbody></table></div>`;
   }
   return h + `<div class="note">${rows.length} of ${all.length} sports the
-    feed carries. Only four are configured — the rest are unexplored, though
-    most have no player props.</div>`;
+    feed carries. Tap one to load its markets live. Only four are configured —
+    the rest are unexplored, though most have no player props.</div>`;
 }
 
 // ------------------------------------------------------------------ render
@@ -236,8 +291,22 @@ function render(){
 
   root.innerHTML = h;
   root.querySelectorAll("tr.clickable").forEach(tr => {
-    tr.onclick = () => { const i = Number(tr.dataset.i);
-                         open = (open === i) ? null : i; render(); };
+    tr.onclick = () => {
+      // The analysis views key on row index; the catalogue views key on the
+      // league or sport name, because their rows are filtered and grouped and
+      // an index would point at a different row after a search.
+      if(tr.dataset.pp !== undefined){
+        open = (open === tr.dataset.pp) ? null : tr.dataset.pp;
+      } else if(tr.dataset.sk !== undefined){
+        const k = tr.dataset.sk;
+        open = (open === k) ? null : k;
+        if(open === k) loadMarkets(k);
+      } else {
+        const i = Number(tr.dataset.i);
+        open = (open === i) ? null : i;
+      }
+      render();
+    };
   });
   document.getElementById("views").querySelectorAll("a").forEach(a => {
     a.onclick = ev => { ev.preventDefault(); view = a.dataset.v;
