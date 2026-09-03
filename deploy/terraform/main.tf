@@ -60,10 +60,10 @@ resource "google_compute_instance" "stream" {
     # The key reaches the VM through instance metadata, which is visible to
     # anyone who can read the instance. That is acceptable for a single-tenant
     # box you own, and the upgrade path is Secret Manager -- noted in README.
-    parlay_api_key   = var.parlay_api_key
-    repo_url         = var.repo_url
-    startup-script   = file("${path.module}/startup.sh")
-    enable-oslogin   = "TRUE"
+    parlay_api_key = var.parlay_api_key
+    repo_url       = var.repo_url
+    startup-script = file("${path.module}/startup.sh")
+    enable-oslogin = "TRUE"
   }
 
   # Survives a host maintenance event rather than dying. Free tier requires a
