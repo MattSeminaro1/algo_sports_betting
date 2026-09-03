@@ -30,14 +30,19 @@ $User = "$env:USERDOMAIN\$env:USERNAME"
 $Bind  = "127.0.0.1"
 $TsUrl = "https://desktop-p53n379.tail16be59.ts.net"
 
+# NO COLONS IN TASK NAMES. Task Scheduler treats ':' as a namespace separator
+# and rejects the name with a bare "The parameter is incorrect" -- which says
+# nothing about the name and sent this on a long detour through settings and
+# principals. Every task below used to be "algo: something" and every
+# registration silently failed.
 $Tasks = @(
-  @{ Name = "algo: bridge"
+  @{ Name = "algo - bridge"
      Args = "-m prediction.pickem_bridge"
      Desc = "PrizePicks capture bridge on 127.0.0.1:8788" },
-  @{ Name = "algo: ui"
+  @{ Name = "algo - ui"
      Args = "-m prediction.pickem_ui --host $Bind --auth --url-base $TsUrl"
      Desc = "Slip monitor / ops UI, tailnet only" },
-  @{ Name = "algo: agent daemon"
+  @{ Name = "algo - agent daemon"
      Args = "-m run.agent_daemon"
      Desc = "Runs instructions sent from the phone, commits and pushes" }
 )
@@ -47,15 +52,15 @@ $Tasks = @(
 # game -- auditing the night before measures a board they have not priced yet
 # and reports gaps that are really just timing.
 $Jobs = @(
-  @{ Name = "algo: coverage audit 8AM CT"
+  @{ Name = "algo - coverage audit 8AM CT"
      Cmd  = Join-Path $Root "run_coverage_audit.cmd"
      At   = "08:00"
      Desc = "Studies ParlayAPI sports/markets against the board, maps what it can, tests, pushes, notifies" },
-  @{ Name = "algo: account batch"
+  @{ Name = "algo - account batch"
      Cmd  = Join-Path $Root "run_account.cmd"
      At   = "09:00"
      Desc = "Balances, entries, two live ledger months, then mine wagers" },
-  @{ Name = "algo: watchdog"
+  @{ Name = "algo - watchdog"
      Cmd  = Join-Path $Root ".venv\Scripts\python.exe"
      Arg  = "-m run.watchdog"
      At   = "18:30"
@@ -74,6 +79,8 @@ if ($Remove) {
 
 if (-not (Test-Path $Py)) { throw "no venv python at $Py" }
 
+$failed = @()
+
 foreach ($t in $Tasks) {
   $action = New-ScheduledTaskAction -Execute $Py -Argument $t.Args -WorkingDirectory $Root
   $trigger = New-ScheduledTaskTrigger -AtLogOn -User $User
@@ -86,9 +93,19 @@ foreach ($t in $Tasks) {
       -ExecutionTimeLimit (New-TimeSpan -Days 0)
   $principal = New-ScheduledTaskPrincipal -UserId $User -LogonType Interactive -RunLevel Limited
 
-  Register-ScheduledTask -TaskName $t.Name -Action $action -Trigger $trigger `
-      -Settings $settings -Principal $principal -Description $t.Desc -Force | Out-Null
-  "registered $($t.Name)"
+  # -ErrorAction Stop, and the success line printed only AFTER it returns.
+  # Without it Register-ScheduledTask failed non-terminating, the loop carried
+  # on, and the script reported "registered" for six tasks none of which
+  # existed. A installer that lies about success is worse than one that fails.
+  try {
+    Register-ScheduledTask -TaskName $t.Name -Action $action -Trigger $trigger `
+        -Settings $settings -Principal $principal -Description $t.Desc `
+        -Force -ErrorAction Stop | Out-Null
+    "registered $($t.Name)"
+  } catch {
+    $failed += "$($t.Name): $($_.Exception.Message)"
+    "FAILED   $($t.Name): $($_.Exception.Message)"
+  }
 }
 
 foreach ($j in $Jobs) {
@@ -107,9 +124,30 @@ foreach ($j in $Jobs) {
   $trigger = New-ScheduledTaskTrigger -Daily -At $j.At
   $principal = New-ScheduledTaskPrincipal -UserId $User -LogonType Interactive -RunLevel Limited
 
-  Register-ScheduledTask -TaskName $j.Name -Action $action -Trigger $trigger `
-      -Settings $settings -Principal $principal -Description $j.Desc -Force | Out-Null
-  "registered $($j.Name)  (daily $($j.At))"
+  try {
+    Register-ScheduledTask -TaskName $j.Name -Action $action -Trigger $trigger `
+        -Settings $settings -Principal $principal -Description $j.Desc `
+        -Force -ErrorAction Stop | Out-Null
+    "registered $($j.Name)  (daily $($j.At))"
+  } catch {
+    $failed += "$($j.Name): $($_.Exception.Message)"
+    "FAILED   $($j.Name): $($_.Exception.Message)"
+  }
+}
+
+""
+# Verify against Task Scheduler rather than trusting the loop above. The whole
+# reason the 8AM audit never ran is that six "registered" lines were printed
+# for tasks that did not exist.
+$live = @(Get-ScheduledTask -ErrorAction SilentlyContinue |
+          Where-Object { $_.TaskName -like 'algo - *' })
+"VERIFIED: $($live.Count) of $($Tasks.Count + $Jobs.Count) tasks exist in Task Scheduler"
+foreach ($l in $live) { "   $($l.TaskName)" }
+if ($failed) {
+  ""
+  "FAILURES:"
+  foreach ($f in $failed) { "   $f" }
+  throw "$($failed.Count) task(s) failed to register"
 }
 
 ""
