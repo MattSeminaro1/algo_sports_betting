@@ -229,8 +229,37 @@ def build(probe: bool = True) -> dict:
             "truncated": len(markets) > 120,
         })
 
+    # ---- plain catalogues, for reference ----
+    #
+    # The two analysis views above only show what is configured. These are the
+    # raw vocabularies on each side: every league PrizePicks posts, and every
+    # sport ParlayAPI carries. Useful for answering "is there even a sport for
+    # this" without running a probe, and for spotting a league worth adding.
+    catalogue_leagues = [{
+        "league": l["league"],
+        "board_rows": l["board_rows"],
+        "n_stats": l["n_stats"],
+        "sport_key": l["sport_key"],
+        "configured": bool(l["sport_key"]),
+        "period_league": l["period_league"],
+        "rejected_reason": l["rejected_reason"],
+        "priceable_pct": l["priceable_pct"],
+    } for l in out_leagues]
+
+    configured_keys = {l["sport_key"] for l in out_leagues if l["sport_key"]}
+    catalogue_sports = sorted(
+        ({"key": s.get("key"), "title": s.get("title"),
+          "group": s.get("group"), "description": s.get("description"),
+          "active": s.get("active"),
+          "configured": s.get("key") in configured_keys}
+         for s in sports_by_key.values()),
+        key=lambda s: ((s["group"] or "~"), (s["title"] or s["key"] or "")))
+
     total = sum(l["board_rows"] for l in out_leagues)
     return {
+        "catalogue": {"leagues": catalogue_leagues,
+                      "sports": catalogue_sports,
+                      "n_sports": len(catalogue_sports)},
         "generated_at": datetime.datetime.now().isoformat(timespec="seconds"),
         "board_rows": total,
         "mapped_rows": sum(l["mapped_rows"] for l in out_leagues),

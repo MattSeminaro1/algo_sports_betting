@@ -23,7 +23,8 @@ const n = v => (v||0).toLocaleString();
 
 function tabs(){
   return `<nav class="chips" id="views">`
-    + [["leagues","By PrizePicks league"],["sports","By ParlayAPI sport"]]
+    + [["leagues","By PrizePicks league"], ["sports","By ParlayAPI sport"],
+       ["pplist","PrizePicks leagues"], ["apilist","ParlayAPI sports"]]
         .map(([k,l]) => `<a href="#" data-v="${k}" class="${k===view?'on':''}">${l}</a>`)
         .join("") + `</nav>`;
 }
@@ -121,6 +122,75 @@ function sportRow(s, i){
   return rows.join("");
 }
 
+// -------------------------------------------------------------- catalogues
+//
+// Plain lists of the two vocabularies. The analysis views only show what is
+// configured; these show everything, which is what you want when asking "is
+// there even a sport for this" or "what else is on the board".
+
+let q = "";   // free-text filter, shared by both list views
+
+function searchBox(placeholder){
+  return `<div class="card" style="padding:10px"><input id="q" type="search"
+    placeholder="${placeholder}" value="${esc(q)}"
+    autocomplete="off" autocapitalize="off" spellcheck="false"></div>`;
+}
+
+function ppList(d){
+  const rows = (d.catalogue?.leagues || []).filter(l =>
+    !q || l.league.toLowerCase().includes(q.toLowerCase()));
+  return searchBox("filter leagues…")
+    + `<div class="card wrap"><table><thead><tr>
+        <th>PrizePicks league</th><th class="num">rows</th>
+        <th class="num">stats</th><th>ParlayAPI sport</th></tr></thead><tbody>`
+    + rows.map(l => {
+        let right;
+        if(l.sport_key) right = `<span class="good">${esc(l.sport_key)}</span>`;
+        else if(l.period_league) right = `<span class="dim">period / season prop</span>`;
+        else if(l.rejected_reason) right = `<span class="dim">${esc(l.rejected_reason).slice(0,52)}</span>`;
+        else right = `<span class="warn">not configured</span>`;
+        return `<tr><td><b>${esc(l.league)}</b></td>
+          <td class="num">${n(l.board_rows)}</td>
+          <td class="num dim">${l.n_stats}</td>
+          <td>${right}</td></tr>`;
+      }).join("")
+    + `</tbody></table></div>`
+    + `<div class="note">${rows.length} of ${d.catalogue?.leagues?.length||0}
+       leagues on the board.</div>`;
+}
+
+function apiList(d){
+  const all = d.catalogue?.sports || [];
+  const rows = all.filter(s => {
+    if(filter === "configured" && !s.configured) return false;
+    if(!q) return true;
+    const t = q.toLowerCase();
+    return (s.key||"").toLowerCase().includes(t)
+        || (s.title||"").toLowerCase().includes(t)
+        || (s.group||"").toLowerCase().includes(t);
+  });
+  // Grouped, because 343 flat rows is a scroll, not a list.
+  const byGroup = {};
+  rows.forEach(s => (byGroup[s.group || "other"] ||= []).push(s));
+
+  let h = filters([["all","all"],["configured","configured only"]])
+        + searchBox("filter sports — try 'tennis', 'soccer_epl'…");
+  for(const g of Object.keys(byGroup).sort()){
+    h += `<div class="card wrap"><div class="k" style="margin-bottom:8px">
+          ${esc(g)} <span class="dim">· ${byGroup[g].length}</span></div>
+          <table><tbody>`
+      + byGroup[g].map(s => `<tr>
+          <td>${s.configured ? "<b>"+esc(s.key)+"</b>" : esc(s.key)}
+              ${s.configured ? ' <span class="good">· configured</span>' : ""}</td>
+          <td class="dim">${esc(s.title||"")}</td>
+          <td class="dim">${s.active === false ? "inactive" : ""}</td></tr>`).join("")
+      + `</tbody></table></div>`;
+  }
+  return h + `<div class="note">${rows.length} of ${all.length} sports the
+    feed carries. Only four are configured — the rest are unexplored, though
+    most have no player props.</div>`;
+}
+
 // ------------------------------------------------------------------ render
 
 function render(){
@@ -150,7 +220,7 @@ function render(){
         <th>league → sport</th><th class="num">rows</th>
         <th class="num">priceable</th><th></th></tr></thead><tbody>`
       + (d.leagues||[]).map(leagueRow).join("") + `</tbody></table></div>`;
-  } else {
+  } else if(view === "sports"){
     h += filters([["all","all"],["used","mapped"],["gaps","unused, 3+ books"]]);
     h += `<div class="card wrap"><table><thead><tr>
         <th>sport</th><th class="num">markets used</th>
@@ -158,6 +228,10 @@ function render(){
       + (d.sports||[]).map(sportRow).join("") + `</tbody></table></div>`;
     h += `<div class="note">Only sports with a configured league are listed —
           those are the ones whose markets were fetched.</div>`;
+  } else if(view === "pplist"){
+    h += ppList(d);
+  } else {
+    h += apiList(d);
   }
 
   root.innerHTML = h;
@@ -167,11 +241,21 @@ function render(){
   });
   document.getElementById("views").querySelectorAll("a").forEach(a => {
     a.onclick = ev => { ev.preventDefault(); view = a.dataset.v;
-                        open = null; filter = "all"; render(); };
+                        open = null; filter = "all"; q = ""; render(); };
   });
-  document.getElementById("filters").querySelectorAll("a").forEach(a => {
+  const f = document.getElementById("filters");
+  if(f) f.querySelectorAll("a").forEach(a => {
     a.onclick = ev => { ev.preventDefault(); filter = a.dataset.f; render(); };
   });
+  const box = document.getElementById("q");
+  if(box){
+    // Re-render on input loses focus, so it is restored and the caret put back
+    // at the end -- otherwise typing a second character is impossible.
+    box.oninput = () => { q = box.value; render();
+                          const b = document.getElementById("q");
+                          if(b){ b.focus();
+                                 b.setSelectionRange(b.value.length, b.value.length); } };
+  }
   sub.textContent = `generated ${(d.generated_at||"").replace("T"," ")}`;
 }
 
