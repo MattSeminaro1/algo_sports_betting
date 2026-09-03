@@ -94,12 +94,19 @@ function marketRow(m){
 
 function sportRow(s, i){
   const pct = s.market_count ? s.used_markets / s.market_count : 0;
+  // Out of season, the feed lists only the few markets books are still
+  // quoting -- WNBA drops to 3 game lines -- so 0 mapped is the season, not a
+  // broken map. Saying so stops it reading as a fault.
+  const off = s.in_season === false
+    ? `<div class="note warn">out of season — ${n(s.market_count)} market${
+        s.market_count===1?"":"s"} live, so nothing to map right now</div>` : "";
   const rows = [`<tr class="clickable" data-i="${i}">
     <td><b>${esc(s.sport_key)}</b>
         <div class="note">${esc(s.title||"")}${s.leagues.length
-          ? ` · ${esc(s.leagues.join(", "))}` : ""}</div></td>
+          ? ` · ${esc(s.leagues.join(", "))}` : ""}</div>${off}</td>
     <td class="num">${s.used_markets}/${n(s.market_count)}</td>
-    <td class="num">${(pct*100).toFixed(0)}%${bar(pct, pct>0.05?"good":"warn")}</td>
+    <td class="num">${s.in_season === false ? '<span class="dim">—</span>'
+        : (pct*100).toFixed(0)+"%"+bar(pct, pct>0.05?"good":"warn")}</td>
     <td class="dim">tap</td></tr>`];
 
   if(open === i){

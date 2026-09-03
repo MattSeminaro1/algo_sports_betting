@@ -175,20 +175,41 @@ def build(probe: bool = True) -> dict:
     # books quote that I am not using". A market with 14 books and 20,000
     # snapshots that no stat maps to is either an opportunity or a prop
     # PrizePicks does not offer -- and you cannot tell which without seeing it.
+    # Built from the CONFIGURED stat maps, not from today's board. A mapping
+    # exists in code whether or not the league is in season -- WNBA, NHL and
+    # WORLD CUP all have complete maps and zero rows right now -- and driving
+    # this off board rows made their sports vanish from the view entirely.
+    # Board rows enrich a row where they exist and are 0 where they do not.
+    board_rows_for = {(l["league"], s["stat"]): s["rows"]
+                      for l in out_leagues for s in l["stats"]}
     used: dict[str, list] = {}
-    for lg in out_leagues:
-        for s in lg["stats"]:
-            if s["market_key"]:
-                used.setdefault(f"{lg['sport_key']}|{s['market_key']}", []).append(
-                    {"league": lg["league"], "stat": s["stat"],
-                     "rows": s["rows"]})
+    for lname, cfg in LEAGUES.items():
+        skey = cfg.get("sport_key")
+        for stat, market in (cfg.get("stat_map") or {}).items():
+            if not market:
+                continue
+            used.setdefault(f"{skey}|{market}", []).append({
+                "league": lname, "stat": stat,
+                "rows": board_rows_for.get((lname.upper(), stat), 0)
+                        or board_rows_for.get((lname.upper(), stat.title()), 0),
+            })
+
+    # Probe every configured sport, in season or not, so the view covers what
+    # is configured rather than what happens to be posted today.
+    for cfg in LEAGUES.values():
+        if cfg.get("sport_key"):
+            markets_for_sport(cfg["sport_key"])
 
     out_sports = []
     for key, mk in sorted(market_cache.items()):
         if not key:
             continue
         s = sports_by_key.get(key) or {}
-        leagues_here = [l["league"] for l in out_leagues if l["sport_key"] == key]
+        # Every configured league for this sport, whether or not it has rows.
+        leagues_here = [name for name, c in LEAGUES.items()
+                        if c.get("sport_key") == key]
+        on_board_here = {l["league"] for l in out_leagues
+                         if l["sport_key"] == key}
         markets = []
         seen_feed = set()
         for name, info in mk.items():
@@ -221,6 +242,7 @@ def build(probe: bool = True) -> dict:
             "group": s.get("group"),
             "active": s.get("active"),
             "leagues": leagues_here,
+            "in_season": bool(on_board_here),
             "market_count": len(markets),
             "used_markets": sum(1 for m in markets if m["used"]),
             # Capped: MLB alone lists 539 markets and the page has to render on
