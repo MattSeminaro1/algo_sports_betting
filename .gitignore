@@ -3,6 +3,18 @@ config.local.json
 *.pem
 *.key
 
+# Terraform. BOTH of these hold the ParlayAPI key in plaintext: tfvars because
+# you type it there, and state because Terraform records every variable it was
+# given, sensitive or not. Marking a variable sensitive hides it from console
+# OUTPUT only -- it is still written to the state file.
+deploy/terraform/*.tfvars
+deploy/terraform/*.tfstate
+deploy/terraform/*.tfstate.*
+deploy/terraform/.terraform/
+deploy/terraform/.terraform.lock.hcl
+deploy/terraform/crash.log
+!deploy/terraform/*.tfvars.example
+
 # Data + scraped output
 data/
 !data/.gitkeep
