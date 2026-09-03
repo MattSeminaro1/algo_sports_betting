@@ -26,6 +26,43 @@ from __future__ import annotations
 
 from batch_pickem.mlb_markets import PP_STAT_TO_ODDS_MARKET as MLB_MAP
 
+# MLB board stats with no key in MLB_MAP, checked against the 2026-09-03 packet
+# and rejected here rather than left absent. `.get()` returns None either way,
+# so this changes no behaviour -- it changes the record, which is the point: the
+# audit was re-probing these every morning and finding the same nothing.
+#
+# 1,929 board rows sit behind these nine stats, ~13% of the MLB board, and
+# baseball_mlb carries no market for any of them. The near misses, so the next
+# reader does not have to look them up again:
+#   * fantasy score -- the only fantasy-points markets in the whole packet are
+#     sleeper's (EPL goalie_fantasy_points); sleeper is DFS flat payout and
+#     _usable() drops it as circular. Nothing else quotes a composite, and each
+#     DFS site scores it differently anyway, so a book line would not be the
+#     same event even if one existed.
+#   * pitch counts (thrown/seen, balls, strikes) -- the closest thing in
+#     baseball_mlb is bovada's player_squares_game_(starting_pitcher_strikes),
+#     a grid game rather than an over/under on a player total, and it does not
+#     normalise. player_strikeouts_thrown_milestones is one-sided.
+#   * plate appearances / batters faced -- no market at any of the 14 books.
+# Written here and not in mlb_markets.py because this job may only edit this
+# file; merged below so map_stat_for() sees one map.
+MLB_UNPRICEABLE: dict[str, None] = {
+    "hitter fantasy score": None,
+    "pitcher fantasy score": None,
+    "strikes counted": None,
+    "balls counted": None,
+    "balls thrown": None,
+    "strikes thrown": None,
+    "pitches seen": None,
+    "plate appearances": None,
+    "batters faced": None,
+}
+
+# MLB_MAP stays the source of truth for what MLB *can* price; this only adds
+# explicit rejections on top. A key must never appear in both with different
+# values, which the tests pin.
+MLB_STAT_MAP: dict[str, str | None] = {**MLB_MAP, **MLB_UNPRICEABLE}
+
 WNBA_MAP: dict[str, str | None] = {
     "points": "player_points",
     "rebounds": "player_rebounds",
@@ -99,6 +136,20 @@ NFL_MAP: dict[str, str | None] = {
     "rush+rec yds": None,
     # No targets market at any book in the packet.
     "rec targets": None,
+    # --- 2026-09-03 re-probe: one new trap, no new mappings ---
+    # americanfootball_nfl now lists `player_points`, and it DOES normalise
+    # (player_points is canonical for basketball), carried by betmgm, bovada,
+    # draftkings and fanduel -- four consensus books, which is exactly the
+    # profile rule 5 says to prefer. It is still wrong for every stat here: its
+    # label is "Total Points Range", a banded team/game total, not a player
+    # over/under. Mapping "player touchdowns" to it would score a clean name
+    # match on `player_` and price a receiver against a game total. Nothing in
+    # NFL_MAP may point at player_points; the tests pin that.
+    #
+    # Everything else on the NFL board was re-checked and the reasons above
+    # still hold: interceptions (5 books) and rushing/passing attempts (5-6
+    # books) are genuine two-sided markets that normalise to nothing, and
+    # extra_point_made / field_goal_made are sleeper-only.
 }
 
 # College football.
@@ -156,6 +207,13 @@ CFB_MAP: dict[str, str | None] = {
     # a future reader sees they were considered and rejected, not overlooked:
     # touchdown and FG props are quoted as anytime/milestone markets only.
     "player touchdowns": None,
+    # Refined 2026-09-03. "anytime/milestone only" was true of Player
+    # Touchdowns (anytime/first/last/2+/3+ across 5-6 books) but not quite of
+    # these two: betr does quote a straight "Receiving TD" / "Rushing TD" /
+    # "Rush+Rec TD" line. They stay None for the OTHER reason in this file --
+    # player_receiving_touchdowns / player_rushing_touchdowns /
+    # player_rushing_receiving_touchdowns normalise to nothing, so index_props()
+    # drops them -- and betr is one book, below the bar in any case.
     "rec tds": None,
     "rush tds": None,
     "int": None,
@@ -180,7 +238,7 @@ NHL_MAP: dict[str, str | None] = {
 # automatically the moment (a) the board has rows for them and (b) The Odds
 # API has upcoming events -- NFL/NBA/NHL sit dormant until their seasons.
 LEAGUES: dict[str, dict] = {
-    "MLB": {"sport_key": "baseball_mlb", "stat_map": MLB_MAP},
+    "MLB": {"sport_key": "baseball_mlb", "stat_map": MLB_STAT_MAP},
     "WNBA": {"sport_key": "basketball_wnba", "stat_map": WNBA_MAP},
     "WORLD CUP": {"sport_key": "soccer_fifa_world_cup", "stat_map": SOCCER_MAP},
     "NFL": {"sport_key": "americanfootball_nfl", "stat_map": NFL_MAP},
@@ -195,10 +253,22 @@ LEAGUES: dict[str, dict] = {
 # is what a devig needs. A league here is scraped and stored, just never
 # priced -- absence of a reference, not absence of interest.
 NO_BOOK_REFERENCE: dict[str, str] = {
-    "TENNIS": "no player props from any of the three books (0 rows); the only "
-              "canonical market under any tennis sport key is table_tennis "
-              "player_points, a different sport, and half the board is set-level "
-              "(1st Set Total Games), which is a period prop either way",
+    # Reason rewritten 2026-09-03: the old one ("0 rows") was out of date and
+    # would have sent the next reader looking for rows that are now there. The
+    # tennis sport keys DO carry player markets today -- player_games_won
+    # (8,483 snapshots) and player_breakpts_won (1,120), which name Total Games
+    # Won and Break Points Won on the board almost exactly. Both are sleeper's,
+    # and both normalise to nothing, so they are two independent blockers deep.
+    # tennis_atp / tennis_wta / tennis_atp_us_open list 5 markets each and not
+    # one is a player prop. Verdict unchanged, evidence replaced.
+    "TENNIS": "tennis/tennis_other list player_games_won and "
+              "player_breakpts_won, but only from sleeper (DFS flat payout, "
+              "excluded by _usable as circular) and neither normalises, so "
+              "index_props drops them; tennis_atp/tennis_wta carry no player "
+              "prop at all; the only canonical market under any tennis key is "
+              "table_tennis player_points, a different sport, and much of the "
+              "board is set-level (1st Set Total Games), a period prop either "
+              "way",
     # Re-probed 2026-09-02: the old reason ("soccer_epl returns nothing") is out
     # of date -- soccer_epl now lists 256 markets including two-sided goals,
     # assists and shots on target. It is still unusable, for a different reason:
@@ -206,18 +276,41 @@ NO_BOOK_REFERENCE: dict[str, str] = {
     # CONSENSUS_BOOKS) and sleeper (DFS flat payout, excluded by _usable as
     # circular). No consensus book quotes an EPL player prop, so configuring it
     # would spend 9 credits a day to match zero rows.
+    #
+    # Held on re-probe 2026-09-03, now with the other five candidate keys
+    # checked too: soccer_epl's four normalising markets are still novig and
+    # sleeper only, its tenbet entries are to-score legs (one-sided), and
+    # cricket_ipl / esports_lol / soccer_uae_pro_league contribute nothing. The
+    # esports_dota_2_epl_masters key is a name collision on "EPL", not a
+    # football league.
     "EPL": "soccer_epl lists props, but only from novig (exchange, not in "
            "CONSENSUS_BOOKS) and sleeper (DFS flat payout, excluded); no "
            "consensus book quotes one",
+    # Re-probed 2026-09-03 across all six candidate sport keys, which is more
+    # than the two the old reason names. soccer_usa_mls and soccer_ligue_1 turn
+    # out to have a deep player-prop menu -- and every single entry is a
+    # to-score / hat-trick / score-and-win parlay leg from tenbet, one-sided by
+    # construction. soccer_ligue_2 and the NWSL key have no player market at
+    # all. So both halves of the reason still hold.
     "SOCCER": "board league is a catch-all across competitions, so it maps to "
-              "no single sport key; would need per-game league resolution. "
-              "soccer_other/soccer_epl add nothing anyway -- novig and sleeper "
-              "only, same as EPL",
+              "no single sport key; would need per-game league resolution. The "
+              "sport keys add nothing anyway -- soccer_other/soccer_epl are "
+              "novig and sleeper only (same as EPL), and mls/ligue_1 carry "
+              "tenbet to-score/hat-trick legs, which are one-sided",
     "KBO": "no player props from any book (0 rows); baseball_kbo lists 5 "
-           "markets and not one of them normalises to a canonical key",
+           "markets and not one of them normalises to a canonical key. "
+           "Re-confirmed 2026-09-03: the board's 71 Hits+Runs+RBIs rows have a "
+           "perfect MLB counterpart (batter_hits_runs_rbis, 9 books) and no KBO "
+           "one -- a market key is not transferable across sport keys",
     "NPB": "no player props from any book (0 rows)",
-    "CS2": "esports props are not carried two-sided; the board's only CS2 stats "
-           "are MAPS 1-2 Kills/Headshots, which are period props regardless",
+    # Re-probed 2026-09-03 across all six CS2 keys. The tournament-specific
+    # keys carry 0-3 markets each and no player prop. esports_cs2 has the two
+    # the board wants, and they fail three separate ways at once.
+    "CS2": "the board's only CS2 stats are MAPS 1-2 Kills/Headshots, and the "
+           "only markets for them (player_kills_on_maps_1_2, "
+           "player_headshots_on_maps_1_2) are sleeper-only, do not normalise, "
+           "and are map-range props rather than the full match -- a different "
+           "event, like the 1H/1Q guard",
     "LoL": "esports props are not carried two-sided",
     "VAL": "esports props are not carried two-sided",
     "UFC": "fight props are one-sided (method/round markets)",

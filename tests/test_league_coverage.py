@@ -7,8 +7,10 @@ The scrape already fetches every active league -- 24 of 24 on 2026-09-01, all
 import pytest
 
 from batch_pickem.league_markets import (CFB_MAP, CHEAP_MARKETS, LEAGUES,
+                                         MLB_STAT_MAP, MLB_UNPRICEABLE,
                                          NFL_MAP, NO_BOOK_REFERENCE,
                                          map_stat_for, markets_for)
+from batch_pickem.mlb_markets import PP_STAT_TO_ODDS_MARKET as MLB_MAP
 from shared.feeds.parlayapi import normalize_market
 
 
@@ -171,16 +173,91 @@ class TestNFLBoardGapsAreAccountedFor:
         assert map_stat_for("NFL", "Receptions") == "player_receptions"
 
 
+class TestMLBBoardGapsAreAccountedFor:
+    """1,929 MLB board rows across nine stats that MLB_MAP had no key for.
+
+    None of them is a market baseball_mlb quotes -- checked against the
+    2026-09-03 packet, which lists 921 markets for the sport and not one
+    pitch-count, plate-appearance or fantasy-composite over/under. Recorded as
+    explicit Nones so the audit stops re-deriving the same nothing each morning.
+    """
+
+    @pytest.mark.parametrize("stat,rows", [
+        ("Hitter Fantasy Score", 1092),
+        ("Pitcher Fantasy Score", 117),
+        ("Strikes Counted", 182),
+        ("Balls Counted", 180),
+        ("Balls Thrown", 36),
+        ("Strikes Thrown", 36),
+        ("Pitches Seen", 66),
+        ("Plate Appearances", 171),
+        ("Batters Faced", 38),
+    ])
+    def test_they_are_rejected_on_the_record(self, stat, rows):
+        """`rows` is documentation, not an assertion -- it is why each one was
+        worth a look before being turned down."""
+        assert stat.lower() in MLB_STAT_MAP
+        assert map_stat_for("MLB", stat) is None
+
+    def test_the_rejections_only_add_and_never_override(self):
+        """MLB_MAP stays the source of truth for what MLB can price. A stat
+        appearing in both with different values would mean this file had
+        silently unmapped a working market, which is the one way this change
+        could cost coverage."""
+        for stat in MLB_UNPRICEABLE:
+            assert MLB_MAP.get(stat) is None
+        for stat, market in MLB_MAP.items():
+            assert MLB_STAT_MAP[stat] == market
+
+    def test_the_mlb_markets_that_price_are_untouched(self):
+        assert map_stat_for("MLB", "Hits") == "batter_hits"
+        assert map_stat_for("MLB", "Total Bases") == "batter_total_bases"
+        assert map_stat_for("MLB", "Pitcher Strikeouts") == "pitcher_strikeouts"
+        assert map_stat_for("MLB", "Hits+Runs+RBIs") == "batter_hits_runs_rbis"
+        assert "batter_hits" in markets_for("MLB")
+
+    def test_the_rejections_add_no_market_to_the_request_list(self):
+        """A None entry must not widen what match.py asks the feed for."""
+        assert markets_for("MLB") == sorted({m for m in MLB_MAP.values() if m})
+
+
+class TestNFLPlayerPointsIsNotAPlayerProp:
+    """The 2026-09-03 packet's one real trap.
+
+    americanfootball_nfl lists `player_points` on betmgm, bovada, draftkings
+    and fanduel -- four consensus books, and it survives normalize_market
+    unchanged because player_points is canonical for basketball. Every
+    mechanical filter this file applies would wave it through. Its label is
+    "Total Points Range": a banded team/game total, not a player over/under.
+    """
+
+    def test_it_would_pass_every_mechanical_check(self):
+        assert normalize_market("player_points", 50.5) == "player_points"
+
+    def test_and_is_still_not_mapped_by_any_football_stat(self):
+        assert "player_points" not in NFL_MAP.values()
+        assert "player_points" not in CFB_MAP.values()
+        assert "player_points" not in markets_for("NFL")
+        assert "player_points" not in markets_for("CFB")
+
+    @pytest.mark.parametrize("stat", [
+        "Player Touchdowns", "FG Made", "Fantasy Score"])
+    def test_the_stats_it_looks_like_a_match_for_stay_none(self, stat):
+        assert map_stat_for("NFL", stat) is None
+
+
 class TestUnpriceableLeaguesAreRecorded:
     """Each was probed across all three books and returned nothing two-sided.
     Recorded so the same 3-credit probe is not repeated."""
 
-    @pytest.mark.parametrize("league", ["TENNIS", "EPL", "KBO", "NPB", "CS2"])
+    @pytest.mark.parametrize("league", [
+        "TENNIS", "EPL", "KBO", "NPB", "CS2", "SOCCER"])
     def test_they_are_documented_rather_than_silently_absent(self, league):
         assert league in NO_BOOK_REFERENCE
         assert NO_BOOK_REFERENCE[league]
 
-    @pytest.mark.parametrize("league", ["TENNIS", "EPL", "KBO", "NPB"])
+    @pytest.mark.parametrize("league", [
+        "TENNIS", "EPL", "KBO", "NPB", "SOCCER"])
     def test_they_are_not_configured_for_pricing(self, league):
         assert league not in LEAGUES
 
