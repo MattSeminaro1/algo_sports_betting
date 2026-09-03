@@ -89,7 +89,14 @@ def build(probe: bool = True) -> dict:
                         pass
                     info = {"books": m.get("bookmakers") or [],
                             "snapshots": m.get("total_snapshots") or 0,
-                            "label": m.get("label"), "feed_key": raw}
+                            "label": m.get("label"), "feed_key": raw,
+                            # Kept on the row so the sport view can find the
+                            # stat that mapped it. Without this, collapsing to
+                            # the feed key loses the canonical name the maps
+                            # actually use, and every MLB market reads as
+                            # unused -- 0 of 589 against a league view saying
+                            # 86% priceable, from the same data.
+                            "canonical": canon}
                     # Index under both so a lookup by either name resolves.
                     out.setdefault(raw, info)
                     if canon and canon != raw:
@@ -161,6 +168,67 @@ def build(probe: bool = True) -> dict:
             "stats": stats,
         })
 
+    # ---- the same data from the sport's side ----
+    #
+    # The league view answers "what of my board can I price". This answers the
+    # opposite and more useful question for growing coverage: "what do the
+    # books quote that I am not using". A market with 14 books and 20,000
+    # snapshots that no stat maps to is either an opportunity or a prop
+    # PrizePicks does not offer -- and you cannot tell which without seeing it.
+    used: dict[str, list] = {}
+    for lg in out_leagues:
+        for s in lg["stats"]:
+            if s["market_key"]:
+                used.setdefault(f"{lg['sport_key']}|{s['market_key']}", []).append(
+                    {"league": lg["league"], "stat": s["stat"],
+                     "rows": s["rows"]})
+
+    out_sports = []
+    for key, mk in sorted(market_cache.items()):
+        if not key:
+            continue
+        s = sports_by_key.get(key) or {}
+        leagues_here = [l["league"] for l in out_leagues if l["sport_key"] == key]
+        markets = []
+        seen_feed = set()
+        for name, info in mk.items():
+            # market_cache is indexed under both the feed key and the canonical
+            # one, so collapse back to one row per real market.
+            fk = info.get("feed_key")
+            if fk in seen_feed:
+                continue
+            seen_feed.add(fk)
+            canon = info.get("canonical")
+            # Try every name this market answers to. A map holds the canonical
+            # one, the API shows the feed one, and they are often different.
+            mapped_from = (used.get(f"{key}|{canon}")
+                           or used.get(f"{key}|{name}")
+                           or used.get(f"{key}|{fk}") or [])
+            markets.append({
+                "market_key": canon or fk,
+                "feed_key": fk,
+                "label": info.get("label"),
+                "books": info.get("books") or [],
+                "n_books": len(info.get("books") or []),
+                "snapshots": info.get("snapshots") or 0,
+                "mapped_from": mapped_from,
+                "used": bool(mapped_from),
+            })
+        markets.sort(key=lambda m: (not m["used"], -(m["snapshots"] or 0)))
+        out_sports.append({
+            "sport_key": key,
+            "title": s.get("title"),
+            "group": s.get("group"),
+            "active": s.get("active"),
+            "leagues": leagues_here,
+            "market_count": len(markets),
+            "used_markets": sum(1 for m in markets if m["used"]),
+            # Capped: MLB alone lists 539 markets and the page has to render on
+            # a phone. Used ones sort first so nothing mapped is ever cut.
+            "markets": markets[:120],
+            "truncated": len(markets) > 120,
+        })
+
     total = sum(l["board_rows"] for l in out_leagues)
     return {
         "generated_at": datetime.datetime.now().isoformat(timespec="seconds"),
@@ -169,6 +237,7 @@ def build(probe: bool = True) -> dict:
         "priceable_rows": sum(l["priceable_rows"] for l in out_leagues),
         "n_leagues": len(out_leagues),
         "leagues": out_leagues,
+        "sports": out_sports,
     }
 
 
