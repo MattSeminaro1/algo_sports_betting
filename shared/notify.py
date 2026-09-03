@@ -229,6 +229,20 @@ def push(title: str, body: str, topic: str | None = None,
         return False
 
 
+def ui_url(path: str = "/") -> str | None:
+    """A link into the phone-reachable UI, or None if none is configured.
+
+    Read from `ui_base_url` in config.local.json rather than derived, because
+    the address a phone must use is not something this process can work out:
+    behind `tailscale serve` the UI binds 127.0.0.1 while the working link is
+    https://<host>.<tailnet>.ts.net with no port.
+    """
+    base = (_load_local().get("ui_base_url") or "").rstrip("/")
+    if not base:
+        return None
+    return f"{base}{path if path.startswith('/') else '/' + path}"
+
+
 def commit_url(sha: str) -> str | None:
     """A tappable GitHub link to one commit's diff, or None.
 

@@ -386,6 +386,19 @@ def main() -> None:
         f"run.coverage_audit. NOT REVIEWED BY A HUMAN.")
     sha = git("rev-parse", "--short", "HEAD").stdout.strip()
     push = git("push", "origin", "main")
+    # Rebuild the report BEFORE notifying. The notification links to the
+    # coverage page, and a page still showing the pre-change mapping is worse
+    # than no link -- it invites judging the change against the state it
+    # replaced.
+    try:
+        from run.coverage_report import build as build_report
+        rep = build_report()
+        (ROOT / "data" / "coverage_report.json").write_text(
+            json.dumps(rep, indent=2), encoding="utf-8")
+        print("coverage report rebuilt")
+    except Exception as e:  # noqa: BLE001 -- a stale page must not lose the run
+        print(f"could not rebuild the coverage report: {type(e).__name__}: {e}")
+
     files = [ln[3:].strip() for ln in
              git("show", "--stat", "--format=", "--name-only", sha)
              .stdout.splitlines() if ln.strip()]
@@ -414,17 +427,23 @@ def _notify_done(sha, before, after, summary, pushed, files):
         body += f"files: {', '.join(files[:6])}\n"
     body += f"\n{summary[:1200]}"
     link = notify.commit_url(sha)
+    page = notify.ui_url("/coverage")
+    if page:
+        body += f"\n\ncoverage page: {page}"
     if link:
-        body += f"\n\n{link}"
+        body += f"\ndiff: {link}"
     # ASCII arrow: the title becomes an HTTP header, and a "→" there raised
     # UnicodeEncodeError, which push() caught and turned into a silent no-send.
+    # Coverage page first: it is where the change is judged, and the diff
+    # answers the follow-up question rather than the first one.
+    actions = []
+    if page:
+        actions.append({"label": "Coverage", "url": page})
+    if link:
+        actions.append({"label": "View diff", "url": link})
     ok = notify.push(f"Coverage {before*100:.1f}% -> {after*100:.1f}%  [{sha}]",
                      body, tags="chart_with_upwards_trend",
-                     # A view action, not a command: it opens the diff so the
-                     # decision is made on the change itself rather than on a
-                     # summary of it.
-                     actions=([{"label": "View diff", "url": link}]
-                              if link else None))
+                     actions=actions or None)
     if not ok:
         # Loud, because the whole point of this job is the notification. A
         # commit landed on main and nobody was told, which is worse than the
@@ -443,9 +462,12 @@ def _notify_failed(test_out):
 
 def _notify_none(said):
     from shared import notify
+    page = notify.ui_url("/coverage")
     notify.push("Coverage audit: no change",
-                f"Nothing new to map today.\n\n{said[-600:]}",
-                tags="white_check_mark", priority="low")
+                f"Nothing new to map today.\n\n{said[-600:]}"
+                + (f"\n\ncoverage page: {page}" if page else ""),
+                tags="white_check_mark", priority="low",
+                actions=([{"label": "Coverage", "url": page}] if page else None))
 
 
 if __name__ == "__main__":
