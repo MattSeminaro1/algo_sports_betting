@@ -1596,6 +1596,7 @@ _ROUTES = {
     "/": "slip.html",
     "/recommendations": "recommendations.html",
     "/performance": "performance.html",
+    "/coverage": "coverage.html",
     "/ops": "ops.html",
 }
 _TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
@@ -1888,6 +1889,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
                  "how": "structure first: this endpoint will rank single legs, "
                         "pooled correlations and whole slips off board.db"},
                 501)
+        if self.path.startswith("/api/coverage"):
+            # Served from the file the report job writes, not rebuilt per
+            # request: building it walks the whole board and calls the feed
+            # once per sport, which is far too heavy for a page load.
+            try:
+                p = STATIC_DIR.parent.parent / "data" / "coverage_report.json"
+                if not p.is_file():
+                    return self._json(
+                        {"error": "no report yet -- run "
+                                  "`python -m run.coverage_report`"}, 404)
+                return self._json(json.loads(p.read_text(encoding="utf-8")))
+            except Exception as e:  # noqa: BLE001
+                return self._json({"error": f"{type(e).__name__}: {e}"})
         if self.path.startswith("/api/lineups"):
             try:
                 return self._json({"lineups": priced_lineups()})

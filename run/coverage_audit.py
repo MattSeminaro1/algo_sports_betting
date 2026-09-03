@@ -209,17 +209,37 @@ def gather(max_leagues: int = 8) -> dict:
                 entry["candidate_sports"].append(
                     {"sport_key": key, "error": f"{type(exc).__name__}: {exc}"})
                 continue
+            # THE MAPS HOLD CANONICAL KEYS, NOT FEED KEYS. The feed emits
+            # `player_hits`; LEAGUE_MARKETS holds `batter_hits`;
+            # normalize_market translates. Handing Claude the raw key and
+            # saying "copy it exactly" would have written player_hits into a
+            # map that must contain batter_hits -- a mapping that looks correct
+            # and silently never matches, which is the exact failure this whole
+            # job exists to avoid.
+            from shared.feeds.parlayapi import normalize_market
+
+            markets = []
+            for m in mk:
+                raw = m.get("key")
+                try:
+                    canon = normalize_market(raw, None)
+                except Exception:               # noqa: BLE001
+                    canon = None
+                markets.append({
+                    "use_this_key": canon or raw,
+                    "feed_key": raw,
+                    "normalises_to": canon,
+                    "label": m.get("label"),
+                    "bookmakers": m.get("bookmakers") or [],
+                    "snapshots": m.get("total_snapshots"),
+                })
             entry["candidate_sports"].append({
                 "sport_key": key,
                 "market_count": len(mk),
                 # Ordered by snapshot volume: the markets a book actually
                 # quotes often, rather than every key that has ever existed.
-                "markets": sorted(
-                    ({"key": m.get("key"), "label": m.get("label"),
-                      "bookmakers": m.get("bookmakers") or [],
-                      "snapshots": m.get("total_snapshots")}
-                     for m in mk),
-                    key=lambda m: -(m.get("snapshots") or 0))[:80],
+                "markets": sorted(markets,
+                                  key=lambda m: -(m.get("snapshots") or 0))[:80],
             })
         packet["leagues"].append(entry)
     return packet
@@ -250,16 +270,22 @@ Edit batch_pickem/league_markets.py ONLY. For each mapping you add:
 2. It must be an over/under market that can be devigged. Anytime, milestone,
    first-scorer and yes/no markets are ONE-SIDED and useless here, however
    many rows they have.
-3. Market keys differ between sports. NCAAF uses player_receiving_yards where
-   the NFL uses player_reception_yds. Copy the key from the packet exactly;
-   never carry one across from another league's map.
-4. Prefer markets carried by several bookmakers. A market only Pinnacle quotes
-   is thin; one that bet365, DraftKings and Fanatics all carry is real.
-5. If a stat has no honest match, map it to None with a brief comment saying
+3. USE THE "use_this_key" FIELD, never "feed_key". There are two namespaces:
+   the feed emits player_hits, LEAGUE_MARKETS holds batter_hits, and
+   normalize_market translates between them. A map written with the feed key
+   looks correct and silently never matches anything. "use_this_key" is
+   already the right one.
+4. Market keys also differ between sports. NCAAF uses player_receiving_yards
+   where the NFL uses player_reception_yds. Take the key from this league's
+   packet; never carry one across from another league's map.
+5. Prefer markets carried by several bookmakers. A market only Pinnacle quotes
+   is thin; one that bet365, DraftKings and Fanatics all carry is real. The
+   "bookmakers" list in the packet is that count.
+6. If a stat has no honest match, map it to None with a brief comment saying
    why. That is a useful result, not a failure.
-6. Never map a period, season or in-play league (names ending 1H, 1Q, SZN,
+7. Never map a period, season or in-play league (names ending 1H, 1Q, SZN,
    LIVE). Books quote the full game, so those are different events.
-7. If a league genuinely has nothing usable, add it to NO_BOOK_REFERENCE with
+8. If a league genuinely has nothing usable, add it to NO_BOOK_REFERENCE with
    the reason instead of forcing a mapping.
 
 Add a test to tests/test_league_coverage.py for every stat you map. The full

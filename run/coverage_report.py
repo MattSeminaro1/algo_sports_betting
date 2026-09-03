@@ -1,0 +1,228 @@
+"""The mapping, as a report you can actually read.
+
+    python -m run.coverage_report            # write data/coverage_report.json
+    python -m run.coverage_report --print    # and print a text summary
+
+Two levels, because that is how the question is actually asked:
+
+  1. PrizePicks league -> ParlayAPI sport_key, with coverage
+  2. within a league, PrizePicks stat -> ParlayAPI market_key, with coverage
+
+A notification cannot carry this and should not try. The UI serves it at
+/coverage, which is already reachable from a phone over Tailscale, and the
+daily audit links to it.
+
+WHAT "COVERAGE" MEANS HERE, PRECISELY
+-------------------------------------
+Three different numbers get called coverage and they answer different
+questions, so all three are reported:
+
+  mapped      board rows whose stat has SOME market key configured
+  priceable   of those, the ones whose market is actually quoted TWO-SIDED by
+              at least one book -- the only ones that can be devigged
+  books       how many books quote it, because one book is a thin reference
+              and three agreeing is a price
+
+A stat can be mapped and still unpriceable if the market exists but nobody
+quotes both sides. Reporting only "mapped" hides that, and it is the gap that
+matters: it looks like coverage and produces nothing.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import json
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+OUT_JSON = ROOT / "data" / "coverage_report.json"
+
+
+def build(probe: bool = True) -> dict:
+    from batch_pickem.league_markets import (LEAGUES, NO_BOOK_REFERENCE,
+                                             map_stat_for)
+    from run.coverage_audit import all_sports, is_period_league, sport_markets
+    from shared import db
+
+    rows = db.connect().execute(
+        "SELECT league, stat, COUNT(*) n, COUNT(DISTINCT player_key) players "
+        "FROM board WHERE league IS NOT NULL GROUP BY league, stat").fetchall()
+
+    sports_by_key = {}
+    try:
+        for s in all_sports():
+            sports_by_key[s.get("key")] = s
+    except Exception as e:                      # noqa: BLE001
+        print(f"  (sports listing unavailable: {type(e).__name__})")
+
+    # market_key -> {books, snapshots} per sport, fetched once per sport.
+    market_cache: dict[str, dict] = {}
+
+    def markets_for_sport(key: str) -> dict:
+        """CANONICAL market key -> coverage, for one sport.
+
+        Indexed by the canonical name, not the feed's own. There are two
+        namespaces and they are easy to conflate: the feed emits `player_hits`
+        while LEAGUE_MARKETS holds `batter_hits`, and normalize_market
+        translates between them. Comparing a map's values against raw feed keys
+        makes every MLB market look unquoted -- measured at "priceable 0.0%"
+        for the one league that demonstrably works.
+
+        Both names are kept, because the raw one is what a human sees in the
+        API and the canonical one is what the code matches on.
+        """
+        from shared.feeds.parlayapi import normalize_market
+
+        if key in market_cache:
+            return market_cache[key]
+        out = {}
+        if probe and key:
+            try:
+                for m in sport_markets(key):
+                    raw = m.get("key")
+                    canon = None
+                    try:
+                        canon = normalize_market(raw, None)
+                    except Exception:           # noqa: BLE001
+                        pass
+                    info = {"books": m.get("bookmakers") or [],
+                            "snapshots": m.get("total_snapshots") or 0,
+                            "label": m.get("label"), "feed_key": raw}
+                    # Index under both so a lookup by either name resolves.
+                    out.setdefault(raw, info)
+                    if canon and canon != raw:
+                        prev = out.get(canon)
+                        if not prev or info["snapshots"] > prev["snapshots"]:
+                            out[canon] = info
+            except Exception as e:              # noqa: BLE001
+                print(f"  ({key}: {type(e).__name__})")
+        market_cache[key] = out
+        return out
+
+    leagues: dict[str, dict] = {}
+    for r in rows:
+        lg = (r["league"] or "").upper()
+        leagues.setdefault(lg, {"stats": [], "rows": 0, "players": 0})
+        leagues[lg]["stats"].append(
+            {"stat": r["stat"], "rows": r["n"], "players": r["players"]})
+        leagues[lg]["rows"] += r["n"]
+
+    out_leagues = []
+    for lg, e in sorted(leagues.items(), key=lambda x: -x[1]["rows"]):
+        cfg = LEAGUES.get(lg)
+        sport_key = cfg["sport_key"] if cfg else None
+        sport = sports_by_key.get(sport_key) or {}
+        mk = markets_for_sport(sport_key) if sport_key else {}
+
+        stats = []
+        mapped_rows = priceable_rows = 0
+        for s in sorted(e["stats"], key=lambda x: -x["rows"]):
+            market = None
+            try:
+                market = map_stat_for(lg, s["stat"])
+            except Exception:                   # noqa: BLE001
+                pass
+            info = mk.get(market) if market else None
+            books = info["books"] if info else []
+            if market:
+                mapped_rows += s["rows"]
+                if books:
+                    priceable_rows += s["rows"]
+            stats.append({
+                "stat": s["stat"], "rows": s["rows"], "players": s["players"],
+                "market_key": market,
+                "market_label": info["label"] if info else None,
+                "books": books, "n_books": len(books),
+                "snapshots": info["snapshots"] if info else 0,
+                "status": ("priceable" if (market and books)
+                           else "mapped_no_book" if market
+                           else "unmapped"),
+            })
+
+        out_leagues.append({
+            "league": lg,
+            "board_rows": e["rows"],
+            "n_stats": len(stats),
+            "sport_key": sport_key,
+            "sport_title": sport.get("title"),
+            "sport_group": sport.get("group"),
+            "sport_active": sport.get("active"),
+            "period_league": is_period_league(lg),
+            "rejected_reason": (NO_BOOK_REFERENCE.get(lg)
+                                or NO_BOOK_REFERENCE.get(lg.title())
+                                or NO_BOOK_REFERENCE.get(lg.capitalize())),
+            "mapped_rows": mapped_rows,
+            "priceable_rows": priceable_rows,
+            "mapped_pct": round(mapped_rows / e["rows"], 4) if e["rows"] else 0,
+            "priceable_pct": round(priceable_rows / e["rows"], 4) if e["rows"] else 0,
+            "sport_market_count": len(mk),
+            "stats": stats,
+        })
+
+    total = sum(l["board_rows"] for l in out_leagues)
+    return {
+        "generated_at": datetime.datetime.now().isoformat(timespec="seconds"),
+        "board_rows": total,
+        "mapped_rows": sum(l["mapped_rows"] for l in out_leagues),
+        "priceable_rows": sum(l["priceable_rows"] for l in out_leagues),
+        "n_leagues": len(out_leagues),
+        "leagues": out_leagues,
+    }
+
+
+def as_text(rep: dict, max_stats: int = 12) -> str:
+    L = []
+    tot = rep["board_rows"] or 1
+    L.append(f"PrizePicks board -> ParlayAPI coverage   "
+             f"{rep['generated_at']}")
+    L.append(f"{rep['board_rows']:,} rows across {rep['n_leagues']} leagues   "
+             f"mapped {rep['mapped_rows']/tot*100:.1f}%   "
+             f"priceable {rep['priceable_rows']/tot*100:.1f}%")
+    L.append("")
+    for lg in rep["leagues"]:
+        head = (f"{lg['league']:<10} {lg['board_rows']:>6} rows  "
+                f"mapped {lg['mapped_pct']*100:>5.1f}%  "
+                f"priceable {lg['priceable_pct']*100:>5.1f}%")
+        if lg["sport_key"]:
+            head += f"  -> {lg['sport_key']} ({lg.get('sport_title') or '?'})"
+        elif lg["period_league"]:
+            head += "  -> period/season prop, books quote the full game"
+        elif lg["rejected_reason"]:
+            head += f"  -> {lg['rejected_reason'][:50]}"
+        else:
+            head += "  -> NOT CONFIGURED"
+        L.append(head)
+        for s in lg["stats"][:max_stats]:
+            if s["market_key"]:
+                tail = (f"{s['market_key']}  {s['n_books']} book(s)"
+                        if s["books"] else
+                        f"{s['market_key']}  NO BOOK QUOTES IT")
+            else:
+                tail = "-"
+            L.append(f"    {s['stat']:<28} {s['rows']:>5}  {tail}")
+        if len(lg["stats"]) > max_stats:
+            L.append(f"    … {len(lg['stats']) - max_stats} more stat(s)")
+        L.append("")
+    return "\n".join(L)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="board-to-ParlayAPI coverage report")
+    ap.add_argument("--print", action="store_true")
+    ap.add_argument("--no-probe", action="store_true")
+    args = ap.parse_args()
+    rep = build(probe=not args.no_probe)
+    OUT_JSON.parent.mkdir(parents=True, exist_ok=True)
+    OUT_JSON.write_text(json.dumps(rep, indent=2), encoding="utf-8")
+    print(f"wrote {OUT_JSON.relative_to(ROOT)}  "
+          f"({OUT_JSON.stat().st_size/1024:.0f} KB)")
+    if args.print:
+        print()
+        print(as_text(rep))
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
+    main()

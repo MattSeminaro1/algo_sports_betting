@@ -71,6 +71,14 @@
          color:#fff;font-weight:600;cursor:pointer;font-size:14px}
   button:disabled{opacity:.5;cursor:default}
   .empty.good{color:var(--good)}
+  /* Coverage bars: a percentage you can scan down a column faster than you
+     can read the number beside it. */
+  .bar{display:block;height:4px;width:100%;background:var(--line);
+       border-radius:2px;overflow:hidden;margin-top:3px}
+  .bar i{display:block;height:100%}
+  .bar i.good{background:var(--good)}
+  .bar i.warn{background:var(--warn)}
+  .bar i.bad{background:var(--bad)}
   button.ghost{background:transparent;color:var(--dim);border:1px solid var(--line)}
   tr.clickable{cursor:pointer}
   tr.clickable:hover td{background:var(--bg)}
