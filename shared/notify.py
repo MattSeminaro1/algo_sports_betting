@@ -202,6 +202,40 @@ def push(title: str, body: str, topic: str | None = None,
         return False
 
 
+def commit_url(sha: str) -> str | None:
+    """A tappable GitHub link to one commit's diff, or None.
+
+    Derived from the `origin` remote rather than hardcoded, so a fork or a
+    rename does not silently produce links to someone else's repository.
+    Handles both the https and ssh remote forms.
+
+    This is what makes an unattended commit reviewable from a phone: the
+    notification says what changed and this shows the actual diff, which is
+    the thing you need before deciding whether to keep it.
+    """
+    if not sha:
+        return None
+    import subprocess
+    git = ROOT / ".tools" / "mingit" / "cmd" / "git.exe"
+    try:
+        out = subprocess.run([str(git) if git.exists() else "git",
+                              "remote", "get-url", "origin"],
+                             cwd=ROOT, capture_output=True, text=True,
+                             timeout=30)
+    except Exception:  # noqa: BLE001 -- a link is a nicety, never a failure
+        return None
+    url = (out.stdout or "").strip()
+    if not url:
+        return None
+    if url.startswith("git@"):                  # git@github.com:owner/repo.git
+        url = url.replace(":", "/", 1).replace("git@", "https://", 1)
+    if url.endswith(".git"):
+        url = url[:-4]
+    if "github.com" not in url:
+        return None
+    return f"{url}/commit/{sha}"
+
+
 def decode_body(raw: str) -> str:
     """Undo the base64 the action button carries. Passes plain text through."""
     import base64

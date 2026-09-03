@@ -400,16 +400,16 @@ def job_worker(stop) -> None:
         except Exception as e:  # noqa: BLE001
             log(f"could not record job {job['id']}: {e}")
         if r.get("ok"):
+            link = notify.commit_url(r["sha"])
             notify.push(
-                f"Done: {job['text'][:60]}",
-                f"committed {r['sha']}, pushed={r.get('pushed')}\n"
+                f"Done: {job['text'][:60]}  [{r['sha']}]",
+                f"commit {r['sha']}, pushed={r.get('pushed')}\n"
                 f"{', '.join(r.get('files') or [])[:300]}"
                 + ("\n\nrestarting to load the change"
-                   if r.get("restart_needed") else ""),
+                   if r.get("restart_needed") else "")
+                + (f"\n\n{link}" if link else ""),
                 tags="robot",
-                actions=[{"label": "Revert",
-                          "command": notify.make_command(
-                              "revert", f"job{job['id']}", sha=r["sha"])}])
+                actions=([{"label": "View diff", "url": link}] if link else None))
             if r.get("restart_needed"):
                 # After the job is recorded and the push has gone out, so the
                 # swap cannot lose the result of the work that caused it.
@@ -420,17 +420,12 @@ def job_worker(stop) -> None:
                         tags="x", priority="high")
 
 
-def revert(sha: str) -> dict:
-    if not sha or not sha.isalnum():
-        return {"ok": False, "why": "bad sha"}
-    if _dirty():
-        return {"ok": False, "why": "working tree dirty; not reverting"}
-    r = git("revert", "--no-edit", sha)
-    if r.returncode != 0:
-        return {"ok": False, "why": (r.stderr or "")[-300:]}
-    push = git("push", "origin", "main", timeout=300)
-    return {"ok": True, "pushed": push.returncode == 0,
-            "sha": git("rev-parse", "--short", "HEAD").stdout.strip()}
+# There is no revert action, and no Revert button on any notification here.
+# Claude Code runs on the operator's phone: "revert a1b2c3d" reads the diff
+# first and can just as easily be "a1b2c3d got the tennis mapping wrong, fix it
+# properly". A single-purpose button could only ever do the one thing, and only
+# while this daemon happened to be listening. Every notification carries the
+# commit id and a link to its diff instead.
 
 
 def handle(payload: dict) -> None:
@@ -438,13 +433,6 @@ def handle(payload: dict) -> None:
     target = payload.get("target", "")
     issue = payload.get("issue", "?")
     log(f"COMMAND action={action} target={target} issue={issue}")
-
-    if action == "revert":
-        r = revert(payload.get("sha", ""))
-        notify.push("Revert " + ("done" if r["ok"] else "failed"),
-                    json.dumps(r, indent=2)[:900],
-                    tags="leftwards_arrow_with_hook")
-        return
 
     if action == "rerun":
         cost = TARGETS.get(target, {}).get("cost", "?")
@@ -463,14 +451,15 @@ def handle(payload: dict) -> None:
     if action == "autofix":
         r = autofix(target, issue)
         if r.get("ok") and r.get("fixed_by") == "patch":
+            link = notify.commit_url(r["sha"])
             notify.push(
-                f"Auto-patched and pushed: {r['sha']}",
+                f"Auto-patched and pushed  [{r['sha']}]",
+                f"commit {r['sha']}\n"
                 f"{issue} was fixed by a code change nobody reviewed.\n"
-                f"pushed: {r.get('pushed')}\n\n{(r.get('said') or '')[-500:]}",
+                f"pushed: {r.get('pushed')}\n\n{(r.get('said') or '')[-500:]}"
+                + (f"\n\n{link}" if link else ""),
                 tags="robot",
-                actions=[{"label": "Revert",
-                          "command": notify.make_command("revert", issue,
-                                                         sha=r["sha"])}])
+                actions=([{"label": "View diff", "url": link}] if link else None))
         elif r.get("ok"):
             notify.push(f"{issue}: fixed by re-run", r.get("tail", "")[-800:],
                         tags="white_check_mark")

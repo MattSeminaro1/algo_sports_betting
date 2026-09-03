@@ -387,8 +387,15 @@ def _notify_done(sha, before, after, summary, pushed, files):
     if files:
         body += f"files: {', '.join(files[:6])}\n"
     body += f"\n{summary[:1200]}"
+    link = notify.commit_url(sha)
+    if link:
+        body += f"\n\n{link}"
     notify.push(f"Coverage {before*100:.1f}% → {after*100:.1f}%  [{sha}]",
-                body, tags="chart_with_upwards_trend")
+                body, tags="chart_with_upwards_trend",
+                # A view action, not a command: it opens the diff so the
+                # decision can be made on the change itself rather than on a
+                # summary of it.
+                actions=([{"label": "View diff", "url": link}] if link else None))
 
 
 def _notify_failed(test_out):
