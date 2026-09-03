@@ -244,9 +244,29 @@ def build(probe: bool = True) -> dict:
         "period_league": l["period_league"],
         "rejected_reason": l["rejected_reason"],
         "priceable_pct": l["priceable_pct"],
+        "on_board": True,
     } for l in out_leagues]
 
-    configured_keys = {l["sport_key"] for l in out_leagues if l["sport_key"]}
+    # Configured leagues with nothing on the board today still belong in the
+    # list. Leaving them out made WNBA, NHL and WORLD CUP look unmapped when
+    # they are simply out of season, and "absent" and "unconfigured" are very
+    # different problems.
+    on_board = {l["league"] for l in out_leagues}
+    for name, cfg in LEAGUES.items():
+        if name.upper() in on_board:
+            continue
+        catalogue_leagues.append({
+            "league": name, "board_rows": 0, "n_stats": 0,
+            "sport_key": cfg.get("sport_key"), "configured": True,
+            "period_league": False, "rejected_reason": None,
+            "priceable_pct": 0.0, "on_board": False,
+        })
+
+    # From LEAGUES, not from board presence. A configured league with no rows
+    # today -- WNBA, NHL and WORLD CUP are all out of season -- was reading as
+    # unconfigured, which invites someone to "fix" a mapping that has been
+    # correct the whole time.
+    configured_keys = {c["sport_key"] for c in LEAGUES.values() if c.get("sport_key")}
     catalogue_sports = sorted(
         ({"key": s.get("key"), "title": s.get("title"),
           "group": s.get("group"), "description": s.get("description"),

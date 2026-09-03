@@ -169,10 +169,14 @@ function ppList(d){
     else if(l.period_league) right = `<span class="dim">period / season prop</span>`;
     else if(l.rejected_reason) right = `<span class="dim">${esc(l.rejected_reason).slice(0,52)}</span>`;
     else right = `<span class="warn">not configured</span>`;
+    // "no rows today" is a season, not a fault. Distinguishing it from
+    // "unconfigured" is the whole point of listing these.
+    const off = !l.on_board
+      ? ` <span class="dim">· nothing on the board today</span>` : "";
     h += `<tr class="clickable" data-pp="${esc(l.league)}">
-        <td><b>${esc(l.league)}</b></td>
-        <td class="num">${n(l.board_rows)}</td>
-        <td class="num dim">${l.n_stats}</td>
+        <td><b>${esc(l.league)}</b>${off}</td>
+        <td class="num">${l.on_board ? n(l.board_rows) : "—"}</td>
+        <td class="num dim">${l.on_board ? l.n_stats : "—"}</td>
         <td>${right}</td></tr>`;
     if(open === l.league){
       const stats = statsForLeague(d, l.league);
