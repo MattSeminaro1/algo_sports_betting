@@ -390,12 +390,21 @@ def _notify_done(sha, before, after, summary, pushed, files):
     link = notify.commit_url(sha)
     if link:
         body += f"\n\n{link}"
-    notify.push(f"Coverage {before*100:.1f}% → {after*100:.1f}%  [{sha}]",
-                body, tags="chart_with_upwards_trend",
-                # A view action, not a command: it opens the diff so the
-                # decision can be made on the change itself rather than on a
-                # summary of it.
-                actions=([{"label": "View diff", "url": link}] if link else None))
+    # ASCII arrow: the title becomes an HTTP header, and a "→" there raised
+    # UnicodeEncodeError, which push() caught and turned into a silent no-send.
+    ok = notify.push(f"Coverage {before*100:.1f}% -> {after*100:.1f}%  [{sha}]",
+                     body, tags="chart_with_upwards_trend",
+                     # A view action, not a command: it opens the diff so the
+                     # decision is made on the change itself rather than on a
+                     # summary of it.
+                     actions=([{"label": "View diff", "url": link}]
+                              if link else None))
+    if not ok:
+        # Loud, because the whole point of this job is the notification. A
+        # commit landed on main and nobody was told, which is worse than the
+        # job failing outright.
+        print(f"!! NOTIFICATION FAILED. Commit {sha} is pushed and unannounced."
+              f"\n!! {link or 'no link'}")
 
 
 def _notify_failed(test_out):

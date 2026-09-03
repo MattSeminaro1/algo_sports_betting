@@ -154,6 +154,19 @@ def make_command(action: str, issue: str, **extra) -> str:
                  "nonce": secrets.token_urlsafe(12), **extra})
 
 
+# Common typographic characters that have an honest ASCII spelling. Replacing
+# these keeps a title readable; anything else is dropped rather than mangled.
+_ASCII_SUBS = {"→": "->", "←": "<-", "—": "--", "–": "-", "…": "...",
+               "’": "'", "‘": "'", "“": '"', "”": '"', "×": "x", "±": "+/-"}
+
+
+def _ascii(s: str) -> str:
+    """Header-safe text. HTTP headers are latin-1 and ntfy titles are headers."""
+    for a, b in _ASCII_SUBS.items():
+        s = s.replace(a, b)
+    return s.encode("ascii", "ignore").decode("ascii")
+
+
 def push(title: str, body: str, topic: str | None = None,
          actions: list[dict] | None = None, priority: str = "default",
          tags: str = "warning") -> bool:
@@ -165,7 +178,13 @@ def push(title: str, body: str, topic: str | None = None,
     topic = topic or alert_topic()
     if not topic:
         return False
-    headers = {"Title": title, "Priority": priority, "Tags": tags}
+    # HTTP headers must be latin-1. A "→" in a title raised
+    # UnicodeEncodeError inside the POST, push() caught it, returned False, and
+    # the notification vanished -- the same silent nothing as having no
+    # notification at all, which is the failure this module exists to prevent.
+    # Sanitised here rather than at each call site: every caller writing a
+    # title is one arrow away from the same bug.
+    headers = {"Title": _ascii(title), "Priority": priority, "Tags": tags}
     if actions:
         # Two button shapes. `command` fires a signed HTTP publish the daemon
         # acts on; `url` just opens a page on the phone.
@@ -192,13 +211,21 @@ def push(title: str, body: str, topic: str | None = None,
                              f"method=POST, body={b64}, clear=true")
         if parts:
             headers["Actions"] = "; ".join(parts)
+    if actions and "Actions" in headers:
+        headers["Actions"] = _ascii(headers["Actions"])
     try:
         from curl_cffi import requests as _rq
+        # The BODY is UTF-8 and needs no sanitising -- only headers are
+        # latin-1, so arrows and accents survive where they are actually read.
         r = _rq.post(f"{BASE}/{topic}", data=body.encode("utf-8"),
                      headers=headers, timeout=20)
-        return 200 <= r.status_code < 300
+        if not 200 <= r.status_code < 300:
+            print(f"ntfy push rejected: HTTP {r.status_code} "
+                  f"{(r.text or '')[:200]}")
+            return False
+        return True
     except Exception as e:  # noqa: BLE001 -- a failed alert must not raise
-        print(f"ntfy push failed: {e}")
+        print(f"ntfy push failed: {type(e).__name__}: {e}")
         return False
 
 
