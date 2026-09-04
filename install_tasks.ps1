@@ -73,7 +73,21 @@ $Jobs = @(
      Cmd  = Join-Path $Root ".venv\Scripts\python.exe"
      Arg  = "-m run.compact_events"
      At   = "03:00"
-     Desc = "Gzips finished event-log partitions after verifying each copy" }
+     Desc = "Gzips finished event-log partitions after verifying each copy" },
+  # 10:00, comfortably after every West Coast game has ended (a 22:10 Pacific
+  # start finishes around 01:30 local) and before the 17:00 board scrape, so
+  # each day's board finds its games already there to link to. Ordered: games
+  # must exist before outcomes can attach to them.
+  @{ Name = "algo - sync games"
+     Cmd  = Join-Path $Root ".venv\Scripts\python.exe"
+     Arg  = "-m run.sync_games --days 4"
+     At   = "10:00"
+     Desc = "Creates the games dimension from MLB's schedule; the only source that knows home from away" },
+  @{ Name = "algo - settle outcomes"
+     Cmd  = Join-Path $Root ".venv\Scripts\python.exe"
+     Arg  = "-m run.settle_outcomes --days 2"
+     At   = "10:20"
+     Desc = "Records actual stat values from final box scores -- the ground truth every hit rate is measured against" }
 )
 
 if ($Remove) {

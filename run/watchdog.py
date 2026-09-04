@@ -176,8 +176,68 @@ def check_account() -> dict | None:
     return None
 
 
+# The graded archive is the only thing measuring whether any of this works, and
+# it is fed by two jobs that nothing else would notice the absence of. A day
+# plus margin is normal (settlement grades yesterday); past this a slate has
+# been missed, and a missed slate cannot be recovered from a live feed -- only
+# from box scores, which is precisely what stopped running.
+OUTCOMES_MAX_H = 36.0
+
+
+def check_outcomes() -> dict | None:
+    """Has anything been graded lately?
+
+    Deliberately asks the DATABASE rather than a file's mtime: settle_outcomes
+    is idempotent, so it can run daily, touch nothing, and still leave a fresh
+    mtime behind. The question is whether new VALUES arrived.
+    """
+    from shared import outcomestore
+
+    s = outcomestore.stats()
+    if not s["outcomes"]:
+        return {"issue": "outcomes_missing", "action": "none",
+                "title": "No outcomes recorded",
+                "body": "The outcomes table is empty, so nothing is measuring "
+                        "whether the board's lines land. Run: "
+                        "python -m run.backfill"}
+    from shared import db
+
+    row = db.connect().execute(
+        "SELECT MAX(ingest_ts) FROM outcomes").fetchone()
+    age = (time.time() - (row[0] or 0)) / 3600.0
+    if age > OUTCOMES_MAX_H:
+        return {"issue": "outcomes_stale", "action": "none",
+                "title": f"Outcomes {age/24:.1f} days stale",
+                "body": (f"Last graded value {age:.0f}h ago (limit "
+                         f"{OUTCOMES_MAX_H:.0f}h). Slates missed here cannot be "
+                         f"recovered later from a live feed. Run: "
+                         f"python -m run.sync_games && "
+                         f"python -m run.settle_outcomes --days 3")}
+    return None
+
+
+def check_identity_conflicts() -> dict | None:
+    """Names the resolver refused to place rather than guess.
+
+    Each one is a board row that will never be graded. Not urgent -- nothing is
+    wrong, only missing -- so this reports rather than alarms.
+    """
+    from shared import identity
+
+    n = identity.stats()["conflicts"]
+    if n:
+        rows = identity.conflicts(limit=3)
+        who = ", ".join(f"{r['name']} ({r['league']})" for r in rows)
+        return {"issue": "identity_conflicts", "action": "none",
+                "title": f"{n} unresolved identit{'y' if n == 1 else 'ies'}",
+                "body": (f"Ambiguous without guessing: {who}. Those rows are "
+                         f"never graded. Resolve with identity.split_player, "
+                         f"or ignore -- nothing is wrong, only missing.")}
+    return None
+
+
 CHECKS = (check_task_ran, check_board, check_settlement, check_credits,
-          check_account)
+          check_account, check_outcomes, check_identity_conflicts)
 
 
 def run_checks() -> list[dict]:
