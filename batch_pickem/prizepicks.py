@@ -32,6 +32,12 @@ PER_PAGE = 250
 FETCH_DELAY_SECONDS = 0.8  # be polite between league fetches
 MAX_PAGES_PER_LEAGUE = 40  # safety guard against pagination loops
 
+# DataDome decides per REQUEST, not per session: the warm-up can pass and the
+# very next scripted fetch still come back 403. These are the statuses that
+# mean "blocked", as opposed to a real API error worth surfacing.
+BLOCKED_STATUSES = (403, 429)
+FETCH_ATTEMPTS = 3
+
 
 class ScrapeError(RuntimeError):
     pass
@@ -118,7 +124,8 @@ class PrizePicksScraper:
             f"DataDome check failed {attempts} times: "
             f"{type(last).__name__}: {str(last)[:120]}")
 
-    def _fetch_json(self, url: str, fetch_timeout_ms: int = 20000) -> dict[str, Any]:
+    def _fetch_json(self, url: str, fetch_timeout_ms: int = 20000,
+                    attempts: int = FETCH_ATTEMPTS) -> dict[str, Any]:
         """GET a JSON API URL via fetch() inside the page (cookies included).
 
         The in-page fetch is wrapped in an AbortController timeout. Without it,
@@ -127,30 +134,56 @@ class PrizePicksScraper:
         league rather than block. There is deliberately no page-navigation
         fallback: navigating the page to an API URL can load a DataDome
         challenge document that spins forever.
+
+        A 403/429 is RETRIED behind a fresh warm-up, because DataDome blocks
+        per request: on 2026-09-03 the warm-up passed and the very next call --
+        fetch_leagues(), the first one -- came back 403. scrape_board() skips
+        per-league failures, but that call sits ahead of the loop with nothing
+        protecting it, so one 403 aborted the entire scrape. daily.py then ran
+        on a 24h-old board and reported 25 entries as "already locked", which
+        is what a stale board looks like from the inside. Four of 28 runs
+        (14%) died this way. Re-warming costs seconds; losing the board costs
+        the day.
         """
         page = self.page
-        result = page.evaluate(
-            """async ([url, ms]) => {
-                const ctl = new AbortController();
-                const t = setTimeout(() => ctl.abort(), ms);
-                try {
-                    const r = await fetch(url, {credentials: 'include', signal: ctl.signal});
-                    return {status: r.status, body: await r.text()};
-                } catch (e) {
-                    return {status: -1, body: 'fetch error: ' + e};
-                } finally { clearTimeout(t); }
-            }""",
-            [url, fetch_timeout_ms],
-        )
+        last = ""
+        for i in range(1, attempts + 1):
+            result = page.evaluate(
+                """async ([url, ms]) => {
+                    const ctl = new AbortController();
+                    const t = setTimeout(() => ctl.abort(), ms);
+                    try {
+                        const r = await fetch(url, {credentials: 'include', signal: ctl.signal});
+                        return {status: r.status, body: await r.text()};
+                    } catch (e) {
+                        return {status: -1, body: 'fetch error: ' + e};
+                    } finally { clearTimeout(t); }
+                }""",
+                [url, fetch_timeout_ms],
+            )
+            status = result["status"]
+            if status == 200:
+                try:
+                    return json.loads(result["body"])
+                except json.JSONDecodeError as e:
+                    raise ScrapeError(f"non-JSON response for {url}: {e}") from e
 
-        if result["status"] == -1:
-            raise ScrapeError(f"fetch aborted/failed for {url}: {result['body'][:100]}")
-        if result["status"] != 200:
-            raise ScrapeError(f"HTTP {result['status']} for {url}")
-        try:
-            return json.loads(result["body"])
-        except json.JSONDecodeError as e:
-            raise ScrapeError(f"non-JSON response for {url}: {e}") from e
+            if status == -1:
+                raise ScrapeError(
+                    f"fetch aborted/failed for {url}: {result['body'][:100]}")
+
+            last = f"HTTP {status} for {url}"
+            if status not in BLOCKED_STATUSES or i == attempts:
+                raise ScrapeError(last)
+
+            # Blocked, with attempts left: re-earn the cookie and try again.
+            print(f"  {last} (blocked) -- attempt {i}/{attempts}, re-warming")
+            try:
+                self.warm_up()
+            except Exception as e:  # noqa: BLE001 -- the retry is the point
+                print(f"  re-warm failed ({type(e).__name__}); retrying anyway")
+            time.sleep(FETCH_DELAY_SECONDS * i)  # back off a little each time
+        raise ScrapeError(last)  # unreachable; keeps the return type honest
 
     def get_json(self, url: str, timeout_ms: int = 20000) -> dict[str, Any]:
         """Public seam over the in-page fetch, for callers outside this module.

@@ -61,6 +61,69 @@ def _matched_fresh() -> bool:
     return (datetime.date.fromtimestamp(MATCHED.stat().st_mtime)
             == datetime.date.today())
 
+
+# A board older than this cannot describe tonight's slate. Nine hours covers
+# the intended shape (morning scrape, 5PM report) with room to spare; beyond
+# it the afternoon games on the board have already started.
+MAX_BOARD_AGE_H = 12.0
+
+
+def _board_age_hours() -> float | None:
+    """Hours since board_latest.jsonl was written; None if there is no board."""
+    if not BOARD.exists():
+        return None
+    return (time.time() - BOARD.stat().st_mtime) / 3600.0
+
+
+def _board_fresh() -> bool:
+    """True only when the board is from TODAY and less than MAX_BOARD_AGE_H old.
+
+    The scrape is allowed to fail without killing the run -- main() prints
+    "scrape failed; continuing with existing board" and carries on -- so the
+    board on disk may be a day old while everything downstream treats it as
+    tonight's slate. Nothing checked that until 2026-09-03, when a 403 on
+    /leagues left a 24h-old board in place and the run:
+
+      * derived every lock time from it (_start_map), so all 25 built entries
+        were killed as "already locked (earliest leg started)" -- true, but of
+        YESTERDAY's games, which reads as "no edge tonight" rather than "the
+        scrape failed";
+      * matched today's live book prices onto yesterday's PrizePicks lines and
+        printed 20+ plays in Sections 1 and 2 as if they were actionable.
+
+    The second is the dangerous one: an empty report is obvious, a confident
+    wrong one is not. _matched_fresh() did not catch it because it guards the
+    wrong file -- matched_latest.jsonl WAS rewritten that day; it just paired
+    fresh quotes with a stale board.
+
+    Both checks matter. Same-day alone would pass a board scraped at 00:30 and
+    reused at 5PM; an age cap alone would pass a 23:30 scrape read at 07:00.
+    """
+    age = _board_age_hours()
+    if age is None:
+        return False
+    return (age <= MAX_BOARD_AGE_H
+            and datetime.date.fromtimestamp(BOARD.stat().st_mtime)
+            == datetime.date.today())
+
+
+def _board_age_str() -> str:
+    age = _board_age_hours()
+    return "MISSING" if age is None else f"{age:.1f}h old"
+
+
+def _board_stale_banner() -> str:
+    """Loud header line when the board cannot be trusted ("" when it can)."""
+    if _board_fresh():
+        return ""
+    return (f"\n** BOARD IS STALE ({_board_age_str()}) -- the scrape did not "
+            f"refresh it. **\n"
+            f"   Every line below is from a previous slate. Sections 1 and 2 "
+            f"are suppressed;\n"
+            f"   nothing in this report is placeable. Re-run "
+            f"`python -m batch_pickem.scrape` and retry.")
+
+
 FLASH_DEFAULT_PROB = 0.75  # for non-MLB flash legs we cannot model
 _QUOTA_NOTE = {"text": "Feed: not refreshed (--no-scrape run; reusing last match)"}
 
@@ -240,6 +303,17 @@ def _apply_locks(tonight_only: bool = False) -> None:
     today', which is the opposite of what it means."""
     _DROPS.clear()
     _DROPS["built"] = len(_PLAYS)
+    if not _board_fresh():
+        # Every start time here belongs to a slate that has already played, so
+        # the per-leg rules below would all fire and report "already locked" --
+        # which is literally true and completely misleading. Name the real
+        # cause instead: on 2026-09-03 that one line would have said "the
+        # scrape failed" rather than "no edge tonight".
+        _DROPS["reasons"] = {
+            f"board is {_board_age_str()} (stale) -- lock times are from a "
+            f"slate that already played": len(_PLAYS)}
+        _PLAYS.clear()
+        return
     smap = _start_map()
     if not smap:
         _DROPS["reasons"] = {"board has no usable start times": len(_PLAYS)}
@@ -355,7 +429,10 @@ def _fresh_book_legs() -> list:
     legal 3-picks. Drawn from stale match data they name players whose games
     have already finished, which silently invalidated the whole entry.
     """
-    if not _matched_fresh():
+    if not _matched_fresh() or not _board_fresh():
+        # A fresh match against a STALE board is the trap: matched_latest.jsonl
+        # gets rewritten on time, but every PrizePicks line in it came from a
+        # slate that has already played. Both files have to be current.
         return []
     return sorted(load_legs(), key=lambda l: l.prob, reverse=True)
 
@@ -405,6 +482,10 @@ def _model_legs(date: str) -> list:
     """
     from batch_pickem.price_tiers import price_board
 
+    if not _board_fresh():
+        _MODEL_NOTE["text"] = (f"model legs unavailable: board is "
+                               f"{_board_age_str()} (stale)")
+        return []
     board = [r for r in _load_board() if r.get("league") == "MLB"]
     if not board:
         return []
@@ -490,6 +571,13 @@ def _third_leg_pool(date: str) -> list:
 # ---------- Section 1 ----------
 
 def section_edges() -> str:
+    if not _board_fresh():
+        return (f"\n  SKIPPED: the PrizePicks board is {_board_age_str()}, so "
+                f"every line\n"
+                f"  below would be from a slate that has already played -- "
+                f"even though\n"
+                f"  the book quotes matched against it are current. "
+                f"Re-scrape and re-run.")
     if not _matched_fresh():
         age = (f"{(time.time() - MATCHED.stat().st_mtime) / 3600:.1f}h old"
                if MATCHED.exists() else "MISSING")
@@ -767,7 +855,7 @@ def _book_over_probs() -> dict:
     not extrapolated a ladder away)."""
     out: dict = {}
     path = MATCHED
-    if not path.exists() or not _matched_fresh():
+    if not path.exists() or not _matched_fresh() or not _board_fresh():
         # Stale devigs describe a slate that has already played; Section 2 then
         # falls back to its honest fair-line (50%) assumptions instead of
         # book-anchoring against yesterday's prices.
@@ -1267,6 +1355,9 @@ def _build_report() -> None:
     top_block, concentration = _top_plays_block()
     parts = [
         f"# Daily edge report -- {today} {time.strftime('%H:%M')}",
+        # Ahead of everything, including the quota line: if the board is stale
+        # nothing else in the report means what it appears to mean.
+        *([_board_stale_banner()] if not _board_fresh() else []),
         _QUOTA_NOTE["text"],
         *([_MODEL_NOTE["text"]] if _MODEL_NOTE["text"] else []),
         top_block,
@@ -1377,6 +1468,13 @@ def _no_plays_diagnosis() -> list[str]:
     built = _DROPS.get("built", 0)
     reasons = _DROPS.get("reasons") or {}
     out = []
+    # A stale board explains everything below it, so it goes first -- otherwise
+    # the reader works through per-leg reasons for a slate that never applied.
+    if not _board_fresh():
+        out.append(f"THE SCRAPE DID NOT REFRESH THE BOARD -- it is "
+                   f"{_board_age_str()}.")
+        out.append("  Nothing could be placed from it regardless of edge. "
+                   "Re-run the scrape.")
     if built and reasons:
         out.append(f"{built} entr{'y was' if built == 1 else 'ies were'} built, "
                    f"then dropped as unplaceable:")
@@ -1490,7 +1588,11 @@ def _notify_phone(today: str, concentration: str) -> None:
         body += f"\n\n!! {concentration}"
     body += f"\n\n{_QUOTA_NOTE['text']}"
 
-    if not plays:
+    if not _board_fresh():
+        # Must not read as a quiet no-edge day: this one needs a re-scrape,
+        # and the phone title is the only part most runs are judged by.
+        title = f"PrizePicks {today}: SCRAPE FAILED, board {_board_age_str()}"
+    elif not plays:
         title = f"PrizePicks {today}: no entries"
     elif n_pos == 0:
         title = f"PrizePicks {today}: no +EV ({len(plays)} shown)"
