@@ -70,9 +70,16 @@ scheduled task is registered with an absolute path and the docs assume it.
 
 ```powershell
 python -m venv .venv
-.\.venv\Scripts\pip install -r requirements.txt
+.\.venv\Scripts\pip install -r requirements.lock.txt
 .\.venv\Scripts\python -m playwright install chromium
 ```
+
+**Use the lock file, not `requirements.txt`.** The whole risk of moving
+machines is whether DataDome still trusts you, and Playwright's version is part
+of the browser fingerprint it judges. `requirements.txt` carries `>=` ranges
+and would resolve to whatever shipped since — changing the one variable you
+were trying to hold constant. The lock pins the exact versions that have been
+passing the bot check since August.
 
 That last line is easy to miss: `pip install playwright` installs the library,
 not the browsers, and the failure shows up much later as a missing-executable

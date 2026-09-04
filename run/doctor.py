@@ -80,6 +80,45 @@ def check_packages() -> Check:
               r".\.venv\Scripts\pip install -r requirements.txt")
 
 
+def check_locked_versions() -> Check:
+    """Does this machine match the install that has been passing the bot check?
+
+    Only Playwright and curl_cffi are treated as significant. Both shape the
+    TLS and browser fingerprint DataDome judges, so a version drift there
+    changes the exact variable a migration is trying to hold constant -- and
+    it would surface as an unexplained 403 weeks later, blamed on anything but
+    a pip resolution.
+    """
+    lock = ROOT / "requirements.lock.txt"
+    if not lock.exists():
+        return Check("locked versions", WARN, "no requirements.lock.txt",
+                     "generate one: .\\.venv\\Scripts\\pip freeze > "
+                     "requirements.lock.txt")
+    from importlib.metadata import PackageNotFoundError, version
+
+    watch = {"playwright", "curl_cffi", "curl-cffi"}
+    drift = []
+    for line in lock.read_text(encoding="utf-8").splitlines():
+        line = line.split("#")[0].strip()
+        if "==" not in line:
+            continue
+        name, want = line.split("==", 1)
+        if name.lower() not in watch:
+            continue
+        try:
+            got = version(name)
+        except PackageNotFoundError:
+            drift.append(f"{name}: MISSING (locked {want})")
+            continue
+        if got != want:
+            drift.append(f"{name}: {got} installed, {want} locked")
+    return _c("locked versions", not drift,
+              "fingerprint-relevant packages match the lock" if not drift
+              else "; ".join(drift),
+              r".\.venv\Scripts\pip install -r requirements.lock.txt",
+              warn_only=True)
+
+
 def check_optional_packages() -> Check:
     """pyarrow is genuinely optional: eventlog.compact() returns [] without it
     and the gzip path in run.compact_events does the space-saving work anyway.
@@ -298,7 +337,8 @@ def check_git() -> Check:
               warn_only=True)
 
 
-CHECKS = (check_python, check_packages, check_optional_packages,
+CHECKS = (check_python, check_packages, check_locked_versions,
+          check_optional_packages,
           check_playwright_browser, check_disk, check_timezone,
           check_config, check_private_key, check_chrome, check_browser_profile,
           check_database, check_archive, check_raw_snapshots,
