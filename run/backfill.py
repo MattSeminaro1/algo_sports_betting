@@ -157,6 +157,12 @@ def run(limit: int | None = None, dry_run: bool = False,
         values += r["rows"]
     print(f"  {values:,} values")
 
+    # Capture into the permanent archive. This is what makes a backfill a
+    # RESTORE: data/raw plus free APIs rebuild graded history that the live
+    # board no longer holds, because every scrape prunes it after 36h.
+    captured = outcomestore.materialize_graded()
+    print(f"  captured {captured:,} graded leg(s)")
+
     legs = outcomestore.graded_legs(limit=1_000_000)
     if verbose:
         print(f"\nboard rows {imported:,} imported, {linked:,} linked to a game")

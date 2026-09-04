@@ -27,6 +27,9 @@ def _seed():
         "game_id": "pp1"}], source="scrape", observed_ts=1.0)
     pid = boardstore.row_for("Michael Busch", "Hits")["player_id"]
     outcomestore.record(gid, pid, "hits", 2.0, "mlb_statsapi")
+    # v_graded_legs reads a materialised archive, not a live join -- the board
+    # it used to join is pruned on every scrape.
+    outcomestore.materialize_graded()
     return gid, pid
 
 

@@ -167,13 +167,20 @@ def run(days: int = 1, date: str | None = None, dry_run: bool = False,
             r = settle_date(d, api=api, dry_run=dry_run, verbose=verbose)
             for k in total:
                 total[k] += r[k]
+        # Capture gradeable legs into the permanent archive NOW, while the
+        # board still holds them. batch_pickem/scrape.py prunes anything older
+        # than 36h on every run, so a leg not captured before the next scrape
+        # is gone from the record until a backfill re-derives it from raw.
+        captured = 0 if dry_run else outcomestore.materialize_graded()
         s = outcomestore.stats()
         # `disputed` is the number worth watching over time: two independent
         # feeds disagreeing about one stat means a parser is broken, and it is
         # the only signal that finds that without anyone suspecting it.
         run.update(dry_run=dry_run, dates=len(dates), **total,
-                   outcomes_total=s["outcomes"],
+                   outcomes_total=s["outcomes"], graded_captured=captured,
                    disputed=len(outcomestore.disagreements()))
+    if verbose and captured:
+        print(f"  captured {captured:,} newly gradeable leg(s)")
 
     if verbose:
         print(f"\n{total['games']} final game(s), {total['skipped']} skipped, "

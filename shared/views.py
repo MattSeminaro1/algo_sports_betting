@@ -42,35 +42,23 @@ from shared import (boardstore, db, identity, linestore,  # noqa: F401
 _VIEWS = """
 -- Every board line joined to what actually happened, with lines priced after
 -- first pitch excluded. THE view -- start here.
+-- Reads the MATERIALISED archive, not a live join.
+--
+-- This was a join from `board` to `outcomes`, which was wrong in a way that
+-- took two days to notice: `board` is a current-state cache, and every scrape
+-- runs boardstore.prune() (DELETE ... WHERE updated < 36h). So each evening
+-- deleted the rows the view stood on, and a query returning 31,521 legs one
+-- day returned 0 the next -- while `outcomes` kept growing, which made the
+-- health page look fine.
+--
+-- The lookahead clause now lives in outcomestore._MATERIALISE_SQL, applied
+-- once when a leg is captured, rather than re-evaluated against a table whose
+-- contents have since been deleted.
 CREATE VIEW IF NOT EXISTS v_graded_legs AS
-SELECT
-    b.projection_id,
-    b.league,
-    b.player,
-    b.player_id,
-    t.name              AS team,
-    b.stat,
-    b.stat_key,
-    b.line,
-    b.tier,
-    o.value,
-    o.source            AS outcome_source,
-    CASE WHEN o.value > b.line THEN 1 ELSE 0 END          AS over_hit,
-    CASE WHEN o.value = b.line THEN 1 ELSE 0 END          AS is_push,
-    g.game_id,
-    g.commence_time,
-    date(g.commence_time)                                  AS game_date,
-    b.updated                                              AS board_seen_ts
-FROM board b
-JOIN outcomes o ON o.player_id = b.player_id
-               AND o.game_id  = b.game_id
-               AND o.stat_key = b.stat_key
-JOIN games g   ON g.game_id = b.game_id
-LEFT JOIN players p ON p.player_id = b.player_id
-LEFT JOIN teams   t ON t.team_id  = p.team_id
-WHERE b.player_id IS NOT NULL
-  AND b.game_id  IS NOT NULL
-  AND b.updated < CAST(strftime('%s', g.commence_time) AS REAL);
+SELECT projection_id, league, player, player_id, team, stat, stat_key,
+       line, tier, value, outcome_source, over_hit, is_push,
+       game_id, commence_time, game_date, board_seen_ts
+FROM graded_legs;
 
 -- The book's closing number beside the result. line_match=1 rows are the only
 -- ones where fair_prob_over is a probability AT the line offered.

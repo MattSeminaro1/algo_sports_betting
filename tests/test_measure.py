@@ -1,4 +1,4 @@
-"""The graded-archive report, and the backfill that fills it.
+﻿"""The graded-archive report, and the backfill that fills it.
 
 The report's job is to be believed, so the tests are about not overclaiming:
 a rate with no sample behind it must not be flagged, the null used for each
@@ -51,6 +51,7 @@ def _wire(n_over: int, n_under: int, tier: str = "standard",
         r = boardstore.row_for(f"Player {j}", stat)
         outcomestore.record(gid, r["player_id"], stat.lower(),
                             line + (1 if hit else -1), "mlb_statsapi")
+    outcomestore.materialize_graded()
     return gid
 
 
@@ -163,3 +164,4 @@ class TestSlateDates:
                 {"league": MLB, "start_time": None},
                 {"league": MLB, "start_time": "2026-09-02T19:05:00-04:00"}]
         assert backfill.slate_dates(rows) == {"2026-09-02"}
+

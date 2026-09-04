@@ -139,6 +139,10 @@ class TestGradedLegs:
                 con.execute("UPDATE board SET updated=? WHERE projection_id='1'",
                             (board_updated,))
                 con.commit()
+        # graded_legs reads a materialised archive rather than joining the
+        # live board, because the board is pruned every scrape. Capture is the
+        # step that applies the lookahead guard.
+        outcomestore.materialize_graded()
         return gid, pid
 
     def test_the_loop_closes(self):
@@ -201,6 +205,68 @@ def _teach_abbrs():
     """
     identity.resolve_team("prizepicks", MLB, name="Cubs", abbr="CHC")
     identity.resolve_team("prizepicks", MLB, name="Marlins", abbr="MIA")
+
+
+class TestArchiveSurvivesPruning:
+    """The bug that silently destroyed two days of grading.
+
+    `graded_legs` was a VIEW joining `board` to `outcomes`. But `board` is a
+    current-state cache, and batch_pickem/scrape.py calls boardstore.prune()
+    on every run -- DELETE FROM board WHERE updated < 36h ago. So each 17:00
+    scrape deleted the rows the view stood on, and a query that returned
+    31,521 legs one day returned 0 the next.
+
+    Nothing reported an error. `outcomes` kept growing the whole time, which
+    made the health page look fine.
+    """
+
+    def _graded(self):
+        gid = _sync_game()
+        boardstore.upsert(_slate(), source="scrape", observed_ts=1.0)
+        pid = boardstore.row_for("Michael Busch", "Hits")["player_id"]
+        outcomestore.record(gid, pid, "hits", 2.0, "mlb_statsapi")
+        return outcomestore.materialize_graded()
+
+    def test_capture_records_the_leg(self):
+        assert self._graded() == 1
+        assert len(outcomestore.graded_legs()) == 1
+
+    def test_the_archive_survives_a_board_prune(self):
+        """The regression. Pruning the live board must not erase history."""
+        self._graded()
+        before = len(outcomestore.graded_legs())
+        boardstore.prune(max_age_s=0)          # delete every board row
+        assert boardstore._connect().execute(
+            "SELECT COUNT(*) FROM board").fetchone()[0] == 0
+        assert len(outcomestore.graded_legs()) == before
+
+    def test_capture_is_idempotent(self):
+        """Runs after every settlement, so re-capturing must cost nothing and
+        must not be able to alter what is already recorded."""
+        self._graded()
+        assert outcomestore.materialize_graded() == 0
+        assert len(outcomestore.graded_legs()) == 1
+
+    def test_a_line_priced_after_first_pitch_is_never_captured(self):
+        """The lookahead guard moved from the view into the capture, so it has
+        to still be enforced -- once, at the moment of recording."""
+        gid = _sync_game()
+        boardstore.upsert(_slate(), source="scrape", observed_ts=time.time())
+        pid = boardstore.row_for("Michael Busch", "Hits")["player_id"]
+        outcomestore.record(gid, pid, "hits", 2.0, "mlb_statsapi")
+        assert outcomestore.materialize_graded() == 0
+
+    def test_it_records_the_observation_time_not_now(self):
+        """board_seen_ts is when the line was seen. Recording `now` would make
+        every captured leg look like it was priced after the game."""
+        self._graded()
+        assert outcomestore.graded_legs()[0]["updated"] == 1.0
+
+    def test_the_grade_is_computed_at_capture(self):
+        self._graded()
+        leg = outcomestore.graded_legs()[0]
+        assert leg["over_hit"] == 1      # 2 hits over a 1.5 line
+        assert leg["is_push"] == 0
 
 
 class TestLinkGame:

@@ -61,6 +61,136 @@ CREATE INDEX IF NOT EXISTS ix_outcomes_player ON outcomes(player_id, stat_key);
 
 db.register(_SCHEMA)
 
+# ---------------------------------------------------------------------------
+# THE GRADED ARCHIVE, MATERIALISED
+#
+# This table exists because the first version did not have it, and the archive
+# was silently destroyed every evening.
+#
+# `graded_legs` was a VIEW joining `board` to `outcomes`. But `board` is not
+# history -- it is a current-state cache, and batch_pickem/scrape.py calls
+# boardstore.prune() on every run: DELETE FROM board WHERE updated < 36h ago.
+# So each 17:00 scrape deleted the rows the view depended on, and a query that
+# had returned 31,521 legs the day before returned 0, with nothing anywhere
+# reporting an error. The counts in `outcomes` kept climbing the whole time,
+# which made it look healthy.
+#
+# The lesson is not "do not prune". Pruning is right for a live board cache.
+# The mistake was building a permanent record on top of a table whose contract
+# is explicitly temporary.
+#
+# So grading is captured into an immutable fact table while the board still
+# holds the rows, and never deleted. It is append-only and idempotent:
+# re-running costs nothing and cannot corrupt what is already there.
+#
+# It is also fully rebuildable -- `run.backfill` re-derives it from data/raw,
+# which is why those payloads are the most protected thing in the backup.
+# ---------------------------------------------------------------------------
+
+_GRADED_SCHEMA = """
+CREATE TABLE IF NOT EXISTS graded_legs(
+    projection_id  TEXT PRIMARY KEY,   -- PrizePicks' own id for one offered line
+    game_id        TEXT NOT NULL,
+    player_id      TEXT NOT NULL,
+    stat_key       TEXT NOT NULL,
+    league         TEXT,
+    player         TEXT,               -- denormalised on purpose: this is an
+    team           TEXT,               -- immutable fact row, and the identity
+    stat           TEXT,               -- tables it came from can be repaired
+    line           REAL NOT NULL,      -- later without rewriting history
+    tier           TEXT,
+    value          REAL NOT NULL,
+    outcome_source TEXT,
+    over_hit       INTEGER NOT NULL,
+    is_push        INTEGER NOT NULL,
+    commence_time  TEXT,
+    game_date      TEXT,
+    board_seen_ts  REAL NOT NULL,      -- when the line was observed, PRE-GAME
+    graded_ts      REAL NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS ix_graded_game ON graded_legs(game_id);
+CREATE INDEX IF NOT EXISTS ix_graded_player ON graded_legs(player_id, stat_key);
+CREATE INDEX IF NOT EXISTS ix_graded_date ON graded_legs(game_date);
+CREATE INDEX IF NOT EXISTS ix_graded_tier ON graded_legs(tier, stat_key);
+"""
+
+db.register(_GRADED_SCHEMA)
+
+# The live join, run while `board` still holds the rows. Same lookahead clause
+# as before -- a board row refreshed DURING a game was priced against an
+# outcome that had already happened.
+_MATERIALISE_SQL = """
+INSERT OR IGNORE INTO graded_legs
+SELECT
+    b.projection_id, b.game_id, b.player_id, b.stat_key, b.league, b.player,
+    t.name, b.stat, b.line, b.tier, o.value, o.source,
+    CASE WHEN o.value > b.line THEN 1 ELSE 0 END,
+    CASE WHEN o.value = b.line THEN 1 ELSE 0 END,
+    g.commence_time, date(g.commence_time), b.updated, ?
+FROM board b
+JOIN outcomes o ON o.player_id = b.player_id
+               AND o.game_id  = b.game_id
+               AND o.stat_key = b.stat_key
+JOIN games g   ON g.game_id = b.game_id
+LEFT JOIN players p ON p.player_id = b.player_id
+LEFT JOIN teams   t ON t.team_id  = p.team_id
+WHERE b.player_id IS NOT NULL
+  AND b.game_id  IS NOT NULL
+  AND b.updated < CAST(strftime('%s', g.commence_time) AS REAL)
+"""
+
+
+# Ground truth can be corrected: a box score is amended, or a disputed stat is
+# resolved in favour of the other source. What must NEVER change is the
+# pre-game record -- the line offered and when we saw it. So the outcome is
+# refreshed and the observation is not.
+_REFRESH_SQL = """
+UPDATE graded_legs AS gl
+SET value = (SELECT o.value FROM outcomes o
+             WHERE o.game_id = gl.game_id AND o.player_id = gl.player_id
+               AND o.stat_key = gl.stat_key
+             ORDER BY CASE o.source WHEN 'mlb_statsapi' THEN 0
+                                    WHEN 'kalshi' THEN 2 ELSE 1 END
+             LIMIT 1),
+    over_hit = CASE WHEN (SELECT o.value FROM outcomes o
+                          WHERE o.game_id = gl.game_id
+                            AND o.player_id = gl.player_id
+                            AND o.stat_key = gl.stat_key LIMIT 1) > gl.line
+                    THEN 1 ELSE 0 END,
+    is_push  = CASE WHEN (SELECT o.value FROM outcomes o
+                          WHERE o.game_id = gl.game_id
+                            AND o.player_id = gl.player_id
+                            AND o.stat_key = gl.stat_key LIMIT 1) = gl.line
+                    THEN 1 ELSE 0 END
+WHERE EXISTS (SELECT 1 FROM outcomes o
+              WHERE o.game_id = gl.game_id AND o.player_id = gl.player_id
+                AND o.stat_key = gl.stat_key AND o.value <> gl.value)
+"""
+
+
+def materialize_graded() -> int:
+    """Capture every gradeable board line into the permanent archive.
+
+    Additive and idempotent -- safe to run as often as you like. Returns how
+    many legs were NEWLY captured; corrections are applied silently.
+
+    Must run while the board still holds the rows: after settlement and before
+    the next scrape prunes them. run.backfill and run.settle_outcomes both
+    call it.
+    """
+    from shared import boardstore  # noqa: F401 -- registers `board`
+
+    con = db.connect()
+    with db.write_lock:
+        n = con.execute(_MATERIALISE_SQL, (time.time(),)).rowcount
+        # A corrected box score should reach the archive. The pre-game line and
+        # the time we saw it are deliberately untouched -- those are what the
+        # row exists to preserve, and rewriting them would let a late refresh
+        # launder a post-game price into history.
+        con.execute(_REFRESH_SQL)
+        con.commit()
+    return n
+
 # Lower wins in value_for(). An official league feed IS the box score; Kalshi's
 # expiration_value is a human-readable string someone parsed, so it ranks below
 # the source it was derived from -- while still being kept, because it is the
@@ -183,15 +313,10 @@ def disagreements(tolerance: float = 0.0) -> list[dict]:
 # looks brilliant in testing and loses money in production, and the failure is
 # invisible because the arithmetic is all correct.
 GRADED_LEGS_SQL = """
-SELECT b.projection_id, b.player, b.player_id, b.league, b.stat, b.stat_key,
-       b.line, b.tier, o.value, o.source, g.commence_time, b.updated
-FROM board b
-JOIN outcomes o ON o.player_id = b.player_id
-               AND o.game_id  = b.game_id
-               AND o.stat_key = b.stat_key
-JOIN games g ON g.game_id = b.game_id
-WHERE b.player_id IS NOT NULL AND b.game_id IS NOT NULL
-  AND b.updated < CAST(strftime('%s', g.commence_time) AS REAL)
+SELECT projection_id, player, player_id, league, stat, stat_key,
+       line, tier, value, outcome_source AS source, commence_time,
+       board_seen_ts AS updated, game_id, game_date, over_hit, is_push
+FROM graded_legs
 """
 
 
