@@ -767,6 +767,104 @@ def _best_slips(clears: list[dict], sizes=(2, 3)) -> list[dict]:
     return out
 
 
+# ---------- analytics ----------
+#
+# A SQL surface over the archive, reachable from the phone. Three guards, none
+# of them optional:
+#
+#   read-only     the connection opens mode=ro, so a pasted DELETE fails at
+#                 SQLite rather than eating an archive that cannot be rebought
+#   time-bounded  a progress handler aborts a runaway query; a cross join over
+#                 66k board rows would otherwise wedge the UI thread for the
+#                 whole household
+#   row-capped    the phone rendering this is not going to draw 66,000 rows
+#
+# The auth layer already gates every route (shared/lanauth.py), so this is not
+# exposed to anything the rest of the UI is not.
+
+QUERY_TIMEOUT_S = 8.0
+QUERY_MAX_ROWS = 500
+# SQLite calls the progress handler every N virtual-machine instructions.
+# 10,000 is frequent enough to abort promptly and rare enough not to matter.
+_PROGRESS_EVERY = 10_000
+
+
+def _query_ro(sql: str, max_rows: int = QUERY_MAX_ROWS) -> dict:
+    """Run one read-only statement with a wall-clock ceiling."""
+    import sqlite3
+
+    from shared import db, views  # noqa: F401 -- views registers the view DDL
+
+    db.connect()      # apply any pending DDL through a writable handle first
+    t0 = time.time()
+    con = sqlite3.connect(f"file:{db.DB_PATH}?mode=ro", uri=True)
+    con.row_factory = sqlite3.Row
+
+    deadline = t0 + QUERY_TIMEOUT_S
+
+    def _abort():
+        # Returning non-zero from the progress handler aborts the statement.
+        return 1 if time.time() > deadline else 0
+
+    con.set_progress_handler(_abort, _PROGRESS_EVERY)
+    try:
+        cur = con.execute(sql)
+        cols = [d[0] for d in (cur.description or [])]
+        rows = cur.fetchmany(max_rows + 1)
+        truncated = len(rows) > max_rows
+        rows = rows[:max_rows]
+        return {"cols": cols,
+                "rows": [[_jsonable(v) for v in r] for r in rows],
+                "truncated": truncated,
+                "elapsed_ms": round((time.time() - t0) * 1000, 1)}
+    except sqlite3.OperationalError as e:
+        msg = str(e)
+        if "interrupted" in msg.lower():
+            msg = (f"query aborted after {QUERY_TIMEOUT_S:.0f}s. Add a WHERE "
+                   f"or a LIMIT, or query a view rather than a raw join.")
+        return {"error": msg}
+    except sqlite3.Error as e:
+        return {"error": f"{type(e).__name__}: {e}"}
+    finally:
+        con.close()
+
+
+def _jsonable(v):
+    if isinstance(v, (bytes, bytearray)):
+        return f"<{len(v)} bytes>"
+    return v
+
+
+def _query_meta() -> dict:
+    """Views, tables and canned analyses, so the page can be self-describing.
+
+    Cheap enough to recompute per request -- it is a handful of COUNT(*)s
+    against indexed tables, and staleness here is more confusing than the cost.
+    """
+    from run import query as q
+    from shared import db, views
+
+    con = db.connect()
+
+    def _n(name):
+        try:
+            return con.execute(f"SELECT COUNT(*) FROM {name}").fetchone()[0]
+        except Exception:  # noqa: BLE001
+            return None
+
+    tables = [r[0] for r in con.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' "
+        "AND name NOT LIKE 'sqlite_%' ORDER BY name")]
+    return {
+        "views": [{"name": n, "why": w, "rows": _n(n)}
+                  for n, w in views.VIEWS.items()],
+        "tables": [{"name": t, "rows": _n(t)} for t in tables],
+        "examples": [{"name": n, "why": w, "sql": s.strip()}
+                     for n, (w, s) in q.EXAMPLES.items()],
+        "limits": {"timeout_s": QUERY_TIMEOUT_S, "max_rows": QUERY_MAX_ROWS},
+    }
+
+
 # In-play quotes go stale fast: the game moves under them. Measured on a live
 # MLB pull, book quotes ran to a 20-minute median age with only 4% fresher than
 # two minutes. Pre-game that is irrelevant; live it is the whole ball game.
@@ -1811,6 +1909,7 @@ _ROUTES = {
     "/recommendations": "recommendations.html",
     "/performance": "performance.html",
     "/coverage": "coverage.html",
+    "/analytics": "analytics.html",
     "/ops": "ops.html",
 }
 _TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
@@ -2137,6 +2236,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 })
             except Exception as e:  # noqa: BLE001
                 return self._json({"error": f"{type(e).__name__}: {e}"})
+        if self.path.startswith("/api/query/meta"):
+            try:
+                return self._json(_query_meta())
+            except Exception as e:  # noqa: BLE001
+                return self._json({"error": f"{type(e).__name__}: {e}"}, 500)
+        if self.path.startswith("/api/query"):
+            from urllib.parse import parse_qs, urlparse
+
+            sql = (parse_qs(urlparse(self.path).query).get("sql") or [""])[0]
+            if not sql.strip():
+                return self._json({"error": "no sql given"}, 400)
+            res = _query_ro(sql)
+            return self._json(res, 200 if "error" not in res else 400)
         if self.path.startswith("/api/recommendations"):
             try:
                 res = _scan_recommendations()

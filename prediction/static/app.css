@@ -99,3 +99,18 @@
     nav a{padding:9px 14px}
     .kv{min-width:96px}
   }
+
+/* --- analytics page --- */
+/* A wrapping row of query buttons. The examples are the primary interface on a
+   phone: nobody types a join on a phone, so the written-down questions come
+   first and the SQL box is the escape hatch. */
+.qrow{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:8px 0}
+.qbtn{cursor:pointer}
+.qbtn.go{background:var(--accent);color:#fff;border-color:transparent;font-weight:600}
+.qbtn.saved{border-style:dashed}
+.qbtn.danger{color:var(--bad)}
+/* Result tables are arbitrary width -- whatever the query selected -- so they
+   scroll inside their card rather than pushing the page sideways. */
+#out .wrap{max-height:60vh;overflow:auto}
+#out table{font-size:12px}
+#out th{position:sticky;top:0;background:var(--card)}
