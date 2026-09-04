@@ -1,0 +1,347 @@
+"""Verify this install is actually ready to run. Exits non-zero if it is not.
+
+    python -m run.doctor
+    python -m run.doctor --verbose
+
+Written for the day the box arrives. A fresh machine fails in ways that all
+look the same from the outside -- the 5PM task exits 0, the report says "no
+edge today", and nothing tells you the browser profile never came across. Every
+check below is something that has actually gone wrong here, or that would fail
+silently if it did.
+
+Each check reports PASS, WARN or FAIL:
+
+    FAIL  the pipeline cannot work until this is fixed
+    WARN  it will run, but something is degraded or unverifiable
+    PASS  checked and good
+
+WARN is used deliberately rather than folded into either neighbour. "The
+scheduled tasks are not registered" is not a broken install -- it is an install
+that will simply never run, which is worse than broken because it looks fine.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import json
+import os
+import shutil
+import subprocess
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+OK, WARN, FAIL = "PASS", "WARN", "FAIL"
+
+
+@dataclass
+class Check:
+    name: str
+    status: str
+    detail: str = ""
+    fix: str = ""
+
+
+def _c(name, ok, detail="", fix="", warn_only=False):
+    return Check(name, OK if ok else (WARN if warn_only else FAIL), detail, fix)
+
+
+# ---------- environment ----------
+
+def check_python() -> Check:
+    v = sys.version_info
+    return _c("python", v >= (3, 11),
+              f"{v.major}.{v.minor}.{v.micro}",
+              "install Python 3.11+ and rebuild the venv")
+
+
+# The modules actually imported at runtime, verified against the tree rather
+# than guessed. Note `requests` is NOT here: every HTTP call in this project
+# goes through curl_cffi.requests, which impersonates a browser's TLS
+# fingerprint -- the plain library would be refused by the same bot protection
+# the scraper exists to get past.
+RUNTIME_MODULES = ["playwright", "curl_cffi", "websockets", "cryptography",
+                   "segno"]
+
+
+def check_packages() -> Check:
+    missing = []
+    for m in RUNTIME_MODULES:
+        try:
+            __import__(m)
+        except ImportError:
+            missing.append(m)
+    return _c("packages", not missing,
+              f"{len(RUNTIME_MODULES)} runtime modules present"
+              if not missing else f"missing: {', '.join(missing)}",
+              r".\.venv\Scripts\pip install -r requirements.txt")
+
+
+def check_optional_packages() -> Check:
+    """pyarrow is genuinely optional: eventlog.compact() returns [] without it
+    and the gzip path in run.compact_events does the space-saving work anyway.
+    Worth knowing, not worth failing over."""
+    try:
+        import pyarrow  # noqa: F401
+        return _c("pyarrow (optional)", True, "present -- Parquet compaction available")
+    except ImportError:
+        return Check("pyarrow (optional)", OK,
+                     "absent -- gzip compaction still runs (14.5x measured)")
+
+
+def check_playwright_browser() -> Check:
+    """`pip install playwright` does not install the browsers. A fresh venv
+    passes the import check and then fails at the first scrape with a message
+    about a missing executable that says nothing about this step."""
+    cache = Path(os.environ.get("LOCALAPPDATA", "")) / "ms-playwright"
+    installed = cache.exists() and any(cache.iterdir())
+    return _c("playwright browsers", installed,
+              str(cache) if installed else "not installed",
+              r".\.venv\Scripts\python -m playwright install chromium",
+              warn_only=True)
+
+
+def check_disk() -> Check:
+    free = shutil.disk_usage(ROOT).free / 1e9
+    return _c("disk space", free >= 20, f"{free:.1f} GB free",
+              "the event log grows ~0.2-0.5 GB/day compacted; keep 20GB+",
+              warn_only=free >= 5)
+
+
+def check_timezone() -> Check:
+    """The batch, the slate cutoff and the schedule all assume US Central."""
+    try:
+        from zoneinfo import ZoneInfo
+        ZoneInfo("America/Chicago")
+        tzdata = True
+    except Exception:  # noqa: BLE001
+        tzdata = False
+    off = -time_offset_hours()
+    return _c("timezone", tzdata and 4 <= off <= 7,
+              f"UTC-{off:.0f}, tzdata {'present' if tzdata else 'MISSING'}",
+              "set the machine to US Central; daily.py falls back to a fixed "
+              "UTC-5 without tzdata, which is wrong half the year",
+              warn_only=True)
+
+
+def time_offset_hours() -> float:
+    now = datetime.datetime.now().astimezone()
+    return (now.utcoffset() or datetime.timedelta()).total_seconds() / 3600
+
+
+# ---------- secrets ----------
+
+REQUIRED_KEYS = ["parlay_api_key", "ntfy_topic"]
+OPTIONAL_KEYS = ["odds_api_key", "kalshi_key_id", "kalshi_private_key_path",
+                 "ntfy_command_topic", "ntfy_command_secret", "ui_base_url"]
+
+
+def check_config() -> Check:
+    p = ROOT / "config.local.json"
+    if not p.exists():
+        return Check("config.local.json", FAIL, "missing",
+                     "restore it from the migration bundle -- it is gitignored "
+                     "and a git clone will NOT bring it")
+    try:
+        cfg = json.loads(p.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as e:
+        return Check("config.local.json", FAIL, f"unparseable: {e}", "fix the JSON")
+    missing = [k for k in REQUIRED_KEYS if not cfg.get(k)]
+    have_opt = [k for k in OPTIONAL_KEYS if cfg.get(k)]
+    return _c("config.local.json", not missing,
+              f"{len(cfg)} keys ({len(have_opt)} optional present)"
+              if not missing else f"missing required: {', '.join(missing)}",
+              "restore from the migration bundle")
+
+
+def check_private_key() -> Check:
+    """config names a .pem by path; it lives outside the tree and is the single
+    easiest thing to leave behind on a migration."""
+    p = ROOT / "config.local.json"
+    if not p.exists():
+        return Check("kalshi key", WARN, "no config to check", "")
+    try:
+        path = json.loads(p.read_text(encoding="utf-8")).get("kalshi_private_key_path")
+    except json.JSONDecodeError:
+        return Check("kalshi key", WARN, "config unreadable", "")
+    if not path:
+        return Check("kalshi key", OK, "not configured (fine -- Kalshi is optional)")
+    full = Path(path) if Path(path).is_absolute() else ROOT / path
+    return _c("kalshi key", full.exists(),
+              str(path) + ("" if full.exists() else "  <- NOT FOUND"),
+              "copy it from the migration bundle's secrets/ folder",
+              warn_only=True)
+
+
+# ---------- the scraper's one hard dependency ----------
+
+def check_chrome() -> Check:
+    """Playwright is launched with channel='chrome' -- REAL Chrome, not the
+    bundled Chromium. DataDome fails a bundled browser."""
+    candidates = [
+        Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
+        / "Google/Chrome/Application/chrome.exe",
+        Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"))
+        / "Google/Chrome/Application/chrome.exe",
+        Path(os.environ.get("LOCALAPPDATA", "")) / "Google/Chrome/Application/chrome.exe",
+    ]
+    found = next((c for c in candidates if c.exists()), None)
+    return _c("Google Chrome", found is not None,
+              str(found) if found else "not found",
+              "install Chrome -- the scraper launches channel='chrome' and "
+              "DataDome fails Playwright's bundled Chromium")
+
+
+def check_browser_profile() -> Check:
+    """The profile IS the authentication. There is no password anywhere in this
+    project: the scraper reuses a Chrome profile a human logged in once, and
+    the in-page fetch carries its cookies.
+
+    Months of DataDome trust live here too, so a missing profile is not just
+    'log in again' -- it is starting the trust score from zero, on a new
+    machine, which is when DataDome is least forgiving.
+    """
+    p = ROOT / ".browser_profile"
+    if not p.exists():
+        return Check("browser profile", FAIL, "missing",
+                     "restore .browser_profile from the migration bundle, then "
+                     "open the app once by hand to confirm it is still signed in")
+    cookies = list(p.rglob("Cookies")) + list(p.rglob("Network/Cookies"))
+    n = sum(1 for _ in p.rglob("*") if _.is_file())
+    if not cookies:
+        return Check("browser profile", WARN,
+                     f"{n} files but no cookie store",
+                     "open the profile in Chrome and sign in to PrizePicks once")
+    mb = sum(f.stat().st_size for f in p.rglob("*") if f.is_file()) / 1e6
+    return _c("browser profile", True, f"{n} files, {mb:.0f} MB, cookie store present")
+
+
+# ---------- the archive ----------
+
+def check_database() -> Check:
+    from shared import db
+
+    if not db.DB_PATH.exists():
+        return Check("board.db", WARN, "absent -- will be created empty",
+                     "restore data/board.db from the bundle, or accept an "
+                     "empty archive and rebuild with: python -m run.backfill")
+    con = db.connect()
+    have = {r[0] for r in con.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'")}
+    need = {"board", "games", "players", "outcomes", "closing_lines"}
+    missing = need - have
+    return _c("board.db", not missing,
+              f"{db.db_mb()} MB, {len(have)} tables"
+              if not missing else f"missing tables: {', '.join(sorted(missing))}",
+              "import the store modules once to apply schemas, or restore the "
+              "database from the bundle")
+
+
+def check_archive() -> Check:
+    """Did the migration actually bring the data, or just an empty schema?"""
+    try:
+        from shared import identity, linestore, outcomestore
+        o, i, l = outcomestore.stats(), identity.stats(), linestore.stats()
+        legs = len(outcomestore.graded_legs(limit=2_000_000))
+    except Exception as e:  # noqa: BLE001
+        return Check("archive", FAIL, f"{type(e).__name__}: {e}", "")
+    detail = (f"{legs:,} graded legs | {o['outcomes']:,} outcomes | "
+              f"{i['games']} games | {l['lines']:,} closing lines")
+    return _c("archive", legs > 0, detail,
+              "empty -- rebuild from raw payloads: python -m run.backfill",
+              warn_only=True)
+
+
+def check_raw_snapshots() -> Check:
+    """backfill re-reads these, and a better parser makes them worth MORE
+    later -- game_id was only extracted from 2026-09-03. Losing them means the
+    archive can never be rebuilt or improved."""
+    d = ROOT / "data" / "raw"
+    n = len(list(d.glob("pp_board_*.json"))) if d.exists() else 0
+    return _c("raw snapshots", n > 0, f"{n} board payloads",
+              "restore data/raw -- backfill cannot rebuild history without it",
+              warn_only=True)
+
+
+# ---------- will it actually run ----------
+
+EXPECTED_TASKS = ["algo - coverage audit 8AM CT", "algo - account batch",
+                  "algo - watchdog", "algo - compact events", "algo - sync games",
+                  "algo - settle outcomes", "algo - snapshot lines"]
+
+
+def check_scheduled_tasks() -> Check:
+    """An unregistered task is the worst failure mode here: nothing errors,
+    nothing runs, and the install looks healthy right up until you notice the
+    archive stopped growing a fortnight ago."""
+    try:
+        out = subprocess.run(["schtasks", "/query", "/fo", "csv"],
+                             capture_output=True, text=True, timeout=30).stdout
+    except Exception as e:  # noqa: BLE001
+        return Check("scheduled tasks", WARN, f"could not query: {e}", "")
+    missing = [t for t in EXPECTED_TASKS if t not in out]
+    return _c("scheduled tasks", not missing,
+              f"{len(EXPECTED_TASKS) - len(missing)}/{len(EXPECTED_TASKS)} registered"
+              + ("" if not missing else f" -- missing: {', '.join(missing)}"),
+              r"run .\install_tasks.ps1 from an elevated PowerShell",
+              warn_only=True)
+
+
+def check_git() -> Check:
+    exe = shutil.which("git") or str(ROOT / ".tools/mingit/cmd/git.exe")
+    ok = Path(exe).exists() if exe else False
+    return _c("git", ok, exe or "not found",
+              "the coverage audit commits its own changes and needs git",
+              warn_only=True)
+
+
+CHECKS = (check_python, check_packages, check_optional_packages,
+          check_playwright_browser, check_disk, check_timezone,
+          check_config, check_private_key, check_chrome, check_browser_profile,
+          check_database, check_archive, check_raw_snapshots,
+          check_scheduled_tasks, check_git)
+
+
+def run_all() -> list[Check]:
+    out = []
+    for fn in CHECKS:
+        try:
+            out.append(fn())
+        except Exception as e:  # noqa: BLE001 -- one bad check must not hide the rest
+            out.append(Check(fn.__name__, FAIL, f"{type(e).__name__}: {e}"))
+    return out
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--verbose", action="store_true",
+                    help="show the fix line even for passing checks")
+    a = ap.parse_args()
+
+    results = run_all()
+    mark = {OK: "  ok ", WARN: " WARN", FAIL: " FAIL"}
+    print(f"algo_sports_betting doctor -- {ROOT}\n")
+    for r in results:
+        print(f"{mark[r.status]}  {r.name:<20} {r.detail}")
+        if r.fix and (r.status != OK or a.verbose):
+            print(f"         -> {r.fix}")
+
+    fails = [r for r in results if r.status == FAIL]
+    warns = [r for r in results if r.status == WARN]
+    print()
+    if fails:
+        print(f"{len(fails)} FAILURE(S) -- the pipeline will not work until "
+              f"these are fixed.")
+    elif warns:
+        print(f"No failures. {len(warns)} warning(s) -- it will run, but read "
+              f"them.")
+    else:
+        print("All checks passed. Ready.")
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
