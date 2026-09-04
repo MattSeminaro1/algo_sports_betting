@@ -30,3 +30,7 @@ __pycache__/
 
 # local tools
 .tools/
+
+# PowerShell redirection artefact: 2>$null inside a double-quoted string
+# creates a literal file called '$null'. Committed once already.
+$null
