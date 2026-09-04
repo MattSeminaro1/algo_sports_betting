@@ -1,0 +1,300 @@
+"""The identity layer: stable ids for teams, games and players.
+
+These tests exist because a wrong link here is the one class of bug the rest of
+the system cannot detect. A missing quote is a gap you can see; two players
+merged under one id is a number that looks fine and is not. Most of what
+follows is about refusing to guess.
+"""
+
+import datetime as dt
+
+import pytest
+
+from shared import identity
+from shared.identity import (abbr_key, conflicts, game_id_for,
+                             name_alias_key, nick_key, player_id_for,
+                             resolve_game, resolve_player, resolve_team,
+                             split_player, stats)
+
+MLB = "MLB"
+CUBS, FISH = "Chicago Cubs", "Miami Marlins"
+FIRST_PITCH = "2026-09-03T23:40:00Z"
+
+
+class TestTeamKeys:
+    def test_full_name_and_nickname_share_a_key(self):
+        assert nick_key("Chicago Cubs") == nick_key("Cubs") == "cubs"
+
+    def test_abbreviations_normalise(self):
+        assert abbr_key("CHC") == abbr_key("chc") == "chc"
+
+    def test_a_full_name_is_not_an_abbreviation(self):
+        assert abbr_key("Chicago Cubs") == ""
+
+    def test_two_teams_in_one_city_do_not_collide(self):
+        assert nick_key("Chicago Cubs") != nick_key("Chicago White Sox")
+
+    def test_blank_is_empty_not_an_error(self):
+        assert nick_key(None) == "" and abbr_key(None) == ""
+
+
+class TestResolveTeam:
+    def test_a_row_carrying_both_signals_teaches_the_crosswalk(self):
+        """The seed: PrizePicks gives player_team AND player_team_name."""
+        pp = resolve_team("prizepicks", MLB, name="Mets", abbr="NYM")
+        # A book that only ever says the full name lands on the same team.
+        book = resolve_team("parlayapi", MLB, name="New York Mets")
+        assert pp == book
+
+    def test_an_abbreviation_alone_finds_a_team_learned_elsewhere(self):
+        resolve_team("prizepicks", MLB, name="Cubs", abbr="CHC")
+        assert resolve_team("kalshi", MLB, name="CHC") == "mlb:cubs"
+
+    def test_the_id_is_readable(self):
+        assert resolve_team("prizepicks", MLB, name="Cubs", abbr="CHC") == "mlb:cubs"
+
+    def test_it_is_idempotent(self):
+        for _ in range(5):
+            resolve_team("prizepicks", MLB, name="Cubs", abbr="CHC")
+        assert stats()["teams"] == 1
+
+    def test_leagues_do_not_share_teams(self):
+        a = resolve_team("prizepicks", MLB, name="Giants", abbr="SF")
+        b = resolve_team("prizepicks", "NFL", name="Giants", abbr="NYG")
+        assert a != b
+
+    def test_nothing_usable_resolves_to_nothing(self):
+        assert resolve_team("x", MLB, name=None, abbr=None) is None
+        assert resolve_team("x", "", name="Cubs") is None
+
+
+class TestResolvePlayer:
+    def test_the_same_person_from_three_sources_gets_one_id(self):
+        """The whole point: spelling drift must not create three players."""
+        a = resolve_player("prizepicks", "Ronald Acuña Jr.", MLB, team_abbr="ATL")
+        b = resolve_player("parlayapi", "Ronald Acuna Jr", MLB, team="Atlanta Braves")
+        c = resolve_player("mlb_statsapi", "Ronald Acuna", MLB, team="Braves")
+        assert a == b == c == "mlb:ronald_acuna"
+
+    def test_it_is_idempotent(self):
+        first = resolve_player("prizepicks", "Aaron Judge", MLB, team_abbr="NYY")
+        for _ in range(5):
+            assert resolve_player("prizepicks", "Aaron Judge", MLB,
+                                  team_abbr="NYY") == first
+        assert stats()["players"] == 1
+
+    def test_a_source_id_survives_a_rename(self):
+        a = resolve_player("mlb_statsapi", "Jackson Merrill", MLB,
+                           source_id="682922", team_abbr="SD")
+        b = resolve_player("mlb_statsapi", "Jackson Merrill Jr.", MLB,
+                           source_id="682922", team_abbr="SD")
+        assert a == b
+
+    def test_leagues_do_not_share_ids(self):
+        """Same name in two leagues is two people, from a source with no ids."""
+        mlb = resolve_player("prizepicks", "Josh Allen", MLB, team_abbr="ARI")
+        nfl = resolve_player("prizepicks", "Josh Allen", "NFL", team_abbr="BUF")
+        assert mlb != nfl
+        assert mlb.startswith("mlb:") and nfl.startswith("nfl:")
+
+    def test_a_trade_updates_the_team_without_changing_identity(self):
+        before = resolve_player("parlayapi", "Jazz Chisholm", MLB, team_abbr="MIA")
+        after = resolve_player("parlayapi", "Jazz Chisholm", MLB, team_abbr="NYY")
+        assert before == after
+
+    def test_an_unusable_name_resolves_to_nothing(self):
+        assert resolve_player("prizepicks", "", MLB) is None
+        assert resolve_player("prizepicks", "Someone", "") is None
+
+
+class TestCollisionsAreNotGuessed:
+    """Two real MLB Will Smiths played at once: a catcher and a reliever."""
+
+    def _two_smiths(self):
+        a = resolve_player("mlb_statsapi", "Will Smith", MLB,
+                           source_id="669257", team_abbr="LAD")
+        b = resolve_player("mlb_statsapi", "Will Smith", MLB,
+                           source_id="519293", team_abbr="ATL")
+        return a, b
+
+    def test_distinct_source_ids_make_distinct_players(self):
+        """A source is authoritative about its OWN ids, whatever the names."""
+        a, b = self._two_smiths()
+        assert a != b
+        assert {a, b} == {"mlb:will_smith", "mlb:will_smith#2"}
+
+    def test_the_team_disambiguates_a_source_without_ids(self):
+        a, b = self._two_smiths()
+        assert resolve_player("prizepicks", "Will Smith", MLB, team_abbr="LAD") == a
+        assert resolve_player("prizepicks", "Will Smith", MLB, team_abbr="ATL") == b
+
+    def test_an_ambiguous_name_refuses_rather_than_picking(self):
+        """The assertion this module exists for.
+
+        No team, two candidates: returning either silently corrupts every fact
+        filed under it, and nothing downstream could ever tell.
+        """
+        self._two_smiths()
+        assert resolve_player("prizepicks", "Will Smith", MLB) is None
+
+    def test_the_refusal_is_recorded_with_both_candidates(self):
+        self._two_smiths()
+        resolve_player("prizepicks", "Will Smith", MLB)
+        rows = conflicts(kind="player")
+        assert len(rows) == 1
+        assert rows[0]["name"] == "Will Smith"
+        assert "mlb:will_smith" in rows[0]["candidates"]
+        assert "mlb:will_smith#2" in rows[0]["candidates"]
+
+    def test_repeat_ambiguity_counts_rather_than_duplicating(self):
+        self._two_smiths()
+        for _ in range(3):
+            resolve_player("prizepicks", "Will Smith", MLB)
+        rows = conflicts(kind="player")
+        assert len(rows) == 1 and rows[0]["seen"] == 3
+
+    def test_nothing_is_written_when_it_refuses(self):
+        self._two_smiths()
+        before = stats()["players"]
+        resolve_player("prizepicks", "Will Smith", MLB)
+        assert stats()["players"] == before
+        assert player_id_for("prizepicks", "will smith", MLB) is None
+
+    def test_the_alias_key_carries_the_team_not_just_the_name(self):
+        """Regression: keyed on the name alone, the fast path answered for the
+        wrong Smith on every later call, before the team was ever compared."""
+        a, b = self._two_smiths()
+        resolve_player("prizepicks", "Will Smith", MLB, team_abbr="LAD")
+        resolve_player("prizepicks", "Will Smith", MLB, team_abbr="ATL")
+        assert player_id_for("prizepicks",
+                             name_alias_key("Will Smith", "mlb:lad"), MLB) == a
+        assert player_id_for("prizepicks",
+                             name_alias_key("Will Smith", "mlb:atl"), MLB) == b
+
+    def test_a_trade_of_a_colliding_name_refuses(self):
+        """"A Will Smith moved to Seattle" does not say which one."""
+        self._two_smiths()
+        assert resolve_player("prizepicks", "Will Smith", MLB,
+                              team_abbr="SEA") is None
+
+    def test_a_trade_of_a_unique_name_still_resolves(self):
+        """The team is in the key, so a move makes a new key -- which must
+        still land on the same player when the name is unambiguous."""
+        before = resolve_player("prizepicks", "Juan Soto", MLB, team_abbr="SD")
+        after = resolve_player("prizepicks", "Juan Soto", MLB, team_abbr="NYY")
+        assert before == after
+
+
+class TestSplitPlayer:
+    def test_it_moves_one_source_onto_a_new_id(self):
+        """The repair path for a collision noticed after the fact."""
+        merged = resolve_player("prizepicks", "Will Smith", MLB, team_abbr="LAD")
+        # Same name, no team on this source -> folds onto the same id, which is
+        # only correct if there really is one Will Smith. Suppose there is not.
+        assert resolve_player("parlayapi", "Will Smith", MLB) == merged
+
+        new = split_player(merged, "parlayapi", "will smith", MLB,
+                           "Will Smith", team="Atlanta Braves")
+        assert new != merged
+        assert player_id_for("parlayapi", "will smith", MLB) == new
+        assert player_id_for("prizepicks",
+                             name_alias_key("Will Smith", "mlb:lad"),
+                             MLB) == merged
+
+    def test_it_clears_the_conflict(self):
+        resolve_player("mlb_statsapi", "Will Smith", MLB, source_id="1",
+                       team_abbr="LAD")
+        resolve_player("mlb_statsapi", "Will Smith", MLB, source_id="2",
+                       team_abbr="ATL")
+        resolve_player("prizepicks", "Will Smith", MLB)
+        assert len(conflicts(kind="player")) == 1
+        split_player("mlb:will_smith", "prizepicks", "will smith", MLB,
+                     "Will Smith")
+        assert conflicts(kind="player") == []
+
+    def test_an_unknown_id_is_an_error(self):
+        with pytest.raises(KeyError):
+            split_player("mlb:nobody", "prizepicks", "x", MLB, "X")
+
+
+class TestPureLookups:
+    def test_they_never_create(self):
+        assert player_id_for("prizepicks", "nobody at all", MLB) is None
+        assert game_id_for("prizepicks", "no such game") is None
+        assert stats()["players"] == 0 and stats()["games"] == 0
+
+    def test_they_find_what_resolve_wrote(self):
+        pid = resolve_player("parlayapi", "Corbin Carroll", MLB, team_abbr="ARI")
+        key = name_alias_key("Corbin Carroll", "mlb:ari")
+        assert player_id_for("parlayapi", key, MLB) == pid
+
+
+class TestResolveGame:
+    def test_two_sources_agree_on_one_game(self):
+        a = resolve_game("parlayapi", "evt_abc", MLB, FIRST_PITCH, CUBS, FISH)
+        b = resolve_game("prizepicks", "14402972", MLB, FIRST_PITCH,
+                         "Cubs", "Marlins", home_abbr="CHC", away_abbr="MIA")
+        assert a == b == "mlb:2026-09-03:marlins@cubs"
+
+    def test_start_times_minutes_apart_still_match(self):
+        """Feeds disagree on scheduled vs actual first pitch."""
+        a = resolve_game("parlayapi", "e1", MLB, FIRST_PITCH, CUBS, FISH)
+        b = resolve_game("kalshi", "k1", MLB, "2026-09-03T23:47:00Z", CUBS, FISH)
+        assert a == b
+
+    def test_a_utc_date_rollover_does_not_split_a_game(self):
+        """A 22:10 Pacific start is the NEXT UTC day.
+
+        Matching compares timestamps rather than date strings precisely so
+        this cannot file one game under two ids.
+        """
+        a = resolve_game("parlayapi", "e2", MLB, "2026-09-04T05:10:00Z",
+                         "Los Angeles Dodgers", "San Diego Padres")
+        b = resolve_game("prizepicks", "p2", MLB, "2026-09-04T05:12:00Z",
+                         "Dodgers", "Padres", home_abbr="LAD", away_abbr="SD")
+        assert a == b
+
+    def test_a_doubleheader_stays_two_games(self):
+        """Same teams, same day, 6h apart -- must NOT merge."""
+        g1 = resolve_game("parlayapi", "dh1", MLB, "2026-09-03T17:10:00Z",
+                          CUBS, FISH)
+        g2 = resolve_game("parlayapi", "dh2", MLB, FIRST_PITCH, CUBS, FISH)
+        assert g1 != g2
+        assert g2.endswith("#2")
+
+    def test_home_and_away_are_not_interchangeable(self):
+        home = resolve_game("parlayapi", "h", MLB, FIRST_PITCH, CUBS, FISH)
+        away = resolve_game("parlayapi", "a", MLB, FIRST_PITCH, FISH, CUBS)
+        assert home != away
+
+    def test_it_is_idempotent(self):
+        for _ in range(4):
+            gid = resolve_game("parlayapi", "same", MLB, FIRST_PITCH, CUBS, FISH)
+        assert stats()["games"] == 1
+        assert game_id_for("parlayapi", "same") == gid
+
+    def test_status_updates_without_creating(self):
+        gid = resolve_game("parlayapi", "s1", MLB, FIRST_PITCH, CUBS, FISH)
+        resolve_game("mlb_statsapi", "777", MLB, FIRST_PITCH, CUBS, FISH,
+                     status="final")
+        assert stats()["games"] == 1
+        row = identity.db.connect().execute(
+            "SELECT status FROM games WHERE game_id=?", (gid,)).fetchone()
+        assert row["status"] == "final"
+
+    def test_incomplete_input_resolves_to_nothing(self):
+        assert resolve_game("x", None, MLB, FIRST_PITCH, "", "MIA") is None
+        assert resolve_game("x", None, "", FIRST_PITCH, "CHC", "MIA") is None
+        assert resolve_game("x", None, MLB, "", "CHC", "MIA") is None
+
+    def test_a_datetime_or_epoch_is_accepted(self):
+        when = dt.datetime(2026, 9, 3, 23, 40, tzinfo=dt.timezone.utc)
+        a = resolve_game("parlayapi", "d1", MLB, when, CUBS, FISH)
+        b = resolve_game("prizepicks", "d2", MLB, when.timestamp(), CUBS, FISH)
+        assert a == b
+
+    def test_a_game_with_no_source_id_still_dedupes(self):
+        """Sources that carry no event id key on the matchup and time."""
+        a = resolve_game("kalshi", None, MLB, FIRST_PITCH, CUBS, FISH)
+        b = resolve_game("kalshi", None, MLB, FIRST_PITCH, CUBS, FISH)
+        assert a == b and stats()["games"] == 1

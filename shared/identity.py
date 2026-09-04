@@ -1,0 +1,564 @@
+"""Stable ids for teams, games and players, resolved once on write.
+
+WHY THIS EXISTS
+---------------
+Three systems name the same human three ways. `name_key()` normalises those
+strings, but a normalised string is not an identity: it is a lossy hash that
+different people can share. MLB has carried two Will Smiths at once (a Dodgers
+catcher and a left-handed reliever), and both normalise to `will smith`. Any
+join on that key silently mixes them, and a backtest built on it reports a
+number that is not wrong in an obvious way.
+
+The fix is the standard one: resolve source-specific identifiers to an internal
+id ONCE, at write time, and store the internal id. Read paths then join on a
+key that is exact by construction and never fuzzy-match at query time.
+
+    resolve_player("parlayapi", "Ronald Acuna Jr.", "MLB", team="ATL")
+      -> "mlb:ronald_acuna"
+
+A later call from another source with a different spelling returns the same id,
+because the alias table remembers the mapping rather than re-deriving it.
+
+AMBIGUITY IS RECORDED, NOT GUESSED
+----------------------------------
+When a name matches two known players and the team does not separate them, the
+resolver returns None and writes a row to `identity_conflicts`. It does NOT
+pick the closest. A wrong link here is invisible downstream and permanent:
+every quote, line and outcome filed under it is corrupted, and no later
+analysis can tell. A missing link is merely a gap, which the conflicts table
+makes visible and a human (or the coverage agent) can resolve with
+`split_player`.
+
+This is also why `similarity()` in shared/names.py is not used here. Fuzzy
+matching is right for a report you read; it is wrong for a key you store.
+
+TEAMS ARE LEARNED, NOT HARDCODED
+--------------------------------
+Sources say "CHC", "Chicago Cubs" and "Cubs" for one team, and no rule derives
+"CHC" from "Chicago Cubs" -- abbreviations are a league convention, not a
+function of the name. A hardcoded table per league would be 24 tables to write
+and maintain.
+
+It is unnecessary: every PrizePicks board row carries BOTH `player_team`
+("NYM") and `player_team_name` ("Mets"), so the pairing arrives in the data.
+`resolve_team` records whichever signals it is given and matches on either, so
+the first scrape seeds the crosswalk and books that only say "New York Mets"
+land on the same team as PrizePicks' "NYM".
+
+IDS ARE READABLE ON PURPOSE
+---------------------------
+`mlb:ronald_acuna`, `mlb:2026-09-03:marlins@cubs`. Every join result, log line
+and conflict row gets eyeballed during development, and an opaque UUID turns
+each of those into a second query. Uniqueness comes from a `#2` suffix on
+collision, which is rare and visible when it happens.
+"""
+
+from __future__ import annotations
+
+import datetime
+import json
+import re
+import time
+
+from shared import db
+from shared.names import name_key
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS teams(
+    team_id   TEXT PRIMARY KEY,
+    league    TEXT NOT NULL,
+    name      TEXT,                   -- best full name seen
+    abbr_key  TEXT,                   -- 'chc'
+    nick_key  TEXT,                   -- 'cubs'
+    ingest_ts REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_teams_abbr ON teams(league, abbr_key);
+CREATE INDEX IF NOT EXISTS ix_teams_nick ON teams(league, nick_key);
+
+CREATE TABLE IF NOT EXISTS team_alias(
+    source     TEXT NOT NULL,
+    league     TEXT NOT NULL,
+    source_key TEXT NOT NULL,
+    team_id    TEXT NOT NULL,
+    ingest_ts  REAL NOT NULL,
+    PRIMARY KEY(source, league, source_key)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS games(
+    game_id       TEXT PRIMARY KEY,
+    league        TEXT NOT NULL,
+    commence_time TEXT NOT NULL,      -- ISO8601 UTC
+    home_team_id  TEXT,
+    away_team_id  TEXT,
+    status        TEXT,               -- scheduled | final
+    ingest_ts     REAL NOT NULL
+);
+-- Resolution scans by league and matchup, then compares start times.
+CREATE INDEX IF NOT EXISTS ix_games_match
+    ON games(league, home_team_id, away_team_id);
+CREATE INDEX IF NOT EXISTS ix_games_time ON games(commence_time);
+
+CREATE TABLE IF NOT EXISTS game_alias(
+    source    TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    game_id   TEXT NOT NULL,
+    ingest_ts REAL NOT NULL,
+    PRIMARY KEY(source, source_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS ix_game_alias_game ON game_alias(game_id);
+
+CREATE TABLE IF NOT EXISTS players(
+    player_id TEXT PRIMARY KEY,
+    name      TEXT,                   -- best display spelling seen
+    name_key  TEXT NOT NULL,
+    league    TEXT NOT NULL,
+    team_id   TEXT,                   -- LAST SEEN team. Players are traded, so
+                                      -- this is an attribute of the observation
+                                      -- and never part of the identity.
+    ingest_ts REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_players_key ON players(league, name_key);
+
+CREATE TABLE IF NOT EXISTS player_alias(
+    source     TEXT NOT NULL,
+    league     TEXT NOT NULL,         -- in the key: 'Josh Allen' is two people
+                                      -- across MLB and NFL, and a source that
+                                      -- has no ids keys on the name alone
+    source_key TEXT NOT NULL,         -- the source's own id when it has one,
+                                      -- else name_key(its spelling)
+    player_id  TEXT NOT NULL,
+    name       TEXT,                  -- the exact string this source used
+    ingest_ts  REAL NOT NULL,
+    PRIMARY KEY(source, league, source_key)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS ix_player_alias_player ON player_alias(player_id);
+
+-- The queue of things that could not be resolved without guessing. Anything
+-- here is a gap in the archive; nothing here has been written into a fact
+-- table under a wrong id.
+CREATE TABLE IF NOT EXISTS identity_conflicts(
+    kind       TEXT NOT NULL,         -- player | game
+    source     TEXT NOT NULL,
+    source_key TEXT NOT NULL,
+    name       TEXT,
+    league     TEXT,
+    team       TEXT,
+    candidates TEXT,                  -- JSON array of the ids it could be
+    seen       INTEGER NOT NULL,
+    first_ts   REAL NOT NULL,
+    last_ts    REAL NOT NULL,
+    PRIMARY KEY(kind, source, source_key)
+) WITHOUT ROWID;
+"""
+
+db.register(_SCHEMA)
+
+# How far apart two sources' start times for the SAME game may be.
+#
+# Small on purpose. Matching compares TIMESTAMPS, not date strings, so it is
+# already timezone- and rollover-proof, and feeds disagree only by minutes
+# (scheduled vs actual first pitch). The binding constraint is the other
+# direction: an MLB doubleheader's two games sit ~4h apart and must not merge.
+# A game postponed by more than this mints a second id, which is the safe
+# failure -- a gap you can see rather than a merge you cannot.
+GAME_MATCH_WINDOW_H = 3.0
+
+_ID_SAFE = re.compile(r"[^a-z0-9]+")
+
+
+def _slug(s: str) -> str:
+    return _ID_SAFE.sub("_", (s or "").lower()).strip("_")
+
+
+def abbr_key(abbr: str | None) -> str:
+    """'CHC' -> 'chc'. Empty when it does not look like an abbreviation."""
+    s = _ID_SAFE.sub("", (abbr or "").lower())
+    return s if 1 <= len(s) <= 4 else ""
+
+
+def nick_key(name: str | None) -> str:
+    """'Chicago Cubs' -> 'cubs'. The last word, which name and nickname share."""
+    s = _ID_SAFE.sub(" ", (name or "").lower()).strip()
+    return s.split()[-1] if s else ""
+
+
+def _iso(ts) -> str:
+    """Accept a datetime, epoch float, or ISO string; return ISO8601 UTC."""
+    if isinstance(ts, datetime.datetime):
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=datetime.timezone.utc)
+        return ts.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if isinstance(ts, (int, float)):
+        return datetime.datetime.fromtimestamp(
+            ts, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return str(ts or "")
+
+
+def _epoch(iso: str) -> float | None:
+    if not iso:
+        return None
+    try:
+        return datetime.datetime.fromisoformat(
+            iso.replace("Z", "+00:00")).timestamp()
+    except (ValueError, TypeError):
+        return None
+
+
+def _like_escape(s: str) -> str:
+    """SQLite LIKE treats _ and % as wildcards, and these ids are full of _."""
+    return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _unique_id(con, table: str, col: str, base: str) -> str:
+    """`base`, or `base#2`, `base#3`... when it is already taken."""
+    taken = {r[0] for r in con.execute(
+        f"SELECT {col} FROM {table} WHERE {col}=? OR {col} LIKE ? ESCAPE '\\'",
+        (base, _like_escape(base) + "#%"))}
+    if base not in taken:
+        return base
+    n = 2
+    while f"{base}#{n}" in taken:
+        n += 1
+    return f"{base}#{n}"
+
+
+def _record_conflict(con, kind: str, source: str, source_key: str,
+                     name: str, league: str, team: str,
+                     candidates: list[str]) -> None:
+    now = time.time()
+    con.execute(
+        """INSERT INTO identity_conflicts VALUES(?,?,?,?,?,?,?,1,?,?)
+           ON CONFLICT(kind, source, source_key) DO UPDATE SET
+             seen = seen + 1, last_ts = excluded.last_ts,
+             candidates = excluded.candidates""",
+        (kind, source, source_key, name, league, team,
+         json.dumps(sorted(candidates)), now, now))
+
+
+# ---------- teams ----------
+
+def resolve_team(source: str, league: str, name: str | None = None,
+                 abbr: str | None = None) -> str | None:
+    """Internal team_id. Pass whatever the source gives -- name, abbr, or both.
+
+    Passing both is what teaches the crosswalk: a PrizePicks row carrying
+    ("Mets", "NYM") links a book's "New York Mets" to PrizePicks' "NYM"
+    forever after.
+    """
+    league = (league or "").strip().upper()
+    ak, nk = abbr_key(abbr), nick_key(name)
+    # A bare token like "CHC" arrives as `name` from sources with one field.
+    if not ak and not abbr and name and len(_ID_SAFE.sub("", name)) <= 4:
+        ak, nk = abbr_key(name), ""
+    if not league or (not ak and not nk):
+        return None
+
+    con = db.connect()
+    key = ak or nk
+    with db.write_lock:
+        hit = con.execute(
+            """SELECT team_id FROM team_alias
+               WHERE source=? AND league=? AND source_key=?""",
+            (source, league, key)).fetchone()
+        if hit:
+            tid = hit["team_id"]
+            _learn_team(con, tid, name, ak, nk)
+            con.commit()
+            return tid
+
+        row = None
+        if ak:
+            row = con.execute(
+                "SELECT team_id FROM teams WHERE league=? AND abbr_key=?",
+                (league, ak)).fetchone()
+        if row is None and nk:
+            row = con.execute(
+                "SELECT team_id FROM teams WHERE league=? AND nick_key=?",
+                (league, nk)).fetchone()
+
+        if row:
+            tid = row["team_id"]
+            _learn_team(con, tid, name, ak, nk)
+        else:
+            tid = _unique_id(con, "teams", "team_id",
+                             f"{league.lower()}:{_slug(nk or ak)}")
+            con.execute("INSERT INTO teams VALUES(?,?,?,?,?,?)",
+                        (tid, league, name, ak or None, nk or None, time.time()))
+
+        con.execute("INSERT OR REPLACE INTO team_alias VALUES(?,?,?,?,?)",
+                    (source, league, key, tid, time.time()))
+        con.commit()
+    return tid
+
+
+def _learn_team(con, team_id: str, name, ak: str, nk: str) -> None:
+    """Fill in signals we did not have before. Never overwrites a known one."""
+    row = con.execute("SELECT * FROM teams WHERE team_id=?",
+                      (team_id,)).fetchone()
+    if row is None:
+        return
+    sets, args = [], []
+    if ak and not row["abbr_key"]:
+        sets.append("abbr_key=?")
+        args.append(ak)
+    if nk and not row["nick_key"]:
+        sets.append("nick_key=?")
+        args.append(nk)
+    if name and (not row["name"] or len(name) > len(row["name"])):
+        sets.append("name=?")
+        args.append(name)
+    if sets:
+        con.execute(f"UPDATE teams SET {', '.join(sets)} WHERE team_id=?",
+                    (*args, team_id))
+
+
+# ---------- games ----------
+
+def resolve_game(source: str, source_id: str | None, league: str,
+                 commence_time, home_team: str, away_team: str,
+                 home_abbr: str | None = None, away_abbr: str | None = None,
+                 status: str | None = None) -> str | None:
+    """Internal game_id for one source's view of a game. Creates on first sight.
+
+    `source_id` is the source's own identifier when it has one -- PrizePicks
+    projections carry `game_id`, ParlayAPI carries an event id, MLB carries a
+    gamePk -- and passing it makes every later call a single indexed lookup.
+    Without one the teams and start time do the work.
+    """
+    league = (league or "").strip().upper()
+    iso = _iso(commence_time)
+    home_id = resolve_team(source, league, home_team, home_abbr)
+    away_id = resolve_team(source, league, away_team, away_abbr)
+    if not league or not iso or not home_id or not away_id:
+        return None
+
+    con = db.connect()
+    key = str(source_id) if source_id is not None else f"{away_id}@{home_id}:{iso}"
+    with db.write_lock:
+        hit = con.execute(
+            "SELECT game_id FROM game_alias WHERE source=? AND source_id=?",
+            (source, key)).fetchone()
+        if hit:
+            if status:
+                con.execute("UPDATE games SET status=? WHERE game_id=?",
+                            (status, hit["game_id"]))
+                con.commit()
+            return hit["game_id"]
+
+        gid = _match_game(con, league, home_id, away_id, iso)
+        if gid is None:
+            base = (f"{league.lower()}:{iso[:10]}:"
+                    f"{_slug(away_id.split(':')[-1])}@"
+                    f"{_slug(home_id.split(':')[-1])}")
+            gid = _unique_id(con, "games", "game_id", base)
+            con.execute("INSERT INTO games VALUES(?,?,?,?,?,?,?)",
+                        (gid, league, iso, home_id, away_id,
+                         status or "scheduled", time.time()))
+        elif status:
+            con.execute("UPDATE games SET status=? WHERE game_id=?",
+                        (status, gid))
+        con.execute("INSERT OR REPLACE INTO game_alias VALUES(?,?,?,?)",
+                    (source, key, gid, time.time()))
+        con.commit()
+    return gid
+
+
+def _match_game(con, league: str, home_id: str, away_id: str,
+                iso: str) -> str | None:
+    """The existing game these teams played nearest this time, if any."""
+    want = _epoch(iso)
+    if want is None:
+        return None
+    rows = con.execute(
+        """SELECT game_id, commence_time FROM games
+           WHERE league=? AND home_team_id=? AND away_team_id=?""",
+        (league, home_id, away_id)).fetchall()
+    best, best_gap = None, None
+    for r in rows:
+        got = _epoch(r["commence_time"])
+        if got is None:
+            continue
+        gap = abs(got - want)
+        if gap <= GAME_MATCH_WINDOW_H * 3600 and (best_gap is None
+                                                  or gap < best_gap):
+            best, best_gap = r["game_id"], gap
+    return best
+
+
+def game_id_for(source: str, source_id: str) -> str | None:
+    """Pure lookup: the id this source's key maps to, or None. Never creates."""
+    r = db.connect().execute(
+        "SELECT game_id FROM game_alias WHERE source=? AND source_id=?",
+        (source, str(source_id))).fetchone()
+    return r["game_id"] if r else None
+
+
+# ---------- players ----------
+
+def resolve_player(source: str, name: str, league: str,
+                   source_id: str | None = None,
+                   team: str | None = None,
+                   team_abbr: str | None = None) -> str | None:
+    """Internal player_id. Creates on first sight; None when ambiguous.
+
+    None means "two known players share this name and the team did not
+    separate them" -- the caller should drop the row rather than file it under
+    a guess. The case lands in `identity_conflicts` with both candidates.
+    """
+    league = (league or "").strip().upper()
+    nk = name_key(name)
+    if not nk or not league:
+        return None
+    team_id = (resolve_team(source, league, team, team_abbr)
+               if (team or team_abbr) else None)
+    key = (str(source_id) if source_id is not None
+           else name_alias_key(name, team_id))
+
+    con = db.connect()
+    with db.write_lock:
+        hit = con.execute(
+            """SELECT player_id FROM player_alias
+               WHERE source=? AND league=? AND source_key=?""",
+            (source, league, key)).fetchone()
+        if hit:
+            if team_id:  # keep last-seen team current without touching identity
+                con.execute("UPDATE players SET team_id=? WHERE player_id=?",
+                            (team_id, hit["player_id"]))
+                con.commit()
+            return hit["player_id"]
+
+        cands = con.execute(
+            "SELECT player_id, team_id FROM players WHERE league=? AND name_key=?",
+            (league, nk)).fetchall()
+
+        # A source with real ids is authoritative about its own ids: two
+        # DIFFERENT ids from ONE source are two different people, however alike
+        # the names. Without this the second Will Smith folds into the first.
+        if source_id is not None and cands:
+            claimed = {r["player_id"] for r in con.execute(
+                """SELECT player_id FROM player_alias
+                   WHERE source=? AND league=? AND source_key<>?""",
+                (source, league, key))}
+            cands = [c for c in cands if c["player_id"] not in claimed]
+
+        if len(cands) > 1:
+            narrowed = [c for c in cands if team_id and c["team_id"] == team_id]
+            if len(narrowed) != 1:
+                _record_conflict(con, "player", source, key, name, league,
+                                 team or team_abbr or "",
+                                 [c["player_id"] for c in cands])
+                con.commit()
+                return None
+            cands = narrowed
+
+        if cands:
+            pid = cands[0]["player_id"]
+            if team_id:
+                con.execute("UPDATE players SET team_id=? WHERE player_id=?",
+                            (team_id, pid))
+        else:
+            pid = _unique_id(con, "players", "player_id",
+                             f"{league.lower()}:{_slug(nk)}")
+            con.execute("INSERT INTO players VALUES(?,?,?,?,?,?)",
+                        (pid, name, nk, league, team_id, time.time()))
+
+        con.execute("INSERT OR REPLACE INTO player_alias VALUES(?,?,?,?,?,?)",
+                    (source, league, key, pid, name, time.time()))
+        con.commit()
+    return pid
+
+
+def name_alias_key(name: str, team_id: str | None = None) -> str:
+    """The alias key for a source that has no player ids of its own.
+
+    The team is IN the key, not merely consulted, because `name_key` alone is
+    the very thing that collides. Keyed on the name only, the first Will Smith
+    to arrive would answer for the second one forever: the fast path would hit
+    before the team was ever compared, and the disambiguation below would never
+    run. This is that bug's fix, and it is why the key is not just the name.
+
+    A trade therefore produces a new key, which re-resolves to the same player
+    whenever the name is unique -- and correctly refuses when it is not, since
+    "a Will Smith moved to Seattle" does not say which one.
+    """
+    nk = name_key(name)
+    return f"{nk}@{team_id}" if team_id else nk
+
+
+def player_id_for(source: str, source_key: str,
+                  league: str) -> str | None:
+    """Pure lookup. Never creates, never fuzzy-matches. For read paths."""
+    r = db.connect().execute(
+        """SELECT player_id FROM player_alias
+           WHERE source=? AND league=? AND source_key=?""",
+        (source, (league or "").strip().upper(), str(source_key))).fetchone()
+    return r["player_id"] if r else None
+
+
+def split_player(player_id: str, source: str, source_key: str, league: str,
+                 name: str, team: str | None = None) -> str:
+    """Move one source's alias off a shared id onto a NEW player.
+
+    The repair for a collision that was merged before anyone noticed there were
+    two people. Facts already written under the old id are NOT rewritten --
+    this stops the bleeding, it does not clean up behind it -- so anything
+    filed before the split stays mixed and should be re-derived from the
+    event log if it matters.
+    """
+    league = (league or "").strip().upper()
+    # Resolved BEFORE the lock is taken: db.write_lock is a plain Lock, not an
+    # RLock, so calling another resolver inside the critical section deadlocks
+    # the process rather than failing.
+    tid = resolve_team(source, league, team) if team else None
+    con = db.connect()
+    with db.write_lock:
+        old = con.execute("SELECT * FROM players WHERE player_id=?",
+                          (player_id,)).fetchone()
+        if old is None:
+            raise KeyError(f"no such player_id: {player_id}")
+        new_id = _unique_id(con, "players", "player_id",
+                            f"{old['league'].lower()}:{_slug(name_key(name))}")
+        con.execute("INSERT INTO players VALUES(?,?,?,?,?,?)",
+                    (new_id, name, name_key(name), old["league"],
+                     old["team_id"], time.time()))
+        con.execute(
+            """UPDATE player_alias SET player_id=?, name=?
+               WHERE source=? AND league=? AND source_key=?""",
+            (new_id, name, source, league, str(source_key)))
+        if tid:
+            con.execute("UPDATE players SET team_id=? WHERE player_id=?",
+                        (tid, new_id))
+        con.execute(
+            """DELETE FROM identity_conflicts
+               WHERE kind='player' AND source=? AND source_key=?""",
+            (source, str(source_key)))
+        con.commit()
+    return new_id
+
+
+# ---------- inspection ----------
+
+def conflicts(kind: str | None = None, limit: int = 100) -> list:
+    q = ("SELECT * FROM identity_conflicts "
+         + ("WHERE kind=? " if kind else "")
+         + "ORDER BY seen DESC, last_ts DESC LIMIT ?")
+    args = (kind, limit) if kind else (limit,)
+    return db.connect().execute(q, args).fetchall()
+
+
+def stats() -> dict:
+    con = db.connect()
+
+    def one(q):
+        return con.execute(q).fetchone()[0]
+
+    return {
+        "teams": one("SELECT COUNT(*) FROM teams"),
+        "games": one("SELECT COUNT(*) FROM games"),
+        "game_aliases": one("SELECT COUNT(*) FROM game_alias"),
+        "players": one("SELECT COUNT(*) FROM players"),
+        "player_aliases": one("SELECT COUNT(*) FROM player_alias"),
+        "conflicts": one("SELECT COUNT(*) FROM identity_conflicts"),
+        "sources": [r[0] for r in con.execute(
+            "SELECT DISTINCT source FROM player_alias ORDER BY source")],
+    }

@@ -24,6 +24,14 @@ PROJECTION_FIELDS = [
     "projection_type",
     "updated_at",
     "rank",
+    # PrizePicks' OWN game identifier, present on every projection and
+    # discarded here until 2026-09-03. Without it a board row can only be tied
+    # to the game it belongs to by matching team names and start times across
+    # sources -- guesswork that shared/identity.py exists to avoid. With it,
+    # linking a board row to a ParlayAPI event and an MLB box score is an
+    # indexed lookup. `description` ("TB/NYM") is the matchup, kept as the
+    # human-readable fallback for the leagues that omit game_id.
+    "game_id",
 ]
 
 PLAYER_FIELDS = [
