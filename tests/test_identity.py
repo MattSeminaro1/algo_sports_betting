@@ -12,9 +12,9 @@ import pytest
 
 from shared import identity
 from shared.identity import (abbr_key, conflicts, game_id_for,
-                             name_alias_key, nick_key, player_id_for,
+                             name_alias_key, norm_words, player_id_for,
                              resolve_game, resolve_player, resolve_team,
-                             split_player, stats)
+                             split_player, stats, suffix_compatible)
 
 MLB = "MLB"
 CUBS, FISH = "Chicago Cubs", "Miami Marlins"
@@ -22,8 +22,29 @@ FIRST_PITCH = "2026-09-03T23:40:00Z"
 
 
 class TestTeamKeys:
-    def test_full_name_and_nickname_share_a_key(self):
-        assert nick_key("Chicago Cubs") == nick_key("Cubs") == "cubs"
+    def test_a_nickname_matches_its_full_name(self):
+        assert suffix_compatible(norm_words("Cubs"),
+                                 norm_words("Chicago Cubs"))
+
+    def test_the_two_sox_do_not_match(self):
+        """The bug this replaced last-word matching to fix.
+
+        Both end in "Sox". Keyed on the last word they merged into one team,
+        giving 29 teams in a 30-team league -- noticed only because a game id
+        came out as `mariners@sox`.
+        """
+        assert not suffix_compatible(norm_words("Boston Red Sox"),
+                                     norm_words("Chicago White Sox"))
+
+    def test_a_two_word_nickname_still_matches(self):
+        assert suffix_compatible(norm_words("White Sox"),
+                                 norm_words("Chicago White Sox"))
+        assert not suffix_compatible(norm_words("White Sox"),
+                                     norm_words("Boston Red Sox"))
+
+    def test_same_city_different_teams_do_not_match(self):
+        assert not suffix_compatible(norm_words("Chicago Cubs"),
+                                     norm_words("Chicago White Sox"))
 
     def test_abbreviations_normalise(self):
         assert abbr_key("CHC") == abbr_key("chc") == "chc"
@@ -31,11 +52,8 @@ class TestTeamKeys:
     def test_a_full_name_is_not_an_abbreviation(self):
         assert abbr_key("Chicago Cubs") == ""
 
-    def test_two_teams_in_one_city_do_not_collide(self):
-        assert nick_key("Chicago Cubs") != nick_key("Chicago White Sox")
-
     def test_blank_is_empty_not_an_error(self):
-        assert nick_key(None) == "" and abbr_key(None) == ""
+        assert norm_words(None) == [] and abbr_key(None) == ""
 
 
 class TestResolveTeam:
@@ -66,6 +84,41 @@ class TestResolveTeam:
     def test_nothing_usable_resolves_to_nothing(self):
         assert resolve_team("x", MLB, name=None, abbr=None) is None
         assert resolve_team("x", "", name="Cubs") is None
+
+    def test_the_two_sox_stay_two_teams(self):
+        """Regression, found on a real slate rather than in a test.
+
+        Settling 2026-09-01 produced game ids `mariners@sox` and `sox@astros`
+        and a 29-team MLB, because both franchises end in "Sox".
+        """
+        red = resolve_team("mlb_statsapi", MLB, name="Boston Red Sox")
+        white = resolve_team("mlb_statsapi", MLB, name="Chicago White Sox")
+        assert red != white
+        assert stats()["teams"] == 2
+
+    def test_each_sox_still_matches_its_own_nickname(self):
+        resolve_team("mlb_statsapi", MLB, name="Boston Red Sox")
+        resolve_team("mlb_statsapi", MLB, name="Chicago White Sox")
+        assert (resolve_team("prizepicks", MLB, name="Red Sox")
+                == resolve_team("mlb_statsapi", MLB, name="Boston Red Sox"))
+        assert (resolve_team("prizepicks", MLB, name="White Sox")
+                == resolve_team("mlb_statsapi", MLB, name="Chicago White Sox"))
+
+    def test_a_genuinely_ambiguous_name_refuses(self):
+        """A bare "Sox" could be either. Same rule as players: never pick."""
+        resolve_team("mlb_statsapi", MLB, name="Boston Red Sox")
+        resolve_team("mlb_statsapi", MLB, name="Chicago White Sox")
+        assert resolve_team("prizepicks", MLB, name="Sox") is None
+        assert len(conflicts(kind="team")) == 1
+
+    def test_a_partial_name_is_upgraded_by_the_full_one(self):
+        """Met as "White Sox" first, it must still learn the city -- that is
+        what keeps it apart from the Red Sox later."""
+        first = resolve_team("prizepicks", MLB, name="White Sox")
+        assert resolve_team("mlb_statsapi", MLB,
+                            name="Chicago White Sox") == first
+        red = resolve_team("mlb_statsapi", MLB, name="Boston Red Sox")
+        assert red != first and stats()["teams"] == 2
 
 
 class TestResolvePlayer:
@@ -234,7 +287,7 @@ class TestResolveGame:
         a = resolve_game("parlayapi", "evt_abc", MLB, FIRST_PITCH, CUBS, FISH)
         b = resolve_game("prizepicks", "14402972", MLB, FIRST_PITCH,
                          "Cubs", "Marlins", home_abbr="CHC", away_abbr="MIA")
-        assert a == b == "mlb:2026-09-03:marlins@cubs"
+        assert a == b == "mlb:2026-09-03:miami_marlins@chicago_cubs"
 
     def test_start_times_minutes_apart_still_match(self):
         """Feeds disagree on scheduled vs actual first pitch."""

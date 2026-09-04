@@ -69,11 +69,12 @@ CREATE TABLE IF NOT EXISTS teams(
     league    TEXT NOT NULL,
     name      TEXT,                   -- best full name seen
     abbr_key  TEXT,                   -- 'chc'
-    nick_key  TEXT,                   -- 'cubs'
+    name_norm TEXT,                   -- 'chicago white sox' -- the LONGEST
+                                      -- name seen, matched by word suffix
     ingest_ts REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ix_teams_abbr ON teams(league, abbr_key);
-CREATE INDEX IF NOT EXISTS ix_teams_nick ON teams(league, nick_key);
+CREATE INDEX IF NOT EXISTS ix_teams_norm ON teams(league, name_norm);
 
 CREATE TABLE IF NOT EXISTS team_alias(
     source     TEXT NOT NULL,
@@ -151,7 +152,41 @@ CREATE TABLE IF NOT EXISTS identity_conflicts(
 ) WITHOUT ROWID;
 """
 
-db.register(_SCHEMA)
+def _migrate_teams() -> bool:
+    """Rebuild the identity tables if they predate word-suffix team matching.
+
+    The first version keyed teams on the last word of the name, which merged
+    the Red Sox and the White Sox into one team and produced 29 MLB teams.
+    Every row in these four tables is DERIVED -- re-running any adapter
+    recreates it -- so a rebuild is the honest repair; patching the merged rows
+    in place would leave the game ids that were minted from them wrong.
+
+    Outcomes are keyed on those game ids, so they are cleared too and must be
+    re-derived (`python -m run.settle_outcomes --days N`). Losing them costs
+    one command against a cached API; keeping them would leave rows pointing at
+    games that no longer exist.
+
+    Must run BEFORE the schema is registered: the new index names name_norm, so
+    applying the schema against the old table fails outright.
+    """
+    con = db.connect()
+    cols = {r["name"] for r in con.execute("PRAGMA table_info(teams)")}
+    if not cols or "name_norm" in cols:
+        return False
+    with db.write_lock:
+        for t in ("team_alias", "teams", "game_alias", "games"):
+            con.execute(f"DROP TABLE IF EXISTS {t}")
+        if con.execute("SELECT name FROM sqlite_master WHERE type='table' "
+                       "AND name='outcomes'").fetchone():
+            con.execute("DELETE FROM outcomes")
+        con.commit()
+    print("identity: rebuilt team/game tables for word-suffix matching; "
+          "re-run the settlement adapters to repopulate outcomes")
+    return True
+
+
+_migrate_teams()      # drops the stale tables, if any
+db.register(_SCHEMA)  # then recreates them in the current shape
 
 # How far apart two sources' start times for the SAME game may be.
 #
@@ -176,10 +211,26 @@ def abbr_key(abbr: str | None) -> str:
     return s if 1 <= len(s) <= 4 else ""
 
 
-def nick_key(name: str | None) -> str:
-    """'Chicago Cubs' -> 'cubs'. The last word, which name and nickname share."""
-    s = _ID_SAFE.sub(" ", (name or "").lower()).strip()
-    return s.split()[-1] if s else ""
+def norm_words(name: str | None) -> list[str]:
+    """'Chicago White Sox' -> ['chicago', 'white', 'sox']."""
+    return _ID_SAFE.sub(" ", (name or "").lower()).split()
+
+
+def suffix_compatible(a: list[str], b: list[str]) -> bool:
+    """True when one name is the other with a city prefix dropped.
+
+    Matching on the LAST WORD alone was the first version of this, and it
+    merged the Boston Red Sox into the Chicago White Sox -- 29 MLB teams in a
+    30-team league, discovered only because a game id came out as
+    `mariners@sox`. Both end in "sox"; nothing about that is unusual, and
+    nothing downstream would have noticed.
+
+    Comparing the shared suffix word-for-word keeps every real pairing --
+    "Cubs" -> "Chicago Cubs", "White Sox" -> "Chicago White Sox" -- while
+    "red sox" and "white sox" now differ at the word that distinguishes them.
+    """
+    n = min(len(a), len(b))
+    return n > 0 and a[-n:] == b[-n:]
 
 
 def _iso(ts) -> str:
@@ -246,15 +297,23 @@ def resolve_team(source: str, league: str, name: str | None = None,
     forever after.
     """
     league = (league or "").strip().upper()
-    ak, nk = abbr_key(abbr), nick_key(name)
-    # A bare token like "CHC" arrives as `name` from sources with one field.
-    if not ak and not abbr and name and len(_ID_SAFE.sub("", name)) <= 4:
-        ak, nk = abbr_key(name), ""
-    if not league or (not ak and not nk):
+    ak, words = abbr_key(abbr), norm_words(name)
+    # A source with one team field hands us either a nickname ("Cubs") or an
+    # abbreviation ("CHC"), and nothing in the string reliably says which:
+    # both are one short token. So we do not guess -- the lookup below tries
+    # it as a name first and as an abbreviation second.
+    #
+    # The guess used to be `len(_ID_SAFE.sub("", name)) <= 4`, measured before
+    # lowercasing, so the pattern ate the capitals: "Red Sox" became "edox",
+    # four characters, and was read as an abbreviation. It then matched nothing
+    # and resolved to None.
+    maybe_abbr = words[0] if (not ak and not abbr and len(words) == 1
+                              and len(words[0]) <= 4) else ""
+    if not league or (not ak and not words):
         return None
 
     con = db.connect()
-    key = ak or nk
+    key = ak or " ".join(words)
     with db.write_lock:
         hit = con.execute(
             """SELECT team_id FROM team_alias
@@ -262,28 +321,52 @@ def resolve_team(source: str, league: str, name: str | None = None,
             (source, league, key)).fetchone()
         if hit:
             tid = hit["team_id"]
-            _learn_team(con, tid, name, ak, nk)
+            _learn_team(con, tid, name, ak, words)
             con.commit()
             return tid
 
-        row = None
+        tid = None
         if ak:
             row = con.execute(
                 "SELECT team_id FROM teams WHERE league=? AND abbr_key=?",
                 (league, ak)).fetchone()
-        if row is None and nk:
-            row = con.execute(
-                "SELECT team_id FROM teams WHERE league=? AND nick_key=?",
-                (league, nk)).fetchone()
+            tid = row["team_id"] if row else None
 
-        if row:
-            tid = row["team_id"]
-            _learn_team(con, tid, name, ak, nk)
+        if tid is None and words:
+            # Word-suffix rather than an indexed equality: "White Sox" has to
+            # find "Chicago White Sox" without also finding "Boston Red Sox".
+            # A league is tens of teams, so the scan is free.
+            hits = [r["team_id"] for r in con.execute(
+                "SELECT team_id, name_norm FROM teams WHERE league=?",
+                (league,))
+                if suffix_compatible(words, norm_words(r["name_norm"]))]
+            if len(hits) > 1:
+                # Genuinely ambiguous -- a bare "Sox" against two Sox teams.
+                # Same rule as players: record it, never pick one.
+                _record_conflict(con, "team", source, key, name or "", league,
+                                 "", hits)
+                con.commit()
+                return None
+            tid = hits[0] if hits else None
+
+        if tid is None and maybe_abbr:
+            # It read as a name and matched nothing; try it as an abbreviation.
+            # "CHC" only finds Chicago once some other source has supplied the
+            # abbreviation alongside the full name -- which a PrizePicks row,
+            # carrying both fields, does on the first scrape.
+            row = con.execute(
+                "SELECT team_id FROM teams WHERE league=? AND abbr_key=?",
+                (league, maybe_abbr)).fetchone()
+            tid = row["team_id"] if row else None
+
+        if tid is not None:
+            _learn_team(con, tid, name, ak, words)
         else:
             tid = _unique_id(con, "teams", "team_id",
-                             f"{league.lower()}:{_slug(nk or ak)}")
+                             f"{league.lower()}:{_slug(' '.join(words) or ak)}")
             con.execute("INSERT INTO teams VALUES(?,?,?,?,?,?)",
-                        (tid, league, name, ak or None, nk or None, time.time()))
+                        (tid, league, name, ak or None,
+                         " ".join(words) or None, time.time()))
 
         con.execute("INSERT OR REPLACE INTO team_alias VALUES(?,?,?,?,?)",
                     (source, league, key, tid, time.time()))
@@ -291,8 +374,13 @@ def resolve_team(source: str, league: str, name: str | None = None,
     return tid
 
 
-def _learn_team(con, team_id: str, name, ak: str, nk: str) -> None:
-    """Fill in signals we did not have before. Never overwrites a known one."""
+def _learn_team(con, team_id: str, name, ak: str, words: list[str]) -> None:
+    """Fill in signals we did not have before.
+
+    name_norm keeps the LONGEST compatible name seen, so a team first met as
+    "White Sox" becomes "chicago white sox" once the full name arrives -- which
+    is what keeps it distinguishable from the Red Sox afterwards.
+    """
     row = con.execute("SELECT * FROM teams WHERE team_id=?",
                       (team_id,)).fetchone()
     if row is None:
@@ -301,9 +389,9 @@ def _learn_team(con, team_id: str, name, ak: str, nk: str) -> None:
     if ak and not row["abbr_key"]:
         sets.append("abbr_key=?")
         args.append(ak)
-    if nk and not row["nick_key"]:
-        sets.append("nick_key=?")
-        args.append(nk)
+    if words and len(words) > len(norm_words(row["name_norm"])):
+        sets.append("name_norm=?")
+        args.append(" ".join(words))
     if name and (not row["name"] or len(name) > len(row["name"])):
         sets.append("name=?")
         args.append(name)

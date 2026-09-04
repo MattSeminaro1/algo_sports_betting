@@ -25,6 +25,8 @@ ROOT = Path(__file__).resolve().parent.parent
 CACHE_DIR = ROOT / "data" / "mlb_cache"
 DIRECTORY_TTL = 24 * 3600      # refresh player directory daily
 GAMELOG_TTL = 3 * 3600        # refresh game logs every few hours
+SCHEDULE_TTL = 900            # a day's schedule moves until every game is final
+FINAL_TTL = 365 * 24 * 3600   # a FINAL box score is immutable; never refetch
 
 # PrizePicks stat -> (stat group, extractor from a game-log stat dict).
 # Extractors return a numeric per-game value (or None if unavailable).
@@ -138,6 +140,37 @@ class MLBStats:
 
     def find_player(self, name: str) -> dict | None:
         return self.directory().get(name_key(name))
+
+    # ---- schedule + box scores ----
+    #
+    # The game-log endpoints above answer "how has this player done all
+    # season", which is what pricing needs. Settlement asks the opposite
+    # question -- "what happened in THIS game, to everyone" -- and a box score
+    # answers it for a whole roster in one call. A slate is ~15 games against
+    # ~300 players on the board, so this is 20x fewer requests.
+    def schedule(self, date: str) -> list[dict]:
+        """Games on one YYYY-MM-DD, with gamePk, teams and status."""
+        data = self._cached_get(
+            f"schedule_{date}.json", SCHEDULE_TTL, f"{BASE}/schedule",
+            {"sportId": 1, "date": date},
+        )
+        out = []
+        for d in data.get("dates", []):
+            out.extend(d.get("games", []))
+        return out
+
+    def boxscore(self, game_pk: int) -> dict:
+        """Final box score for one game. Cached for a year -- it cannot change.
+
+        Only call this for a game the schedule reports as Final. A live game
+        returns a PARTIAL box score with the same shape, and storing that as a
+        settled value is silently wrong in the worst way: a 1-for-2 line looks
+        exactly like a finished 1-for-2.
+        """
+        return self._cached_get(
+            f"boxscore_{game_pk}.json", FINAL_TTL,
+            f"{BASE.replace('/v1', '/v1')}/game/{game_pk}/boxscore", {},
+        )
 
     # ---- game logs ----
     def game_log(self, player_id: int, group: str) -> list[dict]:
