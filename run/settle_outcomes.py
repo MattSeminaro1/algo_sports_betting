@@ -156,14 +156,24 @@ def run(days: int = 1, date: str | None = None, dry_run: bool = False,
         dates = [(today - datetime.timedelta(days=d + 1)).isoformat()
                  for d in range(days)]
 
+    from shared import runlog
+
     api = MLBStats()
     total = {"games": 0, "skipped": 0, "rows": 0, "unresolved": 0}
-    for d in sorted(dates):
-        if verbose:
-            print(f"{d}:")
-        r = settle_date(d, api=api, dry_run=dry_run, verbose=verbose)
-        for k in total:
-            total[k] += r[k]
+    with runlog.track("settle_outcomes") as run:
+        for d in sorted(dates):
+            if verbose:
+                print(f"{d}:")
+            r = settle_date(d, api=api, dry_run=dry_run, verbose=verbose)
+            for k in total:
+                total[k] += r[k]
+        s = outcomestore.stats()
+        # `disputed` is the number worth watching over time: two independent
+        # feeds disagreeing about one stat means a parser is broken, and it is
+        # the only signal that finds that without anyone suspecting it.
+        run.update(dry_run=dry_run, dates=len(dates), **total,
+                   outcomes_total=s["outcomes"],
+                   disputed=len(outcomestore.disagreements()))
 
     if verbose:
         print(f"\n{total['games']} final game(s), {total['skipped']} skipped, "

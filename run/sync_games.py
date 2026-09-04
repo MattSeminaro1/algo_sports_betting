@@ -77,14 +77,21 @@ def run(days: int = 3, date: str | None = None, back: int = 1,
         dates = [(today + datetime.timedelta(days=d)).isoformat()
                  for d in range(-back, days - back)]
 
+    from shared import runlog
+
     api = MLBStats()
     total = {"games": 0, "skipped": 0}
-    for d in sorted(dates):
-        if verbose:
-            print(f"{d}:")
-        r = sync_date(d, api=api, verbose=verbose)
-        total["games"] += r["games"]
-        total["skipped"] += r["skipped"]
+    with runlog.track("sync_games") as run:
+        for d in sorted(dates):
+            if verbose:
+                print(f"{d}:")
+            r = sync_date(d, api=api, verbose=verbose)
+            total["games"] += r["games"]
+            total["skipped"] += r["skipped"]
+        s = identity.stats()
+        run.update(dates=len(dates), games_synced=total["games"],
+                   skipped=total["skipped"], games_total=s["games"],
+                   teams_total=s["teams"])
     if verbose:
         s = identity.stats()
         print(f"\n{total['games']} game(s) synced, {total['skipped']} skipped")

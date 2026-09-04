@@ -275,9 +275,45 @@ def check_closing_lines() -> dict | None:
     return None
 
 
+def check_orphan_runs() -> dict | None:
+    """Jobs that started and never reported an end.
+
+    Each is a process killed mid-flight -- a reboot, a closed lid, an OOM.
+    Nothing else in the system sees them: the job never got far enough to
+    fail, so no error was logged and no output was produced to be missing.
+    The orphan row is the only trace.
+    """
+    from shared import runlog
+
+    stuck = runlog.orphans(min_age_s=3 * 3600)
+    if not stuck:
+        return None
+    jobs = ", ".join(sorted({r["job"] for r in stuck}))
+    return {"issue": "orphan_runs", "action": "none",
+            "title": f"{len(stuck)} job run(s) never finished",
+            "body": (f"Started and never reported an end: {jobs}. Usually the "
+                     f"machine slept or rebooted mid-run. Check the box stays "
+                     f"awake (Settings > Power > sleep: Never).")}
+
+
+def check_job_failures() -> dict | None:
+    """A job failing repeatedly, which a single-run check would miss."""
+    from shared import runlog
+
+    bad = [s for s in runlog.summary(days=3.0)
+           if s["runs"] >= 2 and s["failures"] >= 2]
+    if not bad:
+        return None
+    worst = max(bad, key=lambda s: s["failures"])
+    return {"issue": "job_failing", "action": "none",
+            "title": f"{worst['job']} failed {worst['failures']}x in 3 days",
+            "body": (f"{len(bad)} job(s) failing repeatedly. See: "
+                     f"python -m run.query --example failures")}
+
+
 CHECKS = (check_task_ran, check_board, check_settlement, check_credits,
           check_account, check_outcomes, check_identity_conflicts,
-          check_closing_lines)
+          check_closing_lines, check_orphan_runs, check_job_failures)
 
 
 def run_checks() -> list[dict]:

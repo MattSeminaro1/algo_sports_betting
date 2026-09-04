@@ -573,11 +573,12 @@ MEASURED_TTL_S = 600.0
 _recs_cache: tuple = (None, None, 0.0)
 _measured_cache: tuple = (None, 0.0)
 
+ROOT_DIR = Path(__file__).resolve().parent.parent
+
 # Module-level so tests can point the scan at a fixture. The alternative --
 # patching Path resolution inside the function -- is fragile enough that the
 # test ends up asserting on the patch rather than on the scan.
-_MATCHED_PATH = (Path(__file__).resolve().parent.parent / "data"
-                 / "matched_latest.jsonl")
+_MATCHED_PATH = ROOT_DIR / "data" / "matched_latest.jsonl"
 
 
 def _leg_bar(n_legs: int = 3) -> float:
@@ -863,6 +864,90 @@ def _query_meta() -> dict:
                      for n, (w, s) in q.EXAMPLES.items()],
         "limits": {"timeout_s": QUERY_TIMEOUT_S, "max_rows": QUERY_MAX_ROWS},
     }
+
+
+HEALTH_TTL_S = 30.0
+_health_cache: tuple = (None, 0.0)
+
+
+def _health() -> dict:
+    """Everything about whether the pipeline is working, in one payload.
+
+    Three questions, in the order they matter:
+
+      is it RUNNING   -- per-job age and status. A job that silently stopped
+                         is the failure this whole layer exists for.
+      is it WORKING   -- failures, and runs killed mid-flight, which nothing
+                         else in the system can see.
+      is it GROWING   -- row counts and freshness. A job can run, exit 0, and
+                         write nothing; only the data says otherwise.
+    """
+    global _health_cache
+    cached, at = _health_cache
+    if cached is not None and (time.time() - at) < HEALTH_TTL_S:
+        return cached
+
+    from batch_pickem import daily
+    from shared import (db, identity, linestore, outcomestore, runlog,
+                        views)  # noqa: F401
+
+    con = db.connect()
+
+    def _n(sql, *a):
+        try:
+            return con.execute(sql, a).fetchone()[0]
+        except Exception:  # noqa: BLE001
+            return None
+
+    jobs = []
+    for s in runlog.summary(days=14.0):
+        last = runlog.last(s["job"]) or {}
+        jobs.append({**s, "last_status": last.get("status"),
+                     "last_error": last.get("error"),
+                     "last_metrics": last.get("metrics")})
+
+    def _age_h(sql):
+        v = _n(sql)
+        return round((time.time() - v) / 3600.0, 1) if v else None
+
+    events = ROOT_DIR / "data" / "events"
+    ev_mb = None
+    try:
+        ev_mb = round(sum(f.stat().st_size for f in events.rglob("*")
+                          if f.is_file()) / 1e6, 1)
+    except Exception:  # noqa: BLE001
+        pass
+
+    res = {
+        "generated_at": time.time(),
+        "host": __import__("socket").gethostname(),
+        "jobs": jobs,
+        "orphans": runlog.orphans(min_age_s=3600),
+        "failures": [r for r in runlog.recent(60) if r["status"] == "failed"][:8],
+        "data": {
+            "graded_legs": _n("SELECT COUNT(*) FROM v_graded_legs"),
+            "board_rows": _n("SELECT COUNT(*) FROM board"),
+            "outcomes": _n("SELECT COUNT(*) FROM outcomes"),
+            "closing_lines": _n("SELECT COUNT(*) FROM closing_lines"),
+            "games": _n("SELECT COUNT(*) FROM games"),
+            "players": _n("SELECT COUNT(*) FROM players"),
+            "quotes": _n("SELECT COUNT(*) FROM quotes"),
+            "identity_conflicts": _n("SELECT COUNT(*) FROM identity_conflicts"),
+            "db_mb": db.db_mb(),
+            "events_mb": ev_mb,
+        },
+        "freshness": {
+            # The board is the input everything else derives from, and it is
+            # the one that has actually gone stale in production.
+            "board_age_h": round(daily._board_age_hours() or 0, 1)
+            if daily._board_age_hours() is not None else None,
+            "board_fresh": daily._board_fresh(),
+            "outcomes_age_h": _age_h("SELECT MAX(ingest_ts) FROM outcomes"),
+            "closing_age_h": _age_h("SELECT MAX(observed_ts) FROM closing_lines"),
+        },
+    }
+    _health_cache = (res, time.time())
+    return res
 
 
 # In-play quotes go stale fast: the game moves under them. Measured on a live
@@ -1910,6 +1995,7 @@ _ROUTES = {
     "/performance": "performance.html",
     "/coverage": "coverage.html",
     "/analytics": "analytics.html",
+    "/health": "health.html",
     "/ops": "ops.html",
 }
 _TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
@@ -2236,6 +2322,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 })
             except Exception as e:  # noqa: BLE001
                 return self._json({"error": f"{type(e).__name__}: {e}"})
+        if self.path.startswith("/api/health"):
+            try:
+                return self._json(_health())
+            except Exception as e:  # noqa: BLE001
+                return self._json({"error": f"{type(e).__name__}: {e}"}, 500)
         if self.path.startswith("/api/query/meta"):
             try:
                 return self._json(_query_meta())

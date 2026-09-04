@@ -107,6 +107,27 @@ EXAMPLES: dict[str, tuple[str, str]] = {
         ORDER BY legs DESC
         LIMIT 25
         """),
+    "job_health": (
+        "Every job over 14 days: does it run, does it fail, is it slowing down",
+        "SELECT * FROM v_job_health ORDER BY age_h"),
+    "failures": (
+        "Recent job failures, newest first, with the error",
+        """
+        SELECT started, job, host, seconds, error
+        FROM v_runs
+        WHERE status = 'failed'
+        ORDER BY run_id DESC
+        LIMIT 25
+        """),
+    "orphans": (
+        "Runs that started and never finished -- killed by a reboot, a closed "
+        "lid or an OOM. Nothing else notices these",
+        """
+        SELECT started, job, host, age_h
+        FROM v_runs
+        WHERE status = 'running' AND age_h > 1
+        ORDER BY run_id DESC
+        """),
     "unlinked": (
         "Board rows that never resolved to a player or game -- the gap in "
         "coverage",

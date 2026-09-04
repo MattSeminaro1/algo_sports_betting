@@ -33,7 +33,8 @@ or hand them to Python.
 
 from __future__ import annotations
 
-from shared import boardstore, db, identity, linestore, outcomestore  # noqa: F401
+from shared import (boardstore, db, identity, linestore,  # noqa: F401
+                    outcomestore, runlog)
 
 # Imported above purely for their side effect: each module registers its
 # tables, and a view over a table that does not exist yet fails to create.
@@ -117,6 +118,34 @@ SELECT b.projection_id, b.league, b.player, b.player_id, b.team, b.stat,
 FROM board b
 WHERE b.start_time > strftime('%Y-%m-%dT%H:%M:%SZ', 'now');
 
+-- Job executions, readable. A 'running' row older than an hour is a job that
+-- was killed mid-flight -- reboot, closed lid, OOM -- and nothing else in the
+-- system notices those, because the job never got far enough to complain.
+CREATE VIEW IF NOT EXISTS v_runs AS
+SELECT run_id, job, host, status,
+       datetime(started_ts, 'unixepoch', 'localtime') AS started,
+       ROUND(duration_s, 2)                           AS seconds,
+       error,
+       metrics,
+       ROUND((strftime('%s','now') - started_ts) / 3600.0, 1) AS age_h
+FROM runs;
+
+-- Per job over the last fortnight: does it run, does it fail, is it slowing
+-- down. p50 and max rather than a mean, because one retrying scrape drags an
+-- average somewhere no individual run has ever been.
+CREATE VIEW IF NOT EXISTS v_job_health AS
+SELECT job,
+       COUNT(*)                                        AS runs,
+       SUM(status = 'failed')                          AS failures,
+       SUM(status = 'running')                         AS orphans,
+       ROUND(AVG(duration_s), 2)                       AS mean_s,
+       ROUND(MAX(duration_s), 2)                       AS max_s,
+       datetime(MAX(started_ts), 'unixepoch', 'localtime') AS last_run,
+       ROUND((strftime('%s','now') - MAX(started_ts)) / 3600.0, 1) AS age_h
+FROM runs
+WHERE started_ts >= strftime('%s','now') - 14*86400
+GROUP BY job;
+
 -- One row per slate date: how much was collected and how much was gradeable.
 CREATE VIEW IF NOT EXISTS v_coverage_by_date AS
 SELECT game_date,
@@ -139,4 +168,6 @@ VIEWS = {
     "v_games": "game_id -> readable matchup and date",
     "v_board_open": "board rows whose games have not started yet",
     "v_coverage_by_date": "legs, games and over-rate per slate date",
+    "v_runs": "every job execution: duration, status, metrics",
+    "v_job_health": "per job over 14d: runs, failures, orphans, timing",
 }

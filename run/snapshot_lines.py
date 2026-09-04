@@ -137,6 +137,8 @@ def run(path: Path | None = None, date: str | None = None,
             print(f"  game unresolved         : {diag['no_game']:,} "
                   f"(run sync_games, or a doubleheader)")
 
+    from shared import runlog
+
     if dry_run:
         return {"written": 0, "would_write": len(rows), **diag}
 
@@ -147,7 +149,16 @@ def run(path: Path | None = None, date: str | None = None,
         taken = path.stat().st_mtime
     except OSError:
         taken = None
-    res = linestore.record_many(rows, observed_ts=taken)
+    with runlog.track("snapshot_lines") as run:
+        res = linestore.record_many(rows, observed_ts=taken)
+        s = linestore.stats()
+        # `frozen` is THE number to watch. linestore refuses a quote taken
+        # after first pitch, so a job that drifts later stores nothing while
+        # exiting 0 -- and frozen climbing to match `read` is the only place
+        # that shows up.
+        run.update(slate=d, **diag, written=res["written"],
+                   frozen=res["frozen"], lines_total=s["lines"],
+                   line_matched=s["line_matched"])
     if verbose:
         print(f"  stored {res['written']:,}"
               + (f", {res['frozen']:,} refused (game already started)"

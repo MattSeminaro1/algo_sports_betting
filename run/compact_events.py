@@ -179,6 +179,18 @@ def _drop(path: Path, res: dict) -> dict:
 
 def run(root: Path | None = None, keep_days: int = 1,
         dry_run: bool = False, verbose: bool = True) -> dict:
+    from shared import runlog
+
+    with runlog.track("compact_events") as _run:
+        res = _run_inner(root, keep_days, dry_run, verbose)
+        _run.update(dry_run=dry_run, **res,
+                    ratio=round(res["before"] / res["after"], 2)
+                    if res["after"] else None)
+    return res
+
+
+def _run_inner(root: Path | None, keep_days: int,
+               dry_run: bool, verbose: bool) -> dict:
     todo = candidates(root, keep_days)
     total_before = total_after = 0
     done = failed = 0
