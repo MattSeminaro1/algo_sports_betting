@@ -87,7 +87,16 @@ $Jobs = @(
      Cmd  = Join-Path $Root ".venv\Scripts\python.exe"
      Arg  = "-m run.settle_outcomes --days 2"
      At   = "10:20"
-     Desc = "Records actual stat values from final box scores -- the ground truth every hit rate is measured against" }
+     Desc = "Records actual stat values from final box scores -- the ground truth every hit rate is measured against" },
+  # 17:10, right after the 17:00 scan writes matched_latest.jsonl and while the
+  # games are still ahead. linestore REFUSES a quote taken after first pitch,
+  # so a run scheduled later stores nothing at all rather than storing
+  # something contaminated -- watch the `frozen` count if this ever moves.
+  @{ Name = "algo - snapshot lines"
+     Cmd  = Join-Path $Root ".venv\Scripts\python.exe"
+     Arg  = "-m run.snapshot_lines"
+     At   = "17:10"
+     Desc = "Retains the book consensus before the next run overwrites matched_latest.jsonl" }
 )
 
 if ($Remove) {

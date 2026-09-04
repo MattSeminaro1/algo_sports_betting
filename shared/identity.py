@@ -567,6 +567,35 @@ def link_game(source: str, source_id: str, league: str, commence_time,
     return best
 
 
+def game_for_team(league: str, team_id: str, date: str) -> str | None:
+    """The game this team played on this LOCAL date, or None if not exactly one.
+
+    For sources that identify a player's game only by his team and the day --
+    matched book quotes carry `player_team` and nothing else. Returns None on a
+    doubleheader rather than picking, since "the Cubs on Tuesday" genuinely
+    does not say which game.
+
+    The date is compared in local time because that is how a slate is named;
+    games are stored in UTC, where a 19:05 Eastern start is already tomorrow.
+    """
+    league = (league or "").strip().upper()
+    if not league or not team_id or not date:
+        return None
+    hits = []
+    for r in db.connect().execute(
+            """SELECT game_id, commence_time FROM games
+               WHERE league=? AND (home_team_id=? OR away_team_id=?)""",
+            (league, team_id, team_id)):
+        ts = _epoch(r["commence_time"])
+        if ts is None:
+            continue
+        local = datetime.datetime.fromtimestamp(
+            ts, datetime.timezone.utc).astimezone().date().isoformat()
+        if local == date:
+            hits.append(r["game_id"])
+    return hits[0] if len(hits) == 1 else None
+
+
 def game_id_for(source: str, source_id: str) -> str | None:
     """Pure lookup: the id this source's key maps to, or None. Never creates."""
     r = db.connect().execute(

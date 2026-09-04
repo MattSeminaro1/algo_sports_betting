@@ -92,6 +92,109 @@ def _line(label: str, b: dict, p0: float | None, min_n: int,
     return s
 
 
+CALIBRATION_BUCKETS = ((0.0, 0.35), (0.35, 0.45), (0.45, 0.55),
+                       (0.55, 0.65), (0.65, 1.0))
+
+# Distinct GAMES, not legs, before a calibration gap is treated as a finding.
+# Nine hitters in one low-scoring game miss together; the legs are not
+# independent trials, and a z computed as though they were invents confidence
+# out of correlation. 30 games is roughly two slates.
+MIN_GAMES_FOR_CALIBRATION = 30
+
+
+def _book_section(min_n: int) -> list[str]:
+    """Are the sportsbooks calibrated, and does PrizePicks disagree usefully?
+
+    Everything downstream rests on the first question. The project's thesis is
+    that a devigged book line is close to a true probability and a PrizePicks
+    line that differs from it is an edge -- which is worth nothing if the books
+    are not actually calibrated. This measures it instead of assuming it.
+    """
+    from shared import linestore
+
+    rows = linestore.graded_lines()
+    L: list[str] = []
+    if not rows:
+        s = linestore.stats()
+        L.append("== BOOK CALIBRATION ==")
+        if not s["lines"]:
+            L.append("  No closing lines stored yet. Run, before first pitch:")
+            L.append("    python -m run.snapshot_lines")
+        else:
+            L.append(f"  {s['lines']:,} closing lines held, none yet joined to "
+                     f"a settled outcome.")
+            L.append("  Settle the slate: python -m run.settle_outcomes")
+        L.append("")
+        return L
+
+    # GAMES, not legs, is the sample size that matters. Nine hitters in one
+    # low-scoring game all miss together, so 112 legs off a single game is one
+    # observation wearing a large n. Reporting a z on it was wrong in the
+    # direction that manufactures findings, which is the direction that costs
+    # money -- and this project already has a module devoted to that
+    # correlation, so the report has no excuse for ignoring it.
+    n_games = len({r["game_id"] for r in rows})
+    L.append(f"== BOOK CALIBRATION ==  ({len(rows):,} closing lines across "
+             f"{n_games} game(s))")
+    trust = n_games >= MIN_GAMES_FOR_CALIBRATION
+    if not trust:
+        L.append(f"  ** {n_games} game(s) is not a sample. Legs within one game "
+                 f"are correlated,")
+        L.append(f"     so the effective n here is nearer {n_games} than "
+                 f"{len(rows):,}. Shown, not judged;")
+        L.append(f"     needs {MIN_GAMES_FOR_CALIBRATION}+ games. It fills in "
+                 f"on its own once snapshot_lines runs daily. **")
+    L.append(f"  {'book says':<14} {'actual':>8} {'n':>7}   {'gap':>7}")
+    brier = 0.0
+    for lo, hi in CALIBRATION_BUCKETS:
+        bucket = [r for r in rows if lo <= r["fair_prob_over"] < hi]
+        if not bucket:
+            continue
+        pred = sum(r["fair_prob_over"] for r in bucket) / len(bucket)
+        hits = sum(1 for r in bucket
+                   if outcome(r["value"], r["book_line"], "over") == "win")
+        act = hits / len(bucket)
+        flag = "  <<<" if (trust and len(bucket) >= min_n
+                           and abs(_z(hits, len(bucket), pred)) >= 2.0) else ""
+        L.append(f"  {lo:.2f}-{hi:.2f} ({pred:.0%})".ljust(16)
+                 + f"{act:8.1%} {len(bucket):7,}   {act - pred:+7.1%}{flag}")
+    for r in rows:
+        won = outcome(r["value"], r["book_line"], "over") == "win"
+        brier += (r["fair_prob_over"] - (1.0 if won else 0.0)) ** 2
+    L.append(f"  Brier {brier / len(rows):.4f}  "
+             f"(0.25 = always saying 50%; lower is better)")
+    if trust:
+        L.append("  Small, unsigned gaps across buckets mean the books are")
+        L.append("  calibrated and their probability can be treated as truth.")
+    L.append("")
+
+    # The edge test, and the one that needs the OPPOSITE filter: where the book
+    # priced a different line than PrizePicks, whose side did the result land on?
+    disagree = [r for r in linestore.graded_lines(line_matched_only=False)
+                if r["pp_line"] is not None and r["book_line"] is not None
+                and abs(r["pp_line"] - r["book_line"]) > 1e-9]
+    L.append(f"== PRIZEPICKS vs BOOK ==  ({len(disagree):,} lines differ of "
+             f"{len(rows):,})")
+    if disagree:
+        # PrizePicks above the book's line makes the UNDER the value side, and
+        # vice versa. Grade the side the disagreement points at.
+        hits = 0
+        for r in disagree:
+            side = "under" if r["pp_line"] > r["book_line"] else "over"
+            if outcome(r["value"], r["pp_line"], side) == "win":
+                hits += 1
+        rate = hits / len(disagree)
+        dg = len({r["game_id"] for r in disagree})
+        L.append(f"  taking the side the book implies: {rate:.1%} "
+                 f"(n={len(disagree):,} legs across {dg} game(s))")
+        L.append("  Note this is a per-leg rate, not EV: most of these are")
+        L.append("  demon/goblin rungs whose multiplier is not in the feed.")
+    else:
+        L.append("  No line disagreements in the sample yet.")
+    L.append("")
+    return L
+
+
 def report(min_n: int = 200, top: int = 12) -> str:
     legs = outcomestore.graded_legs(limit=2_000_000)
     L: list[str] = []
@@ -165,6 +268,8 @@ def report(min_n: int = 200, top: int = 12) -> str:
         L.append("  lifts measured ~1.2x, nowhere near closing these gaps.")
         L.append("")
 
+    L.extend(_book_section(min_n))
+
     L.append("== READING THIS ==")
     L.append("  '<<<' marks 2-sigma deviations with enough sample to mean it.")
     L.append("  A standard stat under 50% over means the UNDER is the side.")
@@ -187,4 +292,6 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
 
