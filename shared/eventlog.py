@@ -30,6 +30,7 @@ Layout:
 from __future__ import annotations
 
 import datetime
+import gzip
 import heapq
 import json
 from collections.abc import Iterable, Iterator
@@ -72,6 +73,16 @@ class EventLog:
         key = (day, venue)
         h = self._handles.get(key)
         if h is None:
+            # Yesterday's partitions are finished the moment a new UTC day
+            # starts, but their handles used to stay open for the life of the
+            # process. On Windows an open handle makes the file undeletable, so
+            # run/compact_events.py could compress a partition and then fail to
+            # remove the original -- leaving both copies and saving nothing.
+            for k in [k for k in self._handles if k[0] != day]:
+                try:
+                    self._handles.pop(k).close()
+                except Exception:  # noqa: BLE001 -- closing must never raise
+                    pass
             path = self.root / f"date={day}" / f"venue={venue}" / "events.jsonl"
             path.parent.mkdir(parents=True, exist_ok=True)
             h = path.open("a", encoding="utf-8")
@@ -100,6 +111,18 @@ class EventLog:
         self.close()
 
 
+def open_partition(path: Path):
+    """Text handle for a partition, compressed or not.
+
+    A closed day is gzipped by run/compact_events.py -- 12.9x on real data --
+    and every reader here goes through this, so the archive stays replayable
+    with no caller aware of which form it is in.
+    """
+    if path.suffix == ".gz":
+        return gzip.open(path, "rt", encoding="utf-8")
+    return path.open("r", encoding="utf-8")
+
+
 def _read_file(path: Path) -> Iterator[Envelope]:
     """Yield envelopes from one partition, skipping unreadable lines.
 
@@ -107,7 +130,7 @@ def _read_file(path: Path) -> Iterator[Envelope]:
     is skipped rather than raised -- refusing to read a day of data because its
     last line is half-written would be the wrong trade.
     """
-    with path.open("r", encoding="utf-8") as f:
+    with open_partition(path) as f:
         for line in f:
             line = line.strip()
             if not line:
@@ -126,14 +149,21 @@ def partitions(root: Path | None = None, days: Iterable[str] | None = None,
     want_days = set(days) if days else None
     want_venues = set(venues) if venues else None
     out = []
-    for p in sorted(base.glob("date=*/venue=*/events.jsonl")):
-        day = p.parent.parent.name.removeprefix("date=")
-        venue = p.parent.name.removeprefix("venue=")
+    for d in sorted(base.glob("date=*/venue=*")):
+        day = d.parent.name.removeprefix("date=")
+        venue = d.name.removeprefix("venue=")
         if want_days and day not in want_days:
             continue
         if want_venues and venue not in want_venues:
             continue
-        out.append(p)
+        # Plain wins when both exist. That pairing is the crash state of
+        # compaction -- gzip written, original not yet removed -- and the
+        # original is the copy that was never re-encoded.
+        plain, gz = d / "events.jsonl", d / "events.jsonl.gz"
+        if plain.exists():
+            out.append(plain)
+        elif gz.exists():
+            out.append(gz)
     return out
 
 

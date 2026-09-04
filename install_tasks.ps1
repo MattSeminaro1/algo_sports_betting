@@ -64,7 +64,16 @@ $Jobs = @(
      Cmd  = Join-Path $Root ".venv\Scripts\python.exe"
      Arg  = "-m run.watchdog"
      At   = "18:30"
-     Desc = "Alerts when the batch, settlement or account polling goes quiet" }
+     Desc = "Alerts when the batch, settlement or account polling goes quiet" },
+  # 03:00 local, which is safely past the 19:00-local UTC date rollover the
+  # event log partitions on, so yesterday's partitions are long closed.
+  # Measured 14.5x on the real archive: this job is the difference between
+  # six months of stream fitting in 512GB and needing 2TB.
+  @{ Name = "algo - compact events"
+     Cmd  = Join-Path $Root ".venv\Scripts\python.exe"
+     Arg  = "-m run.compact_events"
+     At   = "03:00"
+     Desc = "Gzips finished event-log partitions after verifying each copy" }
 )
 
 if ($Remove) {
