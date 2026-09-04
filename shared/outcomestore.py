@@ -183,14 +183,15 @@ def disagreements(tolerance: float = 0.0) -> list[dict]:
 # looks brilliant in testing and loses money in production, and the failure is
 # invisible because the arithmetic is all correct.
 GRADED_LEGS_SQL = """
-SELECT b.projection_id, b.player, b.league, b.stat, b.stat_key, b.line,
-       b.tier, o.value, o.source, g.commence_time, b.updated
+SELECT b.projection_id, b.player, b.player_id, b.league, b.stat, b.stat_key,
+       b.line, b.tier, o.value, o.source, g.commence_time, b.updated
 FROM board b
-JOIN player_alias pa ON pa.source='prizepicks' AND pa.league=b.league
-                    AND pa.source_key = b.player_key
-JOIN outcomes o ON o.player_id = pa.player_id AND o.stat_key = b.stat_key
-JOIN games g ON g.game_id = o.game_id
-WHERE b.updated < strftime('%s', g.commence_time)
+JOIN outcomes o ON o.player_id = b.player_id
+               AND o.game_id  = b.game_id
+               AND o.stat_key = b.stat_key
+JOIN games g ON g.game_id = b.game_id
+WHERE b.player_id IS NOT NULL AND b.game_id IS NOT NULL
+  AND b.updated < CAST(strftime('%s', g.commence_time) AS REAL)
 """
 
 

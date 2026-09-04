@@ -325,39 +325,14 @@ def resolve_team(source: str, league: str, name: str | None = None,
             con.commit()
             return tid
 
-        tid = None
-        if ak:
-            row = con.execute(
-                "SELECT team_id FROM teams WHERE league=? AND abbr_key=?",
-                (league, ak)).fetchone()
-            tid = row["team_id"] if row else None
-
-        if tid is None and words:
-            # Word-suffix rather than an indexed equality: "White Sox" has to
-            # find "Chicago White Sox" without also finding "Boston Red Sox".
-            # A league is tens of teams, so the scan is free.
-            hits = [r["team_id"] for r in con.execute(
-                "SELECT team_id, name_norm FROM teams WHERE league=?",
-                (league,))
-                if suffix_compatible(words, norm_words(r["name_norm"]))]
-            if len(hits) > 1:
-                # Genuinely ambiguous -- a bare "Sox" against two Sox teams.
-                # Same rule as players: record it, never pick one.
-                _record_conflict(con, "team", source, key, name or "", league,
-                                 "", hits)
-                con.commit()
-                return None
-            tid = hits[0] if hits else None
-
-        if tid is None and maybe_abbr:
-            # It read as a name and matched nothing; try it as an abbreviation.
-            # "CHC" only finds Chicago once some other source has supplied the
-            # abbreviation alongside the full name -- which a PrizePicks row,
-            # carrying both fields, does on the first scrape.
-            row = con.execute(
-                "SELECT team_id FROM teams WHERE league=? AND abbr_key=?",
-                (league, maybe_abbr)).fetchone()
-            tid = row["team_id"] if row else None
+        tid, ambiguous = _match_team(con, league, ak, words, maybe_abbr)
+        if ambiguous:
+            # Genuinely ambiguous -- a bare "Sox" against two Sox teams.
+            # Same rule as players: record it, never pick one.
+            _record_conflict(con, "team", source, key, name or "", league,
+                             "", ambiguous)
+            con.commit()
+            return None
 
         if tid is not None:
             _learn_team(con, tid, name, ak, words)
@@ -371,6 +346,61 @@ def resolve_team(source: str, league: str, name: str | None = None,
         con.execute("INSERT OR REPLACE INTO team_alias VALUES(?,?,?,?,?)",
                     (source, league, key, tid, time.time()))
         con.commit()
+    return tid
+
+
+def _match_team(con, league: str, ak: str, words: list[str],
+                maybe_abbr: str = "") -> tuple[str | None, list[str]]:
+    """(team_id, ambiguous_candidates). Pure lookup -- creates nothing."""
+    if ak:
+        row = con.execute(
+            "SELECT team_id FROM teams WHERE league=? AND abbr_key=?",
+            (league, ak)).fetchone()
+        if row:
+            return row["team_id"], []
+
+    if words:
+        # Word-suffix rather than an indexed equality: "White Sox" has to find
+        # "Chicago White Sox" without also finding "Boston Red Sox". A league
+        # is tens of teams, so the scan is free.
+        hits = [r["team_id"] for r in con.execute(
+            "SELECT team_id, name_norm FROM teams WHERE league=?", (league,))
+            if suffix_compatible(words, norm_words(r["name_norm"]))]
+        if len(hits) > 1:
+            return None, hits
+        if hits:
+            return hits[0], []
+
+    if maybe_abbr:
+        # It read as a name and matched nothing; try it as an abbreviation.
+        # "CHC" only finds Chicago once some source has supplied the
+        # abbreviation alongside the full name -- which a PrizePicks row,
+        # carrying player_team AND player_team_name, does on every scrape.
+        row = con.execute(
+            "SELECT team_id FROM teams WHERE league=? AND abbr_key=?",
+            (league, maybe_abbr)).fetchone()
+        if row:
+            return row["team_id"], []
+
+    return None, []
+
+
+def find_team(league: str, name: str | None = None,
+              abbr: str | None = None) -> str | None:
+    """The team this name/abbr refers to, or None. NEVER creates.
+
+    For callers that must not invent anything -- link_game above. Letting a
+    link create a team is how you end up with `mlb:chc` sitting beside
+    `mlb:chicago_cubs`: one real franchise, two ids, and every join silently
+    splitting between them.
+    """
+    league = (league or "").strip().upper()
+    ak, words = abbr_key(abbr), norm_words(name)
+    maybe_abbr = words[0] if (not ak and not abbr and len(words) == 1
+                              and len(words[0]) <= 4) else ""
+    if not league or (not ak and not words):
+        return None
+    tid, _ambiguous = _match_team(db.connect(), league, ak, words, maybe_abbr)
     return tid
 
 
@@ -470,6 +500,70 @@ def _match_game(con, league: str, home_id: str, away_id: str,
         if gap <= GAME_MATCH_WINDOW_H * 3600 and (best_gap is None
                                                   or gap < best_gap):
             best, best_gap = r["game_id"], gap
+    return best
+
+
+def link_game(source: str, source_id: str, league: str, commence_time,
+              team_a: str, team_b: str,
+              a_abbr: str | None = None, b_abbr: str | None = None) -> str | None:
+    """Attach a source's game key to an EXISTING game, teams in either order.
+
+    For sources that name both teams without saying which is home. A PrizePicks
+    board row carries the player's team and, in `description`, the opponent --
+    and nothing about venue, so `TB` against `NYM` is the same string whoever
+    is hosting.
+
+    Such a source must not CREATE a game: picking an orientation would be a
+    coin flip that becomes a duplicate the moment the real schedule arrives
+    with the other one. So this links or returns None, and games are created
+    only by run/sync_games.py from the league's own schedule.
+
+    None is the honest answer for a board row posted before the schedule was
+    synced, or for a league with no schedule adapter yet. The row still stores;
+    it just carries no game_id until a later scrape links it.
+
+    Teams are LOOKED UP, not resolved: a link that creates is how `mlb:chc`
+    ends up beside `mlb:chicago_cubs`. An opponent reaches us as a bare
+    abbreviation ("MIA" in `description`), so it can only be found once some
+    row has taught the crosswalk that pairing -- which any Marlins player's row
+    does, carrying player_team and player_team_name together.
+    """
+    league = (league or "").strip().upper()
+    iso = _iso(commence_time)
+    a = find_team(league, team_a, a_abbr)
+    b = find_team(league, team_b, b_abbr)
+    want = _epoch(iso)
+    if not league or not a or not b or want is None:
+        return None
+
+    con = db.connect()
+    key = str(source_id)
+    with db.write_lock:
+        hit = con.execute(
+            "SELECT game_id FROM game_alias WHERE source=? AND source_id=?",
+            (source, key)).fetchone()
+        if hit:
+            return hit["game_id"]
+
+        rows = con.execute(
+            """SELECT game_id, commence_time FROM games
+               WHERE league=? AND ((home_team_id=? AND away_team_id=?)
+                                OR (home_team_id=? AND away_team_id=?))""",
+            (league, a, b, b, a)).fetchall()
+        best, best_gap = None, None
+        for r in rows:
+            got = _epoch(r["commence_time"])
+            if got is None:
+                continue
+            gap = abs(got - want)
+            if gap <= GAME_MATCH_WINDOW_H * 3600 and (best_gap is None
+                                                      or gap < best_gap):
+                best, best_gap = r["game_id"], gap
+        if best is None:
+            return None
+        con.execute("INSERT OR REPLACE INTO game_alias VALUES(?,?,?,?)",
+                    (source, key, best, time.time()))
+        con.commit()
     return best
 
 

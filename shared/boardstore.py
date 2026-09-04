@@ -60,7 +60,15 @@ CREATE TABLE IF NOT EXISTS board(
     start_time    TEXT,
     is_promo      INTEGER,
     source        TEXT,
-    updated       REAL
+    updated       REAL,
+    -- Resolved once, here, so every downstream join is exact. NULL is allowed
+    -- and normal: an ambiguous player, or a game whose schedule has not been
+    -- synced yet. A NULL is a row that will not be graded; a WRONG id is a row
+    -- graded against someone else, which nothing downstream could detect.
+    -- New columns go at the END so db.ensure_column and CREATE TABLE agree on
+    -- ordering for the positional INSERT below.
+    player_id     TEXT,
+    game_id       TEXT
 );
 -- Every lookup is by player and stat; the line then picks among the rows,
 -- which is why it is the third column rather than a separate index.
@@ -70,6 +78,12 @@ CREATE INDEX IF NOT EXISTS ix_board_updated ON board(updated);
 """
 
 db.register(_SCHEMA)
+# Live tables predate these columns; the schema above only describes a fresh
+# database. See db.ensure_column.
+db.ensure_column("board", "player_id", "TEXT")
+db.ensure_column("board", "game_id", "TEXT")
+db.connect().execute(
+    "CREATE INDEX IF NOT EXISTS ix_board_ids ON board(player_id, game_id)")
 
 # Connection handling, the PRAGMAs and the write lock moved to shared/db.py
 # when quotes became the second table in this file. The reasoning that was here
@@ -82,7 +96,62 @@ def _connect() -> sqlite3.Connection:
     return db.connect()
 
 
-def _row_tuple(r: dict, source: str) -> tuple | None:
+def _resolve_all(rows: list[dict]) -> dict:
+    """{projection_id: (player_id, game_id)} for a batch, in two passes.
+
+    TWO PASSES, AND THE ORDER MATTERS. A board row names the player's team with
+    BOTH signals (player_team "MIA", player_team_name "Marlins") but names the
+    opponent with only an abbreviation (`description` = "MIA"). So an
+    abbreviation is findable only after some row has taught the crosswalk that
+    pairing.
+
+    Pass 1 resolves every player, which teaches every team on the slate. Pass 2
+    then links games, by which point both sides of every matchup are known. Done
+    in one pass instead, a Cubs row processed before any Marlins row could not
+    find "MIA", and roughly half the board would go unlinked until the next
+    scrape.
+
+    Combo rows ("Justin Hagenman + Griffin Jax") resolve to no player: they
+    name two people, so there is no single id they belong to.
+    """
+    from shared import identity
+
+    players: dict[str, str | None] = {}
+    for r in rows:
+        pid = r.get("projection_id")
+        player = r.get("player_display_name") or r.get("player")
+        if pid is None or not player or r.get("player_combo"):
+            continue
+        players[str(pid)] = identity.resolve_player(
+            "prizepicks", player, r.get("league"),
+            team=r.get("player_team_name"), team_abbr=r.get("player_team"))
+
+    out: dict[str, tuple] = {}
+    for r in rows:
+        pid = r.get("projection_id")
+        if pid is None:
+            continue
+        pid = str(pid)
+        game_id = None
+        pp_game, opponent = r.get("game_id"), r.get("description")
+        team = r.get("player_team") or r.get("team")
+        start = r.get("start_time")
+        if opponent and team and start:
+            # PrizePicks puts a game_id on every projection, but boards scraped
+            # before parse.py kept it have none, and not every league carries
+            # one. The fallback is the matchup and start time with the two
+            # teams SORTED -- both sides' rows then produce one key, so a Cubs
+            # row and a Marlins row alias to the same game rather than two.
+            key = str(pp_game) if pp_game else "{}/{}:{}".format(
+                *sorted((str(team), str(opponent))), start)
+            game_id = identity.link_game(
+                "prizepicks", key, r.get("league"), start, team, opponent)
+        out[pid] = (players.get(pid), game_id)
+    return out
+
+
+def _row_tuple(r: dict, source: str, ids: tuple = (None, None),
+               observed_ts: float | None = None) -> tuple | None:
     """Flatten one board row. Returns None for rows we cannot key on."""
     pid = r.get("projection_id")
     player = r.get("player_display_name") or r.get("player")
@@ -96,19 +165,40 @@ def _row_tuple(r: dict, source: str) -> tuple | None:
         r.get("league"), stat, str(stat).strip().lower(), float(line),
         r.get("tier") or r.get("odds_type") or "standard",
         r.get("status"), r.get("start_time"),
-        1 if r.get("is_promo") else 0, source, time.time(),
+        1 if r.get("is_promo") else 0, source,
+        time.time() if observed_ts is None else float(observed_ts),
+        ids[0], ids[1],
     )
 
 
-def upsert(rows, source: str = "live") -> int:
-    """Insert or update board rows. Returns how many were written."""
-    vals = [t for t in (_row_tuple(r, source) for r in rows) if t]
+def upsert(rows, source: str = "live", observed_ts: float | None = None) -> int:
+    """Insert or update board rows. Returns how many were written.
+
+    `observed_ts` is WHEN THIS BOARD WAS SEEN, defaulting to now. It exists for
+    backfill: importing a snapshot captured last Tuesday must stamp it last
+    Tuesday, because `updated` is what every lookahead guard compares against.
+    Stamped with now, a historical board claims we knew Tuesday's lines today
+    -- which reads as knowing them AFTER the games, so the whole import
+    silently grades to nothing (or, with the guard removed, to everything).
+    """
+    rows = list(rows)
+    try:
+        ids = _resolve_all(rows)
+    except Exception:  # noqa: BLE001
+        # Identity is an enrichment, not a gate. A resolver fault must never
+        # cost a board row: the row is what pricing runs on, and the link can
+        # be made on any later scrape.
+        ids = {}
+    vals = [t for t in (_row_tuple(r, source,
+                                   ids.get(str(r.get("projection_id")),
+                                           (None, None)), observed_ts)
+                        for r in rows) if t]
     if not vals:
         return 0
     con = _connect()
     with _write_lock:
         con.executemany(
-            """INSERT INTO board VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """INSERT INTO board VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                ON CONFLICT(projection_id) DO UPDATE SET
                  player=excluded.player, player_key=excluded.player_key,
                  team=excluded.team, league=excluded.league,
@@ -116,7 +206,12 @@ def upsert(rows, source: str = "live") -> int:
                  line=excluded.line, tier=excluded.tier,
                  status=excluded.status, start_time=excluded.start_time,
                  is_promo=excluded.is_promo, source=excluded.source,
-                 updated=excluded.updated""",
+                 updated=excluded.updated,
+                 -- COALESCE, not overwrite: a later scrape that could not
+                 -- resolve (schedule not synced yet, resolver hiccup) must not
+                 -- erase an id an earlier one established.
+                 player_id=COALESCE(excluded.player_id, board.player_id),
+                 game_id=COALESCE(excluded.game_id, board.game_id)""",
             vals)
         con.commit()
     return len(vals)
@@ -157,12 +252,25 @@ def stats_for(player: str, line: float | None = None) -> set[str]:
     return {r["stat"] for r in q.fetchall() if r["stat"]}
 
 
-def import_jsonl(path: Path, source: str) -> int:
-    """Load a board file into the store. Used for the daily scrape output."""
+def import_jsonl(path: Path, source: str,
+                 observed_ts: float | None = None) -> int:
+    """Load a board file into the store. Used for the daily scrape output.
+
+    Defaults `observed_ts` to the FILE'S MTIME rather than now: that is when
+    the board was actually captured, and it is the only honest answer when
+    replaying a snapshot from data/raw. Re-importing last week's board with
+    today's timestamp would claim we saw those lines after the games they
+    describe had already finished.
+    """
     try:
         text = path.read_text(encoding="utf-8")
     except OSError:
         return 0
+    if observed_ts is None:
+        try:
+            observed_ts = path.stat().st_mtime
+        except OSError:
+            observed_ts = None
     rows = []
     for line in text.splitlines():
         if not line.strip():
@@ -171,7 +279,7 @@ def import_jsonl(path: Path, source: str) -> int:
             rows.append(json.loads(line))
         except json.JSONDecodeError:
             continue
-    return upsert(rows, source)
+    return upsert(rows, source, observed_ts=observed_ts)
 
 
 def stats() -> dict:

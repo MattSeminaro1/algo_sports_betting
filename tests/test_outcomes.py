@@ -306,17 +306,12 @@ class TestSettleDateOnlyTakesFinals:
 
 
 class TestLookaheadDiscipline:
-    def test_the_graded_join_excludes_rows_priced_after_first_pitch(self):
-        """The clause every backtest forgets.
+    """The behaviour lives in tests/test_board_identity.py::TestGradedLegs,
+    which wires a real board row to a real outcome and moves the clock. What
+    this file still owns is the degenerate case: outcomes with no board."""
 
-        A board row refreshed DURING a game is priced against an outcome that
-        has already happened. The model then looks brilliant in testing and
-        loses money live, and the arithmetic is correct the whole way.
-        """
-        assert "b.updated < strftime" in outcomestore.GRADED_LEGS_SQL
-        assert "commence_time" in outcomestore.GRADED_LEGS_SQL
-
-    def test_it_returns_nothing_before_the_board_carries_ids(self):
-        """Correct answer rather than a wrong one, until boardstore is wired."""
+    def test_an_outcome_with_no_board_row_grades_to_nothing(self):
+        """No line was ever offered on it, so there is nothing to grade --
+        an empty result rather than an unbounded join."""
         record(G, P, "hits", 2.0, "mlb_statsapi")
         assert outcomestore.graded_legs() == []
