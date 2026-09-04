@@ -4,6 +4,14 @@ Three capabilities, one shared brain. Every one of them reduces to the same
 question — *what is this actually worth, and what is the market charging?* —
 so the probability machinery is shared and only the venue differs.
 
+> **Start here: [`docs/PIPELINE.md`](docs/PIPELINE.md)** — how a line becomes a
+> graded result, why the five jobs run in the order they do, and the two rules
+> (*store the value not the verdict*; *resolve identity once, on write*) that
+> everything else depends on. Read it before changing anything that writes to
+> `board.db`.
+>
+> `python -m run.measure` is the report that answers "was any of this right".
+
 ## Layout
 
 ```
@@ -13,6 +21,20 @@ shared/            <- USED BY EVERYTHING. Never imports the other two.
   names.py           player-name normalization + fuzzy matching
   quotes.py          BookLine: one book's two-sided quote at one point
   feeds/             live price sources (parlayapi.py, oddsapi.py)
+  db.py              one SQLite file (data/board.db), one connection per thread
+  identity.py        stable ids for teams/games/players -- REFUSES to guess
+  boardstore.py      the PrizePicks board, carrying identity ids
+  linestore.py       closing book lines, frozen at first pitch
+  outcomestore.py    what actually happened: the VALUE, never a verdict
+  eventlog.py        append-only tick history (gzipped by run.compact_events)
+
+run/               <- the jobs. See docs/PIPELINE.md for the ORDER.
+  sync_games.py      MLB schedule -> games (the only creator of a game)
+  snapshot_lines.py  retains the book consensus BEFORE first pitch
+  settle_outcomes.py final box scores -> outcomes
+  measure.py         hit rates, book calibration, EV inversion
+  backfill.py        rebuilds all of it from data/raw
+  watchdog.py        notices when any of the above goes quiet
 
 batch_pickem/      <- CAPABILITY 1: PrizePicks pick'em batches
   daily.py           the 5PM report (entry point: python -m batch_pickem.daily)

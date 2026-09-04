@@ -236,8 +236,48 @@ def check_identity_conflicts() -> dict | None:
     return None
 
 
+# Closing lines are collected once a day and CANNOT be recovered later: the
+# book consensus for a game that has started is gone, and matched_latest.jsonl
+# is overwritten by the next run. Every missed day is a permanent hole in the
+# only dataset that can answer whether the books are calibrated.
+CLOSING_LINES_MAX_H = 30.0
+
+
+def check_closing_lines() -> dict | None:
+    """Is the book consensus still being retained?
+
+    The failure this exists for is silent and total: linestore REFUSES a quote
+    taken after first pitch, so a snapshot job that drifts past the games
+    stores nothing at all while exiting 0 every night. Nothing else in the
+    system would notice, and the loss is unrecoverable.
+    """
+    from shared import db, linestore
+
+    s = linestore.stats()
+    if not s["lines"]:
+        return {"issue": "closing_lines_missing", "action": "none",
+                "title": "No closing lines retained",
+                "body": "closing_lines is empty, so the book consensus is "
+                        "still being overwritten daily. Run, BEFORE first "
+                        "pitch: python -m run.snapshot_lines"}
+    row = db.connect().execute(
+        "SELECT MAX(observed_ts) FROM closing_lines").fetchone()
+    age = (time.time() - (row[0] or 0)) / 3600.0
+    if age > CLOSING_LINES_MAX_H:
+        return {"issue": "closing_lines_stale", "action": "none",
+                "title": f"Closing lines {age/24:.1f} days stale",
+                "body": (f"Last retained {age:.0f}h ago (limit "
+                         f"{CLOSING_LINES_MAX_H:.0f}h). A missed day cannot be "
+                         f"recovered -- the pre-game consensus is gone once the "
+                         f"game starts and matched_latest.jsonl is overwritten. "
+                         f"Check the 17:10 'algo - snapshot lines' task runs "
+                         f"BEFORE the games.")}
+    return None
+
+
 CHECKS = (check_task_ran, check_board, check_settlement, check_credits,
-          check_account, check_outcomes, check_identity_conflicts)
+          check_account, check_outcomes, check_identity_conflicts,
+          check_closing_lines)
 
 
 def run_checks() -> list[dict]:
