@@ -106,7 +106,19 @@ $Jobs = @(
      Cmd  = Join-Path $Root ".venv\Scripts\python.exe"
      Arg  = "-m run.digest --push"
      At   = "10:30"
-     Desc = "Daily push: archive growth, tier rates, job health, anything wrong" }
+     Desc = "Daily push: archive growth, tier rates, job health, anything wrong" },
+  # 04:00, after compaction and before anything writes. No-ops with a clear
+  # message until "backup_path" is set in config.local.json, so registering it
+  # ahead of having a drive costs nothing.
+  #
+  # data/raw is the most irreplaceable thing on this machine: each file is one
+  # scrape of a board that no longer exists, and PrizePicks serves no history.
+  # board.db is merely painful -- run.backfill rebuilds it from raw.
+  @{ Name = "algo - backup"
+     Cmd  = Join-Path $Root ".venv\Scripts\python.exe"
+     Arg  = "-m run.backup"
+     At   = "04:00"
+     Desc = "Verified copy of raw payloads, the event log and the database" }
 )
 
 if ($Remove) {

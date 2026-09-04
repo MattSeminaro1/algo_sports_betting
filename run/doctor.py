@@ -323,7 +323,7 @@ def check_raw_snapshots() -> Check:
 EXPECTED_TASKS = ["algo - coverage audit 8AM CT", "algo - account batch",
                   "algo - watchdog", "algo - compact events", "algo - sync games",
                   "algo - settle outcomes", "algo - snapshot lines",
-                  "algo - digest"]
+                  "algo - digest", "algo - backup"]
 
 
 def check_scheduled_tasks() -> Check:
@@ -343,6 +343,34 @@ def check_scheduled_tasks() -> Check:
               warn_only=True)
 
 
+BACKUP_MAX_AGE_H = 48.0
+
+
+def check_backup() -> Check:
+    """Does a second copy of the archive exist anywhere?
+
+    Warned rather than failed, because the pipeline runs fine without one --
+    right up until the disk does not. data/raw in particular cannot be
+    re-fetched from anywhere at any price: each file is a scrape of a board
+    that no longer exists.
+    """
+    from run import backup
+
+    if not backup.configured_path():
+        return Check("backup", WARN, "no backup_path configured",
+                     'set "backup_path": "D:\\\\algo_backups" in '
+                     "config.local.json, then: python -m run.backup")
+    latest = backup.latest()
+    if not latest:
+        return Check("backup", WARN, "configured but never run",
+                     "python -m run.backup")
+    stale = latest["age_h"] > BACKUP_MAX_AGE_H
+    return _c("backup", not stale and latest["has_db"],
+              f"{latest['date']}, {latest['age_h']:.0f}h old, "
+              f"db {latest['db_mb']} MB",
+              "python -m run.backup", warn_only=True)
+
+
 def check_git() -> Check:
     exe = shutil.which("git") or str(ROOT / ".tools/mingit/cmd/git.exe")
     ok = Path(exe).exists() if exe else False
@@ -355,7 +383,7 @@ CHECKS = (check_python, check_packages, check_locked_versions,
           check_optional_packages,
           check_playwright_browser, check_disk, check_timezone,
           check_config, check_private_key, check_chrome, check_browser_profile,
-          check_database, check_archive, check_raw_snapshots,
+          check_database, check_archive, check_raw_snapshots, check_backup,
           check_scheduled_tasks, check_git)
 
 
