@@ -8,3 +8,7 @@ pytest>=8.0  # run/agent_daemon gates every unattended commit on tests/
 duckdb>=1.0  # SQL over the gzipped event-log partitions IN PLACE -- no import,
              # no server, no daemon. SQLite cannot read them at all, so this is
              # the only way to query tick history. MIT, embedded, free.
+datasette>=0.65  # the browsing UI for board.db: faceting, filters, permalinked
+             # queries, CSV/JSON export and an API. Replaced a hand-rolled
+             # /analytics page that approximated a subset of this badly.
+             # Apache-2.0, no server to babysit beyond the process itself.

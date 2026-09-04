@@ -44,7 +44,6 @@ const PAGES = [
   {href:"/recommendations", label:"Recommendations"},
   {href:"/performance",  label:"Performance"},
   {href:"/coverage",     label:"Coverage"},
-  {href:"/analytics",    label:"Analytics"},
   {href:"/health",       label:"Health"},
   {href:"/ops",          label:"Ops"},
 ];

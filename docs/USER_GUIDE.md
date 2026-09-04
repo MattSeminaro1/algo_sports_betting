@@ -101,11 +101,21 @@ python -m run.query --events "SELECT venue, COUNT(*) FROM events GROUP BY 1"
 Separate from the database on purpose — it's gigabytes of ticks, not megabytes
 of state.
 
-### From your phone
+### Browsing — Datasette
 
-Open the UI over Tailscale → **Analytics**. Canned analyses are buttons; the
-SQL box is behind them. Tap any view to see its columns. Save queries you use
-often (they live in that browser).
+```powershell
+python -m run.explore     # http://127.0.0.1:8790/board/graded_legs
+```
+
+Runs as a service (`algo - explore`). Point-and-click: facet by tier, league or
+date, filter without writing SQL, export CSV, and permalink any query. All the
+canned analyses above are there too, under **Queries**.
+
+To reach it from your phone (Datasette has no login of its own):
+
+```powershell
+tailscale serve --bg --https=8443 http://127.0.0.1:8790
+```
 
 ---
 
@@ -117,9 +127,11 @@ often (they live in that browser).
 | **Recommendations** | tonight's candidates, with the archive's track record above them |
 | **Performance** | deposits, withdrawals, entries |
 | **Coverage** | PrizePicks leagues → ParlayAPI mapping |
-| **Analytics** | ask the archive anything |
 | **Health** | is it running, working, growing |
 | **Ops** | controls |
+
+Plus **Datasette** on port 8790 for exploring the archive — a separate app, not
+a page in this UI.
 
 ---
 

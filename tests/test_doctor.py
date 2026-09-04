@@ -150,9 +150,12 @@ class TestScheduledTasks:
         text = (doctor.ROOT / "install_tasks.ps1").read_text(encoding="utf-8")
         import re
         declared = set(re.findall(r'Name\s*=\s*"(algo - [^"]+)"', text))
-        # Services (bridge/ui/daemon) are started on demand, not scheduled, so
-        # they are deliberately outside EXPECTED_TASKS.
-        services = {"algo - bridge", "algo - ui", "algo - agent daemon"}
+        # Services are long-running and started on demand rather than on a
+        # schedule, so they are deliberately outside EXPECTED_TASKS -- doctor
+        # checks that the DAILY JOBS are registered, and a service being down
+        # is a different question with a different answer.
+        services = {"algo - bridge", "algo - ui", "algo - agent daemon",
+                    "algo - explore"}
         assert declared - services == set(doctor.EXPECTED_TASKS)
 
     def test_no_task_name_contains_a_colon(self):

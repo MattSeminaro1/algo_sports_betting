@@ -44,7 +44,14 @@ $Tasks = @(
      Desc = "Slip monitor / ops UI, tailnet only" },
   @{ Name = "algo - agent daemon"
      Args = "-m run.agent_daemon"
-     Desc = "Runs instructions sent from the phone, commits and pushes" }
+     Desc = "Runs instructions sent from the phone, commits and pushes" },
+  # Datasette over the archive. Replaced a hand-rolled /analytics page that did
+  # a worse job of the same thing. Binds to localhost -- Datasette ships no
+  # authentication, so reach it the way the rest of this box is reached:
+  #   tailscale serve --bg --https=8443 http://127.0.0.1:8790
+  @{ Name = "algo - explore"
+     Args = "-m run.explore"
+     Desc = "Datasette on 8790: browse, facet, query and export the archive" }
 )
 
 # Scheduled one-shot jobs, as opposed to the long-running services above.
