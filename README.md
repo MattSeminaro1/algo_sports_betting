@@ -4,7 +4,11 @@ Three capabilities, one shared brain. Every one of them reduces to the same
 question — *what is this actually worth, and what is the market charging?* —
 so the probability machinery is shared and only the venue differs.
 
-> **Start here: [`docs/PIPELINE.md`](docs/PIPELINE.md)** — how a line becomes a
+> **Start here: [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md)** — what to type,
+> what the daily jobs do, how to read the digest, and what to do when
+> something breaks.
+>
+> **[`docs/PIPELINE.md`](docs/PIPELINE.md)** — how a line becomes a
 > graded result, why the jobs run in the order they do, and the two rules
 > (*store the value not the verdict*; *resolve identity once, on write*) that
 > everything else depends on. Read it before changing anything that writes to
