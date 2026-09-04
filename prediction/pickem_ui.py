@@ -553,6 +553,220 @@ def preflight() -> dict:
     return res
 
 
+# ---------- recommendations ----------
+#
+# THE BAR IS NOT 50%.
+#
+# A standard leg is a coin flip, but a 3-pick pays 6x, so three coin flips
+# return 6 * 0.5^3 = 0.75 -- a 25% loss. The probability a leg must clear to
+# make a 3-pick breakeven is (1/6)^(1/3) = 55.03%, and that is the number every
+# "edge" below is measured against. Ranking by distance from 50% would put a
+# 52% leg at the top of a page whose entire purpose is to find 55%+ ones.
+#
+# Only line-matched rows are eligible. A devigged probability is a probability
+# AT the line the book priced; against a different PrizePicks rung it is not a
+# probability at all, and treating it as one is how you manufacture an edge out
+# of a line difference you never measured.
+
+RECS_TTL_S = 120.0
+MEASURED_TTL_S = 600.0
+_recs_cache: tuple = (None, None, 0.0)
+_measured_cache: tuple = (None, 0.0)
+
+# Module-level so tests can point the scan at a fixture. The alternative --
+# patching Path resolution inside the function -- is fragile enough that the
+# test ends up asserting on the patch rather than on the scan.
+_MATCHED_PATH = (Path(__file__).resolve().parent.parent / "data"
+                 / "matched_latest.jsonl")
+
+
+def _leg_bar(n_legs: int = 3) -> float:
+    """Per-leg probability that makes an n-pick power play breakeven."""
+    from batch_pickem.payouts import POWER_MULT
+
+    mult = POWER_MULT.get(n_legs)
+    return (1.0 / mult) ** (1.0 / n_legs) if mult else 0.5
+
+
+def _measured_block() -> dict:
+    """What the graded archive says, for context beside today's candidates.
+
+    Cached: it changes only when settlement runs, and the page polls every 30
+    seconds. Recomputing a 30k-row tally each poll would be pure waste.
+    """
+    global _measured_cache
+    block, at = _measured_cache
+    if block is not None and (time.time() - at) < MEASURED_TTL_S:
+        return block
+    try:
+        from batch_pickem.payouts import entry_multiplier
+        from batch_pickem.pushes import outcome
+        from shared import outcomestore
+
+        legs = outcomestore.graded_legs(limit=2_000_000)
+        tiers: dict[str, list[int]] = {}
+        for leg in legs:
+            t = leg["tier"] or "standard"
+            b = tiers.setdefault(t, [0, 0])
+            b[1] += 1
+            if outcome(leg["value"], leg["line"], "over") == "win":
+                b[0] += 1
+        p_std = (tiers.get("standard", [0, 0])[0]
+                 / max(1, tiers.get("standard", [0, 1])[1]))
+        ev = []
+        if legs and tiers.get("standard", [0, 0])[1]:
+            for n in (2, 3, 4, 5):
+                mult = entry_multiplier(n, 0)
+                if not mult:
+                    continue
+                joint = p_std ** n
+                ev.append({"label": f"{n}-pick", "joint": joint,
+                           "breakeven": (1 / joint) if joint else None,
+                           "pays": mult, "ev": mult * joint - 1})
+        block = {
+            "legs": len(legs),
+            "dates": len({l["commence_time"][:10] for l in legs
+                          if l["commence_time"]}),
+            "tiers": [{"tier": t, "over_rate": b[0] / b[1], "n": b[1]}
+                      for t, b in sorted(tiers.items(), key=lambda kv: -kv[1][1])
+                      if b[1]],
+            "ev": ev,
+            "leg_bar": _leg_bar(3),
+        }
+    except Exception as e:  # noqa: BLE001 -- context must never break the page
+        block = {"legs": 0, "dates": 0, "tiers": [], "ev": [],
+                 "leg_bar": _leg_bar(3), "error": f"{type(e).__name__}: {e}"}
+    _measured_cache = (block, time.time())
+    return block
+
+
+def _scan_recommendations(top: int = 25) -> dict:
+    """Today's board legs the books think clear the per-leg bar.
+
+    Reads matched_latest.jsonl -- the artifact the 5PM scan already produces,
+    board rows joined to the devigged book consensus. Cached on the file's
+    mtime and size, because the page polls every 30 seconds and the file is
+    rewritten once a day.
+    """
+    global _recs_cache
+    matched = _MATCHED_PATH
+    try:
+        st = matched.stat()
+        sig = (st.st_mtime, st.st_size)
+    except OSError:
+        return {"error": "no match data on disk",
+                "how": "run the daily scan: python -m batch_pickem.daily"}
+    cached_sig, cached, at = _recs_cache
+    if cached is not None and cached_sig == sig and (time.time() - at) < RECS_TTL_S:
+        return cached
+
+    bar = _leg_bar(3)
+    rows, scanned, unpriceable, thin = [], 0, 0, 0
+    with matched.open(encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                m = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            scanned += 1
+            p = m.get("fair_prob_over")
+            # line_match is the whole reason this number means anything.
+            if p is None or not m.get("line_match") or m.get("one_sided"):
+                continue
+
+            # STANDARD TIER ONLY, and this is not a preference.
+            #
+            # `edge` and every EV below are computed against POWER_MULT, the
+            # standard payout. A demon or goblin pays a DIFFERENT multiplier
+            # which is not in the feed at all -- `adjusted_odds` is a boolean
+            # flag, confirmed against the raw payloads. Pricing a demon at the
+            # standard 6x is not an approximation, it is a different question.
+            #
+            # The first build of this scan did exactly that and recommended a
+            # 3-pick at +416% EV: three demon UNDERs at 0.5 stolen bases, which
+            # the book correctly called ~94% and PrizePicks would never pay 6x
+            # for. Every one of those legs is a real probability; the multiplier
+            # attached to it was fiction.
+            if (m.get("pp_tier") or "standard") != "standard":
+                unpriceable += 1
+                continue
+
+            # One book is a quote, not a consensus. It cannot be checked
+            # against anything, and dispersion -- the signal that catches a
+            # stale or mispriced book -- is undefined for a single source.
+            if (m.get("n_books") or 0) < 2:
+                thin += 1
+                continue
+
+            side, prob = ("over", p) if p >= 0.5 else ("under", 1.0 - p)
+            rows.append({
+                "player": m.get("player"), "league": m.get("league"),
+                "stat": m.get("pp_stat"), "line": m.get("pp_line"),
+                "tier": m.get("pp_tier"), "side": side, "prob": prob,
+                "edge": prob - bar, "n_books": m.get("n_books"),
+                "dispersion": m.get("dispersion"), "team": m.get("player_team"),
+            })
+
+    rows.sort(key=lambda r: -r["edge"])
+    clears = [r for r in rows if r["edge"] > 0]
+    res = {
+        "scanned_at": st.st_mtime, "age_seconds": time.time() - st.st_mtime,
+        "n_scanned": scanned, "n_priceable": len(rows), "leg_bar": bar,
+        "n_unpriceable": unpriceable, "n_thin": thin,
+        "singles": rows[:top],
+        "singles_note": (
+            f"{len(clears)} of {len(rows):,} priceable legs clear the "
+            f"{bar:.1%} a 3-pick needs. Edge is measured against THAT, not "
+            f"50% -- three 50% legs at 6x return 0.75. "
+            f"Excluded: {unpriceable:,} demon/goblin (multiplier is not in the "
+            f"feed, so EV is not computable) and {thin:,} single-book quotes."),
+        "slips": _best_slips(clears),
+        "slips_note": (
+            "Legs from different games, so the joint is not inflated by "
+            "same-game correlation. EV assumes independence; pooled lifts "
+            "measured ~1.2x, which does not close a 25% gap."),
+        "measured": _measured_block(),
+    }
+    _recs_cache = (sig, res, time.time())
+    return res
+
+
+def _best_slips(clears: list[dict], sizes=(2, 3)) -> list[dict]:
+    """Greedy best entry per size, one leg per game.
+
+    One leg per game because same-game legs are correlated: stacking them
+    multiplies exposure while the independent-EV arithmetic below quietly
+    stops applying.
+    """
+    from batch_pickem.payouts import entry_multiplier
+
+    out = []
+    for n in sizes:
+        picked, seen = [], set()
+        for r in clears:
+            key = (r["league"], r["team"])
+            if key in seen:
+                continue
+            seen.add(key)
+            picked.append(r)
+            if len(picked) == n:
+                break
+        if len(picked) < n:
+            continue
+        mult = entry_multiplier(n, 0)
+        if not mult:
+            continue
+        joint = 1.0
+        for r in picked:
+            joint *= r["prob"]
+        out.append({"n_legs": n, "mult": mult, "joint": joint,
+                    "ev": mult * joint - 1, "legs": picked})
+    return out
+
+
 # In-play quotes go stale fast: the game moves under them. Measured on a live
 # MLB pull, book quotes ran to a 20-minute median age with only 4% fresher than
 # two minutes. Pre-game that is irrelevant; live it is the whole ball game.
@@ -1924,14 +2138,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except Exception as e:  # noqa: BLE001
                 return self._json({"error": f"{type(e).__name__}: {e}"})
         if self.path.startswith("/api/recommendations"):
-            # Not built yet. Returned as a shaped 501 rather than a 404 so the
-            # page can say "not built" instead of "not reachable" -- those look
-            # identical from the browser and mean very different things.
-            return self._json(
-                {"error": "the board scan is not built yet",
-                 "how": "structure first: this endpoint will rank single legs, "
-                        "pooled correlations and whole slips off board.db"},
-                501)
+            try:
+                res = _scan_recommendations()
+            except Exception as e:  # noqa: BLE001
+                return self._json({"error": f"{type(e).__name__}: {e}"}, 500)
+            # A shaped error rather than a 404 when there is no match data: the
+            # page has to say "nothing scanned yet" rather than "not
+            # reachable", which look identical from a browser and mean very
+            # different things.
+            return self._json(res, 200 if "error" not in res else 501)
         if self.path.startswith("/api/sport_markets"):
             # Fetched live rather than baked into the report: there are 343
             # sports and the four configured ones alone list 1,771 markets, so

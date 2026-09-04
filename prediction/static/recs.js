@@ -1,12 +1,15 @@
-// Recommendations: best single legs, correlations, and slips worth placing.
+// Recommendations: best single legs, and the slips worth placing.
 //
-// Reads /api/recommendations. The scan itself lives server-side because it is
-// a whole-board sweep over SQLite -- thousands of legs against the quote store
-// -- and shipping that to a phone to compute would be absurd.
+// Reads /api/recommendations. The scan lives server-side because it is a
+// whole-board sweep -- thousands of legs against the book consensus -- and
+// shipping that to a phone to compute would be absurd.
 //
-// Structure only at this point: the endpoint is not built yet, so this renders
-// what it can and says plainly what is missing rather than showing an empty
-// page that looks broken.
+// TWO NUMBERS THAT MUST STAY TOGETHER
+// The candidates are what the BOOKS say about tonight. The "measured" card is
+// what actually happened across the graded archive. Shown alone, the first is
+// a list of bets; shown next to the second, it is a list of bets beside the
+// evidence that this board has historically paid -26%. The page shows the
+// second first, on purpose.
 
 function card(title, inner, note){
   return `<div class="card"><div class="k" style="margin-bottom:10px">${title}</div>`
@@ -40,6 +43,31 @@ function render(d){
 
   let h = "";
 
+  // Measured history first. A candidate list read without it is a list of
+  // bets; read with it, it is a list of bets beside what this board has
+  // actually paid.
+  const m = d.measured || {};
+  if(m.legs){
+    const tiers = (m.tiers||[]).map(t =>
+      `<tr><td>${t.tier}</td><td class="num">${pct(t.over_rate)}</td>
+       <td class="num dim">${(t.n||0).toLocaleString()}</td></tr>`).join("");
+    const evs = (m.ev||[]).map(e =>
+      `<tr><td>${e.label}</td>
+       <td class="num dim">${e.breakeven==null?"—":e.breakeven.toFixed(2)+"x"}</td>
+       <td class="num">${e.pays.toFixed(1)}x</td>
+       <td class="num ${e.ev>0?'good':'bad'}">${sgn(e.ev)}</td></tr>`).join("");
+    h += card("What this board has actually paid",
+      `<table><thead><tr><th>tier</th><th class="num">over</th>
+       <th class="num">legs</th></tr></thead><tbody>${tiers}</tbody></table>
+       <div style="height:10px"></div>
+       <table><thead><tr><th>entry</th><th class="num">breakeven</th>
+       <th class="num">pays</th><th class="num">EV</th></tr></thead>
+       <tbody>${evs}</tbody></table>`,
+      `${m.legs.toLocaleString()} graded legs over ${m.dates} slate date(s). `
+      + `EV uses the MEASURED standard rate, so it holds regardless of what the `
+      + `payout table implies. A leg needs ${pct(m.leg_bar)} for a 3-pick to break even.`);
+  }
+
   const legs = d.singles || [];
   h += card("Best single legs",
     legs.length
@@ -50,37 +78,25 @@ function render(d){
       : `<div class="empty">nothing clears the bar right now</div>`,
     d.singles_note || "");
 
-  const corr = d.correlations || [];
-  h += card("Highest correlations",
-    corr.length
-      ? `<table><thead><tr><th>pair</th><th class="num">lift</th>
-         <th class="num">n</th></tr></thead><tbody>`
-        + corr.map(c => `<tr><td>${c.label||""}</td>
-            <td class="num">${c.lift==null?"—":sgn(c.lift)}</td>
-            <td class="num dim">${c.n ?? "—"}</td></tr>`).join("")
-        + `</tbody></table>`
-      : `<div class="empty">no pair clears the sample bar</div>`,
-    // The finding already recorded in this project: pair-specific lifts do not
-    // replicate (split-half r = 0.027), so anything shown here has to be
-    // pooled rather than pair-specific or it is noise dressed as an edge.
-    d.correlations_note
-      || "pooled lifts only — pair-specific lifts measured a split-half r of 0.027");
-
   const slips = d.slips || [];
-  h += card("Recommended slips",
+  h += card("Best entries available",
     slips.length
-      ? slips.map(s => `<div style="margin-bottom:12px">
-          <b>${s.n_legs}-pick</b> · pays ${s.mult?.toFixed(2)}x ·
+      ? slips.map(s => `<div style="margin-bottom:14px">
+          <b>${s.n_legs}-pick</b> · pays ${s.mult?.toFixed(1)}x ·
+          joint ${pct(s.joint)} ·
           EV <span class="${s.ev>0?'good':'bad'}">${sgn(s.ev)}</span>
-          <div class="note">${(s.legs||[]).map(l=>l.player).join(" · ")}</div>
+          <div class="note">${(s.legs||[]).map(l =>
+            `${l.player} ${l.side==="under"?"LESS":"MORE"} ${l.line} ${l.stat}`
+          ).join(" · ")}</div>
         </div>`).join("")
-      : `<div class="empty">no slip clears the payout bar</div>`,
+      : `<div class="empty">no entry clears the payout bar</div>`,
     d.slips_note || "");
 
   root.innerHTML = h;
   sub.textContent = d.scanned_at
-    ? `${d.n_scanned||0} legs scanned · ${ageTxt(d.age_seconds)} ago`
-    : "the whole board, priced against the stream";
+    ? `${(d.n_scanned||0).toLocaleString()} legs scanned · `
+      + `${d.n_priceable||0} priceable · ${ageTxt(d.age_seconds)} old`
+    : "the whole board, priced against the books";
 }
 
 async function tick(){
