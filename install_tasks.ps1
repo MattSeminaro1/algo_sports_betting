@@ -96,7 +96,17 @@ $Jobs = @(
      Cmd  = Join-Path $Root ".venv\Scripts\python.exe"
      Arg  = "-m run.snapshot_lines"
      At   = "17:10"
-     Desc = "Retains the book consensus before the next run overwrites matched_latest.jsonl" }
+     Desc = "Retains the book consensus before the next run overwrites matched_latest.jsonl" },
+  # 10:30, right after settlement, so the numbers are the freshest they will be
+  # all day. Reports what the archive learned and whether the machine is well;
+  # it never says "place this bet" -- that is run.alerts, which stays off until
+  # a rule backtests. A digest you can trust to be boring is one you keep
+  # reading, and the day it says something surprising you will believe it.
+  @{ Name = "algo - digest"
+     Cmd  = Join-Path $Root ".venv\Scripts\python.exe"
+     Arg  = "-m run.digest --push"
+     At   = "10:30"
+     Desc = "Daily push: archive growth, tier rates, job health, anything wrong" }
 )
 
 if ($Remove) {

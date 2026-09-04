@@ -120,15 +120,28 @@ def check_locked_versions() -> Check:
 
 
 def check_optional_packages() -> Check:
-    """pyarrow is genuinely optional: eventlog.compact() returns [] without it
-    and the gzip path in run.compact_events does the space-saving work anyway.
-    Worth knowing, not worth failing over."""
-    try:
-        import pyarrow  # noqa: F401
-        return _c("pyarrow (optional)", True, "present -- Parquet compaction available")
-    except ImportError:
-        return Check("pyarrow (optional)", OK,
-                     "absent -- gzip compaction still runs (14.5x measured)")
+    """Both degrade to a reduced feature rather than a failure.
+
+    pyarrow: eventlog.compact() returns [] without it, and the gzip path in
+    run.compact_events does the space-saving work anyway (14.5x measured).
+
+    duckdb: `run.query --events` is the only way to read the gzipped event-log
+    partitions -- SQLite cannot open them at all -- so its absence costs the
+    tick-history half of the analytics layer.
+    """
+    have, missing = [], []
+    for mod, cost in (("pyarrow", "Parquet compaction"),
+                      ("duckdb", "event-log queries")):
+        try:
+            __import__(mod)
+            have.append(mod)
+        except ImportError:
+            missing.append(f"{mod} ({cost})")
+    return Check("optional packages", OK,
+                 (", ".join(have) or "none")
+                 + (f"; absent: {', '.join(missing)}" if missing else ""),
+                 r".\.venv\Scripts\pip install -r requirements.lock.txt"
+                 if missing else "")
 
 
 def check_playwright_browser() -> Check:
@@ -309,7 +322,8 @@ def check_raw_snapshots() -> Check:
 
 EXPECTED_TASKS = ["algo - coverage audit 8AM CT", "algo - account batch",
                   "algo - watchdog", "algo - compact events", "algo - sync games",
-                  "algo - settle outcomes", "algo - snapshot lines"]
+                  "algo - settle outcomes", "algo - snapshot lines",
+                  "algo - digest"]
 
 
 def check_scheduled_tasks() -> Check:

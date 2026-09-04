@@ -1,22 +1,26 @@
-﻿# Exact versions of a WORKING install, captured 2026-09-04 from the laptop
+# Exact versions of a WORKING install, captured 2026-09-04 from the laptop
 # this project has been running on since August.
 #
-# requirements.txt carries >= ranges and is what you develop against. This
-# file is what you REBUILD against, and the difference matters most on a
-# migration: the whole risk of moving machines is whether DataDome still
-# trusts us, and Playwright's version is part of the browser fingerprint it
-# judges. Resolving to a newer Playwright on the new box changes the one
-# variable you were trying to hold constant.
+# requirements.txt carries >= ranges and is what you develop against. This file
+# is what you REBUILD against, and the difference matters most on a migration:
+# the whole risk of moving machines is whether DataDome still trusts us, and
+# Playwright's version is part of the browser fingerprint it judges. Resolving
+# to a newer Playwright on the new box changes the one variable you were trying
+# to hold constant.
 #
 #   .\.venv\Scripts\pip install -r requirements.lock.txt
 #
 # Regenerate after a deliberate upgrade:
-#   .\.venv\Scripts\pip freeze > requirements.lock.txt   (then re-add this header)
+#   .\.venv\Scripts\pip freeze | Sort-Object    (then re-add this header)
+#
+# run.doctor warns when the fingerprint-relevant packages drift from this list.
+
 certifi==2026.6.17
 cffi==2.1.0
 colorama==0.4.6
 cryptography==50.0.1
 curl_cffi==0.15.0
+duckdb==1.5.5
 greenlet==3.5.3
 iniconfig==2.3.0
 markdown-it-py==4.2.0
@@ -33,4 +37,3 @@ segno==1.6.6
 typing_extensions==4.16.0
 tzdata==2026.3
 websockets==17.0.1
-

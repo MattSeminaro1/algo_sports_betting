@@ -143,6 +143,49 @@ EXAMPLES: dict[str, tuple[str, str]] = {
 }
 
 
+# The event log is Hive-partitioned gzipped JSONL, which SQLite cannot read at
+# all. DuckDB reads it in place -- no import, no server, no daemon -- and is
+# the only reason `--events` exists. Optional: absent, everything else works.
+EVENTS_GLOB = "data/events/date=*/venue=*/events.jsonl*"
+
+
+def query_events(sql: str, limit: int | None = 200):
+    """Run SQL over the event-log partitions via DuckDB.
+
+    `events` is exposed as a view over every partition, gzipped or not, with
+    `date` and `venue` recovered from the directory names -- so
+    `WHERE date = '2026-09-03'` reads one directory instead of the archive.
+
+    Deliberately separate from board.db. The event log is append-only tick
+    history measured in gigabytes; the SQLite database is current state
+    measured in megabytes. Joining them is a real thing to want, and it is
+    also how you accidentally scan a year of ticks to answer a question about
+    tonight.
+    """
+    try:
+        import duckdb
+    except ImportError:
+        raise RuntimeError(
+            "duckdb is not installed -- pip install duckdb. It reads the "
+            "event log in place; nothing else can.") from None
+
+    from shared.eventlog import EVENTS_DIR
+
+    root = EVENTS_DIR.parent.parent
+    con = duckdb.connect()
+    con.execute(f"""
+        CREATE VIEW events AS
+        SELECT * FROM read_json_auto('{(root / EVENTS_GLOB).as_posix()}',
+                                     union_by_name=true,
+                                     filename=true,
+                                     hive_partitioning=true)
+    """)
+    rel = con.execute(sql)
+    cols = [d[0] for d in rel.description]
+    rows = rel.fetchmany(limit) if limit else rel.fetchall()
+    return cols, rows
+
+
 def connect_ro() -> sqlite3.Connection:
     """A read-only handle. Registers schemas through the normal connection
     first, because a read-only connection cannot CREATE the views."""
@@ -232,12 +275,34 @@ def main() -> int:
     ap.add_argument("--example", metavar="NAME", help="run a canned analysis")
     ap.add_argument("--limit", type=int, default=200,
                     help="max rows to print (default 200; 0 for all)")
+    ap.add_argument("--events", action="store_true",
+                    help="query the EVENT LOG (tick history) instead of "
+                         "board.db; needs duckdb")
     ap.add_argument("--csv", action="store_true")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args()
 
     if a.examples:
         cmd_examples()
+        return 0
+
+    if a.events:
+        if not a.sql:
+            print("event log: table `events`, columns from the envelope "
+                  "(venue, kind, venue_id, source_ts, ingest_ts, seq,\n"
+                  "market_key, payload) plus `date` and `venue` from the "
+                  "partition path.\n\nExamples:\n"
+                  "  python -m run.query --events \"SELECT venue, COUNT(*) "
+                  "FROM events GROUP BY venue\"\n"
+                  "  python -m run.query --events \"SELECT date, venue, "
+                  "COUNT(*) FROM events GROUP BY 1,2 ORDER BY 1\"")
+            return 1
+        try:
+            cols, rows = query_events(a.sql, a.limit or None)
+        except Exception as e:  # noqa: BLE001
+            print(f"event query failed: {e}", file=sys.stderr)
+            return 1
+        _print_table(cols, rows)
         return 0
 
     con = connect_ro()

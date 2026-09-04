@@ -5,12 +5,23 @@ question — *what is this actually worth, and what is the market charging?* —
 so the probability machinery is shared and only the venue differs.
 
 > **Start here: [`docs/PIPELINE.md`](docs/PIPELINE.md)** — how a line becomes a
-> graded result, why the five jobs run in the order they do, and the two rules
+> graded result, why the jobs run in the order they do, and the two rules
 > (*store the value not the verdict*; *resolve identity once, on write*) that
 > everything else depends on. Read it before changing anything that writes to
 > `board.db`.
 >
-> `python -m run.measure` is the report that answers "was any of this right".
+> **[`docs/ANALYTICS.md`](docs/ANALYTICS.md)** — how to ask the archive
+> questions, how to tell whether the machine is working, and why the alerting
+> layer is switched off.
+>
+> **[`deploy/SETUP.md`](deploy/SETUP.md)** — standing up a new machine.
+
+```powershell
+python -m run.measure     # was any of this right?
+python -m run.query --examples   # ask the archive something
+python -m run.doctor      # is this install healthy?
+python -m run.digest      # the morning summary
+```
 
 ## Layout
 
