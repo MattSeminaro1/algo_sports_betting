@@ -11,7 +11,7 @@ from batch_pickem.league_markets import (CFB_MAP, CHEAP_MARKETS, LEAGUES,
                                          NFL_MAP, NO_BOOK_REFERENCE,
                                          map_stat_for, markets_for)
 from batch_pickem.mlb_markets import PP_STAT_TO_ODDS_MARKET as MLB_MAP
-from shared.feeds.parlayapi import normalize_market
+from shared.feeds.parlayapi import CONSENSUS_BOOKS, normalize_market
 
 
 class TestEveryMappedMarketIsCanonical:
@@ -221,6 +221,106 @@ class TestMLBBoardGapsAreAccountedFor:
         assert markets_for("MLB") == sorted({m for m in MLB_MAP.values() if m})
 
 
+class TestMLBStatsAddedToTheBoardSince:
+    """The four stats the 2026-09-04 packet lists that MLB_UNPRICEABLE did not.
+
+    baseball_mlb quotes no market for any of them. Recorded as explicit Nones
+    on the same principle as the nine above: a rejection on the record costs
+    nothing at runtime and stops the audit re-deriving it every morning.
+    """
+
+    @pytest.mark.parametrize("stat,rows,why", [
+        ("1st Inning Runs Allowed", 25, "inning prop: books quote the full "
+                                        "game, so it is a different event"),
+        ("1st Inning Walks Allowed", 47, "same inning-prop guard; the nearest "
+                                         "markets are sleeper's "
+                                         "player_first_inning_runs and novig's "
+                                         "exchange_first_inning_total, a TEAM "
+                                         "total with no player to join to"),
+        ("Pitches Thrown 95+ MPH", 47, "no book in the packet quotes pitch "
+                                       "velocity in any form"),
+        ("Pitcher Strikeouts (Combo)", 45, "two starters summed; draftkings' "
+                                           "player_combined_pitcher_strikeouts"
+                                           "_thrown does not normalise and is "
+                                           "a multi-player composite, while "
+                                           "match_board joins one row to one "
+                                           "player"),
+    ])
+    def test_they_are_rejected_on_the_record(self, stat, rows, why):
+        """`rows` and `why` are documentation, not assertions."""
+        assert stat.lower() in MLB_STAT_MAP
+        assert map_stat_for("MLB", stat) is None
+
+    def test_pitches_thrown_is_left_to_mlb_map(self):
+        """On the same board list, and deliberately NOT duplicated into
+        MLB_UNPRICEABLE -- mlb_markets.py already rejects it, and a second copy
+        would be a second thing to keep in step."""
+        assert map_stat_for("MLB", "Pitches Thrown") is None
+        assert "pitches thrown" not in MLB_UNPRICEABLE
+        assert MLB_MAP["pitches thrown"] is None
+
+
+class TestMLBPlayerPointsIsUnderdogFantasyPoints:
+    """baseball_mlb's `player_points`, and why it is the sharpest trap yet.
+
+    Unlike the NFL one below, this market really IS fantasy points -- the label
+    says so -- so the usual "not the same event" objection does not apply. It is
+    canonical too, because player_points is basketball's points key, so the
+    namespace test waves it through. The blocker is the book: `underdog` is a
+    DFS pick'em app and a direct PrizePicks competitor, outside CONSENSUS_BOOKS
+    and circular exactly as sleeper is. One non-book at 371 snapshots is not a
+    reference, and DFS scoring differs per site regardless.
+    """
+
+    def test_it_would_pass_the_namespace_test(self):
+        assert normalize_market("player_points", 50.5) == "player_points"
+
+    def test_underdog_is_not_a_consensus_book(self):
+        assert "underdog" not in CONSENSUS_BOOKS
+        assert "sleeper" not in CONSENSUS_BOOKS
+        assert "prizepicks" not in CONSENSUS_BOOKS
+        assert "novig" not in CONSENSUS_BOOKS
+
+    @pytest.mark.parametrize("stat", [
+        "Hitter Fantasy Score", "Pitcher Fantasy Score"])
+    def test_the_fantasy_stats_stay_none(self, stat):
+        assert map_stat_for("MLB", stat) is None
+
+    def test_no_mlb_stat_points_at_it(self):
+        assert "player_points" not in MLB_STAT_MAP.values()
+        assert "player_points" not in markets_for("MLB")
+
+
+class TestCS2HeadshotsIsAKeyCollisionNotAMatch:
+    """The 2026-09-04 packet's second trap, and a correction.
+
+    esports_cs2 now carries underdog's `player_shots_on_goal` -- canonical,
+    because it is the NHL key -- with the label "Headshots on Maps 1+2". The
+    board's MAPS 1-2 Headshots rows would name-match it and the namespace test
+    would pass it. A canonical name reaching the index says nothing about the
+    market behind it.
+
+    Note the reason changed: the old NO_BOOK_REFERENCE text said the CS2
+    headshots market "does not normalise", which stopped being true when this
+    key appeared. It stays rejected on the book (one DFS pick'em app, 56
+    snapshots, 0 of 11 consensus books), not on normalisation.
+    """
+
+    def test_the_key_is_canonical_so_the_namespace_test_cannot_catch_it(self):
+        assert normalize_market("player_shots_on_goal", 50.5) == \
+               "player_shots_on_goal"
+
+    def test_cs2_stays_unconfigured(self):
+        assert "CS2" in NO_BOOK_REFERENCE
+        assert "CS2" not in LEAGUES
+        assert map_stat_for("CS2", "MAPS 1-2 Headshots") is None
+        assert map_stat_for("CS2", "MAPS 1-2 Kills") is None
+
+    def test_the_nhl_stat_that_legitimately_owns_the_key_is_untouched(self):
+        """The collision must not scare anyone into unmapping hockey."""
+        assert map_stat_for("NHL", "Shots On Goal") == "player_shots_on_goal"
+
+
 class TestNFLPlayerPointsIsNotAPlayerProp:
     """The 2026-09-03 packet's one real trap.
 
@@ -257,12 +357,56 @@ class TestUnpriceableLeaguesAreRecorded:
         assert NO_BOOK_REFERENCE[league]
 
     @pytest.mark.parametrize("league", [
-        "TENNIS", "EPL", "KBO", "NPB", "SOCCER"])
+        "TENNIS", "EPL", "KBO", "NPB", "CS2", "SOCCER"])
     def test_they_are_not_configured_for_pricing(self, league):
         assert league not in LEAGUES
 
+    @pytest.mark.parametrize("league", [
+        "TENNIS", "EPL", "KBO", "SOCCER", "CS2"])
+    def test_every_league_re_probed_on_2026_09_04_carries_its_date(self, league):
+        """Each reason was re-derived from that day's packet rather than
+        carried forward, and each cites the consensus-book count that decided
+        it. A reason with no date is a reason nobody has checked."""
+        why = NO_BOOK_REFERENCE[league]
+        assert "2026-09-04" in why, f"{league} reason was not re-probed"
+        assert "consensus" in why.lower()
+
     def test_a_league_cannot_be_both_priceable_and_unpriceable(self):
         assert not (set(LEAGUES) & set(NO_BOOK_REFERENCE))
+
+
+class TestTheAuditGrewNothingUnpriceable:
+    """The one way a rejection-only audit can do damage.
+
+    Every change on 2026-09-04 was a None or a comment, so the set of markets
+    each configured league requests must be byte-identical to what it was
+    before. Pinned as literals rather than recomputed from the maps, because a
+    test that derives its expectation from the thing it is testing would pass
+    just as happily after a mapping was deleted.
+    """
+
+    def test_cfb_still_requests_all_seven(self):
+        assert markets_for("CFB") == [
+            "player_kicking_points", "player_pass_completions",
+            "player_pass_tds", "player_pass_yds", "player_reception_yds",
+            "player_receptions", "player_rush_yds"]
+
+    def test_nfl_still_requests_its_full_set(self):
+        assert markets_for("NFL") == [
+            "player_kicking_points", "player_pass_attempts",
+            "player_pass_completions", "player_pass_interceptions",
+            "player_pass_tds", "player_pass_yds", "player_reception_yds",
+            "player_receptions", "player_rush_attempts", "player_rush_yds",
+            "player_sacks"]
+
+    def test_the_new_mlb_rejections_added_no_market(self):
+        """Four new Nones must not widen the MLB request list by one key."""
+        assert markets_for("MLB") == sorted({m for m in MLB_MAP.values() if m})
+
+    def test_no_league_moved_between_the_two_piles(self):
+        assert not (set(LEAGUES) & set(NO_BOOK_REFERENCE))
+        assert set(LEAGUES) == {"MLB", "WNBA", "WORLD CUP", "NFL", "NBA",
+                                "NHL", "CFB"}
 
 
 class TestMappingContract:
