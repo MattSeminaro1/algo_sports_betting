@@ -197,11 +197,20 @@ function render(d){
     const rows = Object.entries(c.lifts).map(([rel, v]) => {
       const rep = (c.replicates||[]).includes(rel);
       const n = (c.pairs||{})[rel];
+      const st = (c.stability||{})[rel];
+      // Both halves, because the spread is often the size of the effect:
+      // same_team is 1.049 pooled from halves at 1.030 and 1.074.
+      const halves = st
+        ? `<span class="${st.same_side ? "dim" : "warn"}">${
+            st.half_a.toFixed(3)} / ${st.half_b.toFixed(3)}${
+            st.same_side ? "" : " — flips around 1.0"}</span>`
+        : `<span class="dim">&mdash;</span>`;
       return `<tr><td><b>${esc(rel)}</b>
           <div class="note">${rep
             ? "stat-pair detail replicates, and is used"
             : "pooled value only &mdash; per-stat detail did not replicate"}</div></td>
         <td class="num ${v>1.02?'good':(v<0.98?'bad':'dim')}">${v.toFixed(3)}</td>
+        <td class="num">${halves}</td>
         <td class="num dim">${n?n.toLocaleString():"&mdash;"}</td></tr>`;
     }).join("");
     // The same relationship across tiers. Shown because the SPREAD is the
@@ -227,6 +236,7 @@ function render(d){
 
     h += card("How legs move together",
       `<table><thead><tr><th>relationship</th><th class="num">lift</th>
+       <th class="num">each half</th>
        <th class="num">pairs</th></tr></thead><tbody>${rows}</tbody></table>`
       + ((c.top_pairs||[]).length
          ? `<div class="note" style="margin-top:10px">Strongest measured stat

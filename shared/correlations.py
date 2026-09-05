@@ -226,8 +226,14 @@ def refresh(by_stat: bool = False) -> int:
         stored += len(rows)
     # The licence has to be re-measured whenever the lifts are, or a stale
     # `usable` could authorise detail the current archive no longer supports.
+    # Each companion measurement rides the pass that produces what it
+    # describes: replication is about STAT-PAIR lifts, stability is about
+    # RELATIONSHIP lifts. Hooking both to one pass would leave one of them
+    # stale exactly when the numbers it qualifies had just changed.
     if by_stat:
         refresh_replication()
+    else:
+        refresh_stability()
     return stored
 
 
@@ -434,6 +440,106 @@ def refresh_replication(tiers=(ALL_TIERS, *TIERS)) -> int:
     return len(rows)
 
 
+_STABILITY_SCHEMA = """
+CREATE TABLE IF NOT EXISTS correlation_stability(
+    rel         TEXT NOT NULL,
+    tier        TEXT NOT NULL,
+    half_a      REAL,              -- lift measured on the earlier slates
+    half_b      REAL,              -- ...and on the later ones
+    pairs_a     INTEGER NOT NULL,
+    pairs_b     INTEGER NOT NULL,
+    measured_ts REAL NOT NULL,
+    PRIMARY KEY(rel, tier)
+) WITHOUT ROWID;
+"""
+
+db.register(_STABILITY_SCHEMA)
+
+# A half needs at least this many pairs before its lift is worth comparing.
+MIN_STABILITY_PAIRS = 200
+
+
+def refresh_stability(tiers=(ALL_TIERS, *TIERS)) -> int:
+    """Measure the RELATIONSHIP-level lift in each half of the archive.
+
+    iteration 9 gated stat-pair detail on a split-half test. Nothing ever
+    tested the coarse relationship lift -- and for standard tier that is the
+    number in use, because the finer one is refused. So the multiplier applied
+    to every stacked slip had never been measured twice.
+
+    It does hold, which is the answer that makes the test worth keeping rather
+    than the one that makes it exciting:
+
+        standard same_player   1.3552 -> 1.3146
+        standard same_team     1.0298 -> 1.0742
+        standard opponent      0.9823 -> 1.0570   (flips around 1.0)
+
+    opponent flipping sign about independence in every tier is FLAT earning
+    its keep: it is noise centred on 1.0, and FLAT=0.02 flattens it to exactly
+    1.0 rather than letting a 1.057 half become a correction.
+
+    Stored, not asserted. same_team at 1.03 in one half sits barely clear of
+    the FLAT floor, so the honest presentation is both halves beside the
+    pooled figure, letting a reader see how much of the stacked shape's edge
+    is precision they do not have.
+    """
+    from shared import outcomestore  # noqa: F401
+
+    con = db.connect()
+    dates = [r[0] for r in con.execute(
+        "SELECT DISTINCT game_date FROM graded_legs "
+        "WHERE game_date IS NOT NULL ORDER BY game_date")]
+    if len(dates) < 4:
+        return 0
+    mid = len(dates) // 2
+    halves = (dates[:mid], dates[mid:])
+
+    now, rows = time.time(), []
+    for tier in tiers:
+        measured: dict[str, list] = {}
+        for idx, half in enumerate(halves):
+            marks = ",".join("?" * len(half))
+            where = (f"WHERE a.is_push = 0 AND b.is_push = 0 "
+                     f"AND a.game_date IN ({marks})"
+                     + ("" if tier == ALL_TIERS
+                        else f" AND a.tier = '{tier}' AND b.tier = '{tier}'"))
+            for r in con.execute(_pairs_sql(False, where), half):
+                slot = measured.setdefault(r["rel"], [(None, 0), (None, 0)])
+                denom = (r["p_a"] or 0) * (r["p_b"] or 0)
+                slot[idx] = ((r["p_both"] / denom) if denom else None,
+                             r["pairs"])
+        for rel, ((a, na), (b, nb)) in measured.items():
+            rows.append((rel, tier, a, b, na, nb, now))
+
+    if rows:
+        with db.write_lock:
+            con.executemany(
+                "INSERT OR REPLACE INTO correlation_stability "
+                "VALUES(?,?,?,?,?,?,?)", rows)
+            con.commit()
+    return len(rows)
+
+
+def stability(rel: str, tier: str = ALL_TIERS) -> dict | None:
+    """The two half-measurements of a relationship lift, if both are usable."""
+    r = db.connect().execute(
+        "SELECT * FROM correlation_stability WHERE rel=? AND tier=?",
+        (rel, tier)).fetchone()
+    if not r or r["half_a"] is None or r["half_b"] is None:
+        return None
+    thin = min(r["pairs_a"], r["pairs_b"]) < MIN_STABILITY_PAIRS
+    return {
+        "rel": rel, "tier": tier,
+        "half_a": r["half_a"], "half_b": r["half_b"],
+        "pairs_a": r["pairs_a"], "pairs_b": r["pairs_b"],
+        "thin": thin,
+        # Both halves on the same side of independence. The question a
+        # single pooled lift cannot answer.
+        "same_side": (r["half_a"] - 1.0) * (r["half_b"] - 1.0) > 0,
+        "spread": abs(r["half_b"] - r["half_a"]),
+    }
+
+
 def replication_table() -> list[dict]:
     """Every stored replication result, for the page and the doctor."""
     return [dict(r) for r in db.connect().execute(
@@ -538,6 +644,10 @@ def stats(tier: str = "standard") -> dict:
             "lifts": {k: round(v["lift"], 4) for k, v in rows.items()
                       if v["lift"] is not None},
             "pairs": {k: v["pairs"] for k, v in rows.items()},
+            # Each lift measured twice. The pooled figure alone cannot say
+            # whether a 1.05 is a small real effect or a wobble around 1.0.
+            "stability": {rel: stability(rel, tier)
+                          for rel in ("same_player", "same_team", "opponent")},
             # Shown side by side because the spread between them IS the point:
             # lift is base-rate dependent, so these are not four estimates of
             # one number.

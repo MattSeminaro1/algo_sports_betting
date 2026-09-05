@@ -343,7 +343,7 @@ def disagreements(tolerance: float = 0.0) -> list[dict]:
 # looks brilliant in testing and loses money in production, and the failure is
 # invisible because the arithmetic is all correct.
 GRADED_LEGS_SQL = """
-SELECT projection_id, player, player_id, league, stat, stat_key,
+SELECT projection_id, player, player_id, league, team, stat, stat_key,
        line, tier, value, outcome_source AS source, commence_time,
        board_seen_ts AS updated, game_id, game_date, over_hit, is_push,
        -- Without this every consumer sees `tier` and no side, which is the

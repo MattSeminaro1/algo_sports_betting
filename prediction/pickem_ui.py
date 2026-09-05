@@ -705,6 +705,10 @@ def _correlation_block() -> dict:
         block = {
             "lifts": s["lifts"], "pairs": s["pairs"],
             "tier": s["tier"], "by_tier": s["by_tier"], "note": s["note"],
+            # Each lift measured twice, on the two halves of the archive. The
+            # pooled figure cannot say whether a 1.05 is a small real effect
+            # or a wobble around independence.
+            "stability": s["stability"],
             "replicates": sorted(correlations.REPLICATES),
             # Which (relationship, tier) pairs are actually LICENSED to use
             # stat-pair detail, with the r that earned it. The pooled r=0.971
