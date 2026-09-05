@@ -1,0 +1,26 @@
+# The archive, as a Grafana datasource.
+#
+# frser-sqlite-datasource reads the SQLite file directly -- no exporter, no
+# scrape endpoint, no second database. The pipeline writes board.db in WAL
+# mode, so Grafana reading concurrently with the jobs writing is exactly the
+# case WAL exists for.
+#
+# READ-ONLY on purpose. Grafana has no reason to write, and the archive is the
+# one asset here that money cannot recreate.
+
+apiVersion: 1
+
+datasources:
+  - name: algo archive
+    type: frser-sqlite-datasource
+    uid: algo-sqlite
+    access: proxy
+    isDefault: true
+    jsonData:
+      # Absolute, because Grafana runs as a service with its own working
+      # directory and a relative path would resolve somewhere surprising.
+      path: C:\algo_sports_betting\data\board.db
+      # Never let a dashboard panel wedge the box. Same ceiling Datasette and
+      # the retired UI query box used.
+      timeoutSeconds: 8
+    editable: false

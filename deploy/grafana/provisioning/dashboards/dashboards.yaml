@@ -1,0 +1,21 @@
+# Dashboards are provisioned from disk, not created in the UI.
+#
+# So they live in git, survive a Grafana reinstall, and move to the new box
+# with everything else. A dashboard built by clicking exists only in Grafana's
+# own database, which is not in the backup and not in the migration bundle.
+
+apiVersion: 1
+
+providers:
+  - name: algo
+    orgId: 1
+    folder: algo
+    type: file
+    disableDeletion: false
+    # Picks up edits to the JSON without a restart, which makes iterating on a
+    # panel bearable.
+    updateIntervalSeconds: 30
+    allowUiUpdates: true
+    options:
+      path: C:\algo_sports_betting\deploy\grafana\dashboards
+      foldersFromFilesStructure: false

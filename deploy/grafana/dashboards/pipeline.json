@@ -1,0 +1,333 @@
+{
+  "uid": "algo-pipeline",
+  "title": "algo — pipeline health",
+  "tags": ["algo"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "refresh": "1m",
+  "time": { "from": "now-14d", "to": "now" },
+  "description": "Is it growing, is it fresh, is it running. The order matters: a job can run, exit 0 and write nothing, so growth is the only proof the pipeline works.",
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Graded legs",
+      "description": "The number this project exists to produce. It went silently to zero for two days while every job reported ok — a chart of it would have shown the cliff on day one.",
+      "gridPos": { "h": 4, "w": 4, "x": 0, "y": 0 },
+      "datasource": { "type": "frser-sqlite-datasource", "uid": "algo-sqlite" },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "graphMode": "area" },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "red", "value": null },
+              { "color": "green", "value": 1 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT COUNT(*) AS legs FROM graded_legs",
+          "queryText": "SELECT COUNT(*) AS legs FROM graded_legs",
+          "timeColumns": []
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Failed runs (24h)",
+      "gridPos": { "h": 4, "w": 4, "x": 4, "y": 0 },
+      "datasource": { "type": "frser-sqlite-datasource", "uid": "algo-sqlite" },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "red", "value": 1 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT COUNT(*) AS failed FROM runs WHERE status='failed' AND started_ts > strftime('%s','now') - 86400",
+          "queryText": "SELECT COUNT(*) AS failed FROM runs WHERE status='failed' AND started_ts > strftime('%s','now') - 86400",
+          "timeColumns": []
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Killed mid-run",
+      "description": "Started and never reported an end — a reboot, a closed lid, an OOM. Nothing else in the system can see these: the job never got far enough to fail.",
+      "gridPos": { "h": 4, "w": 4, "x": 8, "y": 0 },
+      "datasource": { "type": "frser-sqlite-datasource", "uid": "algo-sqlite" },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "orange", "value": 1 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT COUNT(*) AS orphans FROM runs WHERE status='running' AND started_ts < strftime('%s','now') - 10800",
+          "queryText": "SELECT COUNT(*) AS orphans FROM runs WHERE status='running' AND started_ts < strftime('%s','now') - 10800",
+          "timeColumns": []
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Identity conflicts",
+      "description": "Names the resolver refused to place rather than guess. Each is a board row that will never be graded — not urgent, but a coverage gap.",
+      "gridPos": { "h": 4, "w": 4, "x": 12, "y": 0 },
+      "datasource": { "type": "frser-sqlite-datasource", "uid": "algo-sqlite" },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 1 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT COUNT(*) AS conflicts FROM identity_conflicts",
+          "queryText": "SELECT COUNT(*) AS conflicts FROM identity_conflicts",
+          "timeColumns": []
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Database",
+      "gridPos": { "h": 4, "w": 4, "x": 16, "y": 0 },
+      "datasource": { "type": "frser-sqlite-datasource", "uid": "algo-sqlite" },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "graphMode": "area" },
+      "fieldConfig": { "defaults": { "unit": "decmbytes" }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT value AS mb FROM metrics WHERE name='db_mb' ORDER BY ts DESC LIMIT 1",
+          "queryText": "SELECT value AS mb FROM metrics WHERE name='db_mb' ORDER BY ts DESC LIMIT 1",
+          "timeColumns": []
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "Ledger age",
+      "description": "Entries come only from the account batch, which needs a signed-in Chrome profile. Balance snapshots do NOT — the live bridge writes those — so a fresh balance says nothing about this.",
+      "gridPos": { "h": 4, "w": 4, "x": 20, "y": 0 },
+      "datasource": { "type": "frser-sqlite-datasource", "uid": "algo-sqlite" },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "h",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "red", "value": 30 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT (strftime('%s','now') - MAX(ingest_ts)) / 3600.0 AS hours FROM entries",
+          "queryText": "SELECT (strftime('%s','now') - MAX(ingest_ts)) / 3600.0 AS hours FROM entries",
+          "timeColumns": []
+        }
+      ]
+    },
+
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Archive growth",
+      "description": "These should only ever rise. A flat line is a pipeline that stopped, and it is the failure mode nothing else catches — every job still exits 0.",
+      "gridPos": { "h": 9, "w": 12, "x": 0, "y": 4 },
+      "datasource": { "type": "frser-sqlite-datasource", "uid": "algo-sqlite" },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": { "lineWidth": 2, "fillOpacity": 8, "showPoints": "never" }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "time series",
+          "rawQueryText": "SELECT ts * 1000 AS time, name, value FROM metrics WHERE name IN ('graded_legs','outcomes','closing_lines','board_rows','quotes') AND ts * 1000 >= $__from AND ts * 1000 <= $__to ORDER BY ts",
+          "queryText": "SELECT ts * 1000 AS time, name, value FROM metrics WHERE name IN ('graded_legs','outcomes','closing_lines','board_rows','quotes') AND ts * 1000 >= $__from AND ts * 1000 <= $__to ORDER BY ts",
+          "timeColumns": ["time"]
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Data freshness (hours)",
+      "description": "A sawtooth is healthy: each job run resets its age to zero. A line that climbs and never resets is a job that stopped. The red band is where the watchdog fires.",
+      "gridPos": { "h": 9, "w": 12, "x": 12, "y": 4 },
+      "datasource": { "type": "frser-sqlite-datasource", "uid": "algo-sqlite" },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "h",
+          "custom": { "lineWidth": 2, "fillOpacity": 5, "showPoints": "never" },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "red", "value": 30 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "time series",
+          "rawQueryText": "SELECT ts * 1000 AS time, name, value FROM metrics WHERE name IN ('board_age_h','outcomes_age_h','closing_age_h','entries_age_h') AND ts * 1000 >= $__from AND ts * 1000 <= $__to ORDER BY ts",
+          "queryText": "SELECT ts * 1000 AS time, name, value FROM metrics WHERE name IN ('board_age_h','outcomes_age_h','closing_age_h','entries_age_h') AND ts * 1000 >= $__from AND ts * 1000 <= $__to ORDER BY ts",
+          "timeColumns": ["time"]
+        }
+      ]
+    },
+
+    {
+      "id": 20,
+      "type": "timeseries",
+      "title": "Job duration",
+      "description": "Drift is the early warning. A scrape creeping from 6 to 20 minutes is a DataDome problem well before it becomes a 403.",
+      "gridPos": { "h": 9, "w": 12, "x": 0, "y": 13 },
+      "datasource": { "type": "frser-sqlite-datasource", "uid": "algo-sqlite" },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": { "lineWidth": 1, "fillOpacity": 0, "showPoints": "always", "pointSize": 5 }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "time series",
+          "rawQueryText": "SELECT started_ts * 1000 AS time, job, duration_s AS value FROM runs WHERE duration_s IS NOT NULL AND started_ts * 1000 >= $__from AND started_ts * 1000 <= $__to ORDER BY started_ts",
+          "queryText": "SELECT started_ts * 1000 AS time, job, duration_s AS value FROM runs WHERE duration_s IS NOT NULL AND started_ts * 1000 >= $__from AND started_ts * 1000 <= $__to ORDER BY started_ts",
+          "timeColumns": ["time"]
+        }
+      ]
+    },
+    {
+      "id": 21,
+      "type": "table",
+      "title": "Jobs (14 days)",
+      "description": "Batch jobs only. Streams fail by going silent, not by failing to start, so they are judged from the event data instead — see /health.",
+      "gridPos": { "h": 9, "w": 12, "x": 12, "y": 13 },
+      "datasource": { "type": "frser-sqlite-datasource", "uid": "algo-sqlite" },
+      "fieldConfig": { "defaults": {}, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT job, COUNT(*) AS runs, SUM(status='failed') AS failures, SUM(status='running') AS orphans, ROUND(AVG(duration_s),2) AS mean_s, ROUND(MAX(duration_s),2) AS max_s, ROUND((strftime('%s','now') - MAX(started_ts))/3600.0,1) AS age_h FROM runs WHERE started_ts >= strftime('%s','now') - 14*86400 GROUP BY job ORDER BY age_h",
+          "queryText": "SELECT job, COUNT(*) AS runs, SUM(status='failed') AS failures, SUM(status='running') AS orphans, ROUND(AVG(duration_s),2) AS mean_s, ROUND(MAX(duration_s),2) AS max_s, ROUND((strftime('%s','now') - MAX(started_ts))/3600.0,1) AS age_h FROM runs WHERE started_ts >= strftime('%s','now') - 14*86400 GROUP BY job ORDER BY age_h",
+          "timeColumns": []
+        }
+      ]
+    },
+
+    {
+      "id": 30,
+      "type": "table",
+      "title": "Hit rate by tier",
+      "description": "standard should be a coin flip. goblin is compared to the 73.2% its payout implies. demon has no published multiplier, so there is nothing to compare it to — descriptive only.",
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 22 },
+      "datasource": { "type": "frser-sqlite-datasource", "uid": "algo-sqlite" },
+      "fieldConfig": { "defaults": {}, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT tier, COUNT(*) AS legs, ROUND(AVG(over_hit),4) AS over_rate, SUM(is_push) AS pushes FROM graded_legs GROUP BY tier ORDER BY legs DESC",
+          "queryText": "SELECT tier, COUNT(*) AS legs, ROUND(AVG(over_hit),4) AS over_rate, SUM(is_push) AS pushes FROM graded_legs GROUP BY tier ORDER BY legs DESC",
+          "timeColumns": []
+        }
+      ]
+    },
+    {
+      "id": 31,
+      "type": "table",
+      "title": "Coverage per slate",
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 22 },
+      "datasource": { "type": "frser-sqlite-datasource", "uid": "algo-sqlite" },
+      "fieldConfig": { "defaults": {}, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT game_date, COUNT(*) AS legs, COUNT(DISTINCT game_id) AS games, COUNT(DISTINCT player_id) AS players, ROUND(AVG(over_hit),4) AS over_rate FROM graded_legs GROUP BY game_date ORDER BY game_date DESC LIMIT 21",
+          "queryText": "SELECT game_date, COUNT(*) AS legs, COUNT(DISTINCT game_id) AS games, COUNT(DISTINCT player_id) AS players, ROUND(AVG(over_hit),4) AS over_rate FROM graded_legs GROUP BY game_date ORDER BY game_date DESC LIMIT 21",
+          "timeColumns": []
+        }
+      ]
+    },
+    {
+      "id": 32,
+      "type": "table",
+      "title": "Recent failures",
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 22 },
+      "datasource": { "type": "frser-sqlite-datasource", "uid": "algo-sqlite" },
+      "fieldConfig": { "defaults": {}, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT datetime(started_ts,'unixepoch','localtime') AS started, job, host, error FROM runs WHERE status='failed' ORDER BY run_id DESC LIMIT 25",
+          "queryText": "SELECT datetime(started_ts,'unixepoch','localtime') AS started, job, host, error FROM runs WHERE status='failed' ORDER BY run_id DESC LIMIT 25",
+          "timeColumns": []
+        }
+      ]
+    }
+  ]
+}

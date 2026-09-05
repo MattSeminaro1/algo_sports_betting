@@ -125,7 +125,17 @@ $Jobs = @(
      Cmd  = Join-Path $Root ".venv\Scripts\python.exe"
      Arg  = "-m run.backup"
      At   = "04:00"
-     Desc = "Verified copy of raw payloads, the event log and the database" }
+     Desc = "Verified copy of raw payloads, the event log and the database" },
+  # HOURLY, not daily. A metric sampled once a day is not a trend, it is a
+  # sequence of unrelated points -- you cannot see the shape of a failure in
+  # it. ~20ms per sample against indexed counts; a year is a few megabytes for
+  # the ability to see that the archive flatlined on Tuesday.
+  @{ Name = "algo - sample metrics"
+     Cmd  = Join-Path $Root ".venv\Scripts\python.exe"
+     Arg  = "-m run.sample_metrics --quiet"
+     At   = "00:05"
+     EveryHours = 1
+     Desc = "Hourly time-series sample: archive growth, freshness, failures" }
 )
 
 if ($Remove) {
@@ -182,14 +192,23 @@ foreach ($j in $Jobs) {
       -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
       -StartWhenAvailable -WakeToRun `
       -ExecutionTimeLimit (New-TimeSpan -Hours 2)
-  $trigger = New-ScheduledTaskTrigger -Daily -At $j.At
+  # Most jobs are daily. A few need to sample more often than that -- a metric
+  # taken once a day cannot show a trend, only a sequence of unrelated points.
+  if ($j.EveryHours) {
+    $trigger = New-ScheduledTaskTrigger -Once -At $j.At `
+        -RepetitionInterval (New-TimeSpan -Hours $j.EveryHours)
+  } else {
+    $trigger = New-ScheduledTaskTrigger -Daily -At $j.At
+  }
   $principal = New-ScheduledTaskPrincipal -UserId $User -LogonType Interactive -RunLevel Limited
 
   try {
     Register-ScheduledTask -TaskName $j.Name -Action $action -Trigger $trigger `
         -Settings $settings -Principal $principal -Description $j.Desc `
         -Force -ErrorAction Stop | Out-Null
-    "registered $($j.Name)  (daily $($j.At))"
+    $cadence = if ($j.EveryHours) { "every $($j.EveryHours)h from $($j.At)" }
+               else { "daily $($j.At)" }
+    "registered $($j.Name)  ($cadence)"
   } catch {
     $failed += "$($j.Name): $($_.Exception.Message)"
     "FAILED   $($j.Name): $($_.Exception.Message)"

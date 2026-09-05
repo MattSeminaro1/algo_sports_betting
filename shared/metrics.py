@@ -1,0 +1,169 @@
+"""A tiny time-series store, so observability can show TRENDS and not snapshots.
+
+WHY THIS EXISTS
+---------------
+`runs` records one row per job execution, which answers "did it run and how
+long did it take". It cannot answer:
+
+    is the archive still growing, or did it flatline four days ago?
+    are we scraping fewer board rows than last week?
+    has the stream's event rate halved?
+    is the database growing faster than the disk can take?
+
+Those are the questions that catch a slow failure -- the kind where every job
+exits 0 and the numbers quietly stop moving. The graded archive silently went
+to zero for two days and every job reported ok the whole time. A chart of
+`graded_legs` over time would have shown a cliff on the first day.
+
+DESIGN
+------
+One narrow table: (name, ts, value). No labels, no cardinality management, no
+retention policy beyond a prune. Prometheus solves a problem this does not
+have -- dozens of services, millions of series, a scrape protocol -- and would
+mean another daemon on a box that runs one job.
+
+A sample is a number at a moment. Everything else is a query.
+
+WHAT IS SAMPLED, AND WHY NOT EVERYTHING
+---------------------------------------
+Counts that should MONOTONICALLY GROW, plus a few rates. A metric is worth
+sampling when its flatlining is a bug you would otherwise not notice for days.
+Sampling something that legitimately goes up and down teaches you to ignore
+the chart.
+"""
+
+from __future__ import annotations
+
+import time
+
+from shared import db
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS metrics(
+    name  TEXT NOT NULL,
+    ts    REAL NOT NULL,
+    value REAL NOT NULL,
+    PRIMARY KEY(name, ts)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS ix_metrics_ts ON metrics(ts);
+"""
+
+db.register(_SCHEMA)
+
+# Sampled hourly. Each is a count that should only ever grow, or a freshness
+# age that should stay small -- so a flat line or a rising age is a fault,
+# which is what makes them worth a chart.
+SAMPLES: dict[str, str] = {
+    # The number this whole project exists to produce. Its cliff is the one
+    # that went unnoticed for two days.
+    "graded_legs": "SELECT COUNT(*) FROM graded_legs",
+    "outcomes": "SELECT COUNT(*) FROM outcomes",
+    "closing_lines": "SELECT COUNT(*) FROM closing_lines",
+    "games": "SELECT COUNT(*) FROM games",
+    "players": "SELECT COUNT(*) FROM players",
+    "board_rows": "SELECT COUNT(*) FROM board",
+    "quotes": "SELECT COUNT(*) FROM quotes",
+    "entries": "SELECT COUNT(*) FROM entries",
+    "identity_conflicts": "SELECT COUNT(*) FROM identity_conflicts",
+    # Ages, in hours. These SHOULD stay low; a sawtooth that stops resetting is
+    # a job that stopped running.
+    "board_age_h":
+        "SELECT (strftime('%s','now') - MAX(updated)) / 3600.0 FROM board",
+    "outcomes_age_h":
+        "SELECT (strftime('%s','now') - MAX(ingest_ts)) / 3600.0 FROM outcomes",
+    "closing_age_h":
+        "SELECT (strftime('%s','now') - MAX(observed_ts)) / 3600.0 "
+        "FROM closing_lines",
+    "entries_age_h":
+        "SELECT (strftime('%s','now') - MAX(ingest_ts)) / 3600.0 FROM entries",
+    # Health of the machine itself.
+    "db_mb": "SELECT page_count * page_size / 1048576.0 FROM "
+             "pragma_page_count(), pragma_page_size()",
+    "runs_failed_24h":
+        "SELECT COUNT(*) FROM runs WHERE status='failed' "
+        "AND started_ts > strftime('%s','now') - 86400",
+    "runs_orphaned":
+        "SELECT COUNT(*) FROM runs WHERE status='running' "
+        "AND started_ts < strftime('%s','now') - 10800",
+}
+
+
+def record(name: str, value: float, ts: float | None = None) -> None:
+    """One sample. Never raises -- a metrics write must not break a job."""
+    try:
+        con = db.connect()
+        with db.write_lock:
+            con.execute("INSERT OR REPLACE INTO metrics VALUES(?,?,?)",
+                        (name, ts if ts is not None else time.time(),
+                         float(value)))
+            con.commit()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def sample_all(ts: float | None = None) -> dict:
+    """Take one reading of every metric. Returns {name: value}.
+
+    A query that fails is skipped rather than aborting the sweep: a missing
+    table on a half-built install should cost one series, not all of them.
+    """
+    from shared import (accountstore, boardstore, identity,  # noqa: F401
+                        linestore, outcomestore, quotestore, runlog)
+
+    ts = time.time() if ts is None else ts
+    con = db.connect()
+    out: dict = {}
+    for name, sql in SAMPLES.items():
+        try:
+            row = con.execute(sql).fetchone()
+        except Exception:  # noqa: BLE001
+            continue
+        if row is None or row[0] is None:
+            continue
+        out[name] = float(row[0])
+    if out:
+        try:
+            with db.write_lock:
+                con.executemany(
+                    "INSERT OR REPLACE INTO metrics VALUES(?,?,?)",
+                    [(n, ts, v) for n, v in out.items()])
+                con.commit()
+        except Exception:  # noqa: BLE001
+            pass
+    return out
+
+
+def series(name: str, hours: float = 168.0) -> list[tuple[float, float]]:
+    since = time.time() - hours * 3600
+    return [(r[0], r[1]) for r in db.connect().execute(
+        "SELECT ts, value FROM metrics WHERE name=? AND ts >= ? ORDER BY ts",
+        (name, since))]
+
+
+def latest() -> dict:
+    return {r[0]: r[1] for r in db.connect().execute(
+        "SELECT name, value FROM metrics m WHERE ts = "
+        "(SELECT MAX(ts) FROM metrics WHERE name = m.name)")}
+
+
+def flatlined(name: str, hours: float = 48.0) -> bool:
+    """Has this stopped moving?
+
+    The specific failure worth alerting on: every job exits 0 and the number
+    quietly stops changing. A count that has not moved in two days is either a
+    dead pipeline or a metric that should never have been sampled.
+    """
+    pts = series(name, hours)
+    if len(pts) < 3:
+        return False
+    vals = [v for _ts, v in pts]
+    return max(vals) == min(vals)
+
+
+def prune(keep_days: float = 400.0) -> int:
+    cutoff = time.time() - keep_days * 86400
+    con = db.connect()
+    with db.write_lock:
+        n = con.execute("DELETE FROM metrics WHERE ts < ?", (cutoff,)).rowcount
+        con.commit()
+    return n

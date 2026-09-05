@@ -336,9 +336,40 @@ def check_job_failures() -> dict | None:
                      f"python -m run.query --example failures")}
 
 
+# Counts that should only ever rise. A flat line means the pipeline stopped
+# while every job kept exiting 0 -- which is exactly what happened when the
+# graded archive silently went to zero for two days.
+GROWTH_METRICS = ("graded_legs", "outcomes", "closing_lines")
+FLATLINE_H = 48.0
+
+
+def check_flatlined() -> dict | None:
+    """Has anything stopped growing?
+
+    The slow failure no other check sees. Every job runs, every job succeeds,
+    and a number quietly stops moving. Staleness checks miss it because the
+    files are being written; failure checks miss it because nothing failed.
+    Only the shape over time shows it.
+    """
+    from shared import metrics
+
+    stalled = [n for n in GROWTH_METRICS
+               if metrics.flatlined(n, hours=FLATLINE_H)]
+    if not stalled:
+        return None
+    return {"issue": "metrics_flatlined", "action": "none",
+            "title": f"{', '.join(stalled)} has not moved in "
+                     f"{FLATLINE_H/24:.0f} days",
+            "body": (f"These only ever grow, so a flat line means the pipeline "
+                     f"stopped while the jobs kept reporting ok. Check "
+                     f"python -m run.query --example job_health, and the "
+                     f"Archive growth panel in Grafana.")}
+
+
 CHECKS = (check_task_ran, check_board, check_settlement, check_credits,
           check_account, check_outcomes, check_identity_conflicts,
-          check_closing_lines, check_orphan_runs, check_job_failures)
+          check_closing_lines, check_orphan_runs, check_job_failures,
+          check_flatlined)
 
 
 def run_checks() -> list[dict]:
