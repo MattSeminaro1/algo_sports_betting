@@ -1,0 +1,237 @@
+# What this archive has established
+
+Measured facts about the PrizePicks board, so the next session does not
+re-derive them — and, where a belief turned out to be wrong, what replaced it.
+
+Every number here was regenerated from the database on **2026-09-05** rather
+than transcribed from notes. Transcription is how a measurement becomes
+folklore, which is most of what the work below was correcting. Each section
+names the function that recomputes it; if a figure and its function disagree,
+**the function is right and this file is stale**.
+
+Archive at time of writing: **31,521 graded legs across 67 games**,
+2026-08-29 to 2026-09-03.
+
+---
+
+## 1. The board is three populations, not three tiers
+
+`shared/views.py :: v_tier_sides` · `run.query --example tier_rates`
+
+PrizePicks sends `allowed_wager_types` on every projection. It was parsed into
+nothing until 2026-09-05, and without it the largest tier on the board is an
+average of two populations that behave nothing alike:
+
+| tier | takeable sides | legs | over rate | your bet's rate |
+|---|---|---|---|---|
+| demon | **over only** | 10,961 | 9.1% | **9.1%** — forced |
+| demon | under_or_over | 13,653 | 27.7% | 72.3% on the under |
+| goblin | over only | 1,256 | 67.2% | 67.2% |
+| goblin | under_or_over | 4,042 | 65.5% | 65.5% |
+| standard | over only | 82 | 53.7% | 53.7% |
+| standard | under_or_over | 1,313 | 49.9% | 50.1% |
+
+**An over-only demon is a bet you are forced onto that loses ten times in
+eleven.** Two thirds of the archive is demons, so the blended "demon 19.4%"
+that this project quoted for weeks described neither half of itself.
+
+Goblin and standard are each ONE population — their halves agree within two
+points — which is what makes the demon split a finding rather than an artifact
+of slicing.
+
+**Not a conclusion:** the 72.3% under on both-sides demons is *not* a bet.
+Which side carries the demon payout is not in any captured data.
+
+---
+
+## 2. Nothing on the standard board deviates from a coin flip
+
+`shared/boardedge.py :: summary()` · view `v_stat_edge`
+
+> no stat deviates from a coin flip (11 testable, largest |z| = 0.94 on hits)
+
+Eleven stat types with 20+ games each. This is the cheapest edge search
+available — no book, no closing line, so it runs on the whole archive — and it
+finds nothing.
+
+`z` counts **games, not legs**. Legs inside one game share a pitcher, a park
+and a game script: 100 legs across 4 games at 72% overs is z = 4.4 on legs and
+0.88 on games. The first looks like a discovery and is four afternoons. This
+project once reported a 14–36 point calibration gap measured off 112 legs that
+were all one game.
+
+### And the bar it would have to clear
+
+`shared/boardedge.py :: required_edge()`
+
+| entry | quote | need per leg | board gives | short by |
+|---|---|---|---|---|
+| 2-pick | 3.00x (p25) | 57.7% | 50.3% | **7.4 pts** |
+| 3-pick | 5.50x (p25) | 56.7% | 50.3% | **6.3 pts** |
+
+Priced at the 25th-percentile quote, not the headline multiplier, because §3.
+
+---
+
+## 3. The multiplier cannot be predicted before placing
+
+`shared/payoutaudit.py :: quote_distribution(), corroboration(), ev_band()`
+
+`POWER_MULT` says a 3-pick pays 6.0x. Across 55 entries carrying the quote the
+app actually gave:
+
+- exact on **55%** of entries; the priced table runs **+3.5%** optimistic overall
+  and **+7.3%** on 3-picks
+- 3-pick quotes range **3.25x to 6.20x**
+- **two identically composed all-standard 3-picks were quoted 6.00x and 5.50x**
+
+That last one is decisive: no table keyed on (size, tier composition) can
+produce both. `GOBLIN_MIX_MULT` and `CORRELATED_3PICK_MULT` are not an
+incomplete explanation, they are the wrong *shape* of explanation. The board
+payload carries `odds_type` per projection and **no payout table**, so there is
+nothing to read either.
+
+Best lead, n=3, recorded as `reduction_evidence()` and deliberately **not** as a
+constant: both 5.50x entries held a same-team pair with mechanically
+overlapping stats (`Runs` × `Hits+Runs+RBIs`); the same-team pair quoted at full
+6.00x held `Total Bases` × `Hits`.
+
+### Which multipliers have ever been observed
+
+| size | priced | evidence |
+|---|---|---|
+| 2-pick | 3.00x | 28 quotes |
+| 3-pick | 6.00x | 27 quotes |
+| 4/5/6-pick | 10 / 20 / 37.5x | **never quoted** — published table |
+| any flex | `FLEX_MULT` | **never placed** — all 60 entries are `prizepools` |
+
+A table demonstrably wrong on the sizes that *can* be checked is not more
+trustworthy on the sizes that cannot.
+
+### A push is not a refund
+
+`full_payout_multipliers` is indexed by how far the entry fell short, and
+`ladder[0][0]` equals `amount_to_win / amount_bet` on all 59 entries. The lower
+rungs are where a **pushed** leg lands you: the leg is removed and the entry
+re-prices as the smaller one, so a 3-pick quoted at 6.0x pays 3.0x and still
+reports `is_perfect_lineup`. Three such demotions have cost **$106**.
+
+---
+
+## 4. Correlation is real, small, and not comparable across tiers
+
+`shared/correlations.py :: stats(), stability(), replicates()`
+
+**Lift is bounded by `1 / max(p_a, p_b)`.** A 21%-base-rate tier can reach 4.8
+where a 50% tier cannot exceed 2.0, so pooling tiers does not average two
+estimates of one quantity — it mixes quantities with different ceilings, and
+the larger population wins:
+
+| relationship | pooled | demon | **standard** (what gets bet) | goblin |
+|---|---|---|---|---|
+| same_player | 1.470 | 1.904 | **1.337** | 1.173 |
+| same_team | 1.064 | 1.151 | **1.049** | 1.011 |
+| opponent | 0.996 | 1.000 | **1.016** | 0.998 |
+
+Each measured twice, on the two halves of the archive:
+
+- `same_player` 1.3552 → 1.3146 — holds
+- `same_team` 1.0298 → 1.0742 — holds, but the **spread (0.044) is the size of
+  the whole effect (0.049)**
+- `opponent` 0.9823 → 1.0570 — **flips across independence**, which is
+  `FLAT = 0.02` earning its keep by flattening it to exactly 1.0
+
+Stat-pair *detail* is licensed per tier by its own split-half test
+(`correlation_replication`). Standard tier has **zero testable pairs**, so it
+uses the coarse relationship lift and cannot reach for `Home Runs × RBIs = 3.57`
+— a demon result.
+
+---
+
+## 5. The record so far means less than it looks
+
+`shared/perfstats.py :: verdict(), reconcile()`
+
+46 settled entries, **ROI +22.1%**, verdict:
+
+> suggestive, far from established
+
+A 90% bootstrap interval runs −23% to +70% — 93 points wide, which is what a few
+dozen parlays buys. Against a random entry on this board (−26%) a run this good
+happens ~4.7% of the time by luck alone. And the baseline is the wrong one in a
+knowable direction: these entries were *selected*, and the mix is multi-tier
+while −26% is standard-only.
+
+**Entries explain only 58% of the returns the ledger recorded.** The ledger is
+the bank record and is the one to believe; the shortfall is missing scrape rows,
+not missing money — but every split is computed on that 58%.
+
+Behavioural facts (`shared/behavior.py`): 31 deposits totalling $925 across 34
+days on 23 distinct days — near-daily funding, **not a persistent bankroll**, so
+a fractional-Kelly rule is not currently expressible. Stake is **flat** after a
+win vs a loss ($14.06 / $13.57). Median time to settle 4.5h.
+
+---
+
+## 6. What is still not measurable
+
+`shared/calibration.py :: coverage("standard")`
+
+Book calibration for the tier the engine prices: **24 legs across 4 games**,
+against a 30-game gate. Not "no edge found" — *not yet askable*.
+
+Closing lines freeze at first pitch and results land after, so the two sides are
+offset by about a slate and the overlap grows roughly a game-day at a time.
+Pooled the sample looks like 420 legs, but it is **72% demon**, and `line_match`
+selects a peculiar subset per tier: a demon line equal to the book's line is a
+demon PrizePicks chose *not* to make hard.
+
+Also blocked: **leg-level attribution**. The ledger names every leg of all 60
+entries (`entries.leg_ids`), but 129 legs across 51 entries have no player or
+line because only a signed-in fetch carries them. Until they land, nothing can
+say *which* leg lost an entry. Prediction ids are a different id space from
+board projection ids — 0 of 152 match — so this cannot be closed by joining.
+
+---
+
+## 7. Three independent reasons to stay on standard tier
+
+Worth stating together, because they were found separately and agree:
+
+1. **Outcome** — over-only demons are a forced bet hitting 9.1% (§1).
+2. **Payout** — the demon multiplier is not in any captured data, and even the
+   observable multipliers are unpredictable (§3).
+3. **Pricing** — the devig method choice moves a fair probability by 0.0029 at
+   p≈0.5 and **0.0322 at p≈0.1** (`fairvalue.method_sensitivity()`). At demon
+   probabilities the book number is method-dependent to within a third of its
+   own value; at standard probabilities the choice is worth a third of a point.
+
+---
+
+## 8. Failure modes this codebase keeps producing
+
+Each is now guarded by a test, because each happened more than once.
+
+| pattern | guard |
+|---|---|
+| A demon statistic applied to a standard bet — hit rate, lift, the licence for finer lift, calibration, the query examples | `tests/test_query_examples.py` — no example may average `over_hit` without naming a tier |
+| A check watching a proxy: settlement freshness from a dead JSONL, task health from names not results | `tests/test_doctor_health.py` |
+| A page failing while its modules pass — the endpoints swallow exceptions on purpose | `tests/test_api_smoke.py` — serves the real handler, fails on `error` at any depth. **Its fixture must stay seeded**: on an empty DB the faulty loop never runs |
+| An explicit column list forgetting a new column (`wager_sides` was missed in three) | `tests/test_column_surfaces.py` |
+| `CREATE VIEW IF NOT EXISTS` silently ignoring every later edit | `tests/test_calibration_tier.py` — all views DROP first |
+| A constant nobody checked, or that reaches nothing while reading as belief | `tests/test_corroboration.py`, `tests/test_payout_reachability.py` |
+| Counting legs where games are the sample | `boardedge`, `calibration`, and the example-query rule |
+
+---
+
+## 9. Open, and worth doing next
+
+- **Fetch the missing legs** — `python -m prediction.pp_account --login`. Unblocks
+  leg-level attribution (§6) and grows every account-side split.
+- **Let calibration reach 30 games** — arrives on its own, roughly a slate a day.
+- **Establish which side of a both-sides demon is payable.** If the under of a
+  demon pays anything near the standard rate, §1's 72.3% becomes interesting.
+  Currently unanswerable from captured data.
+- **Do not build the optimizer without pricing flex first.**
+  `tests/test_payout_reachability.py` fails the moment `batch_pickem.optimize`
+  is imported, deliberately: twelve unverified numbers would become live prices.

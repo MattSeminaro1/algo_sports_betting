@@ -7,6 +7,11 @@ becomes a graded result, [`ANALYTICS.md`](ANALYTICS.md) for the query and
 observability layers, [`../deploy/SETUP.md`](../deploy/SETUP.md) for standing
 up a machine. This one is *what to type*.
 
+**[`FINDINGS.md`](FINDINGS.md) is what the archive has actually established** —
+which tiers are worth betting and which are a trap, what the payout table gets
+wrong, and what is not yet measurable. Read it before acting on any number
+this system prints, and before re-investigating something it already answers.
+
 ---
 
 ## The 30-second version
