@@ -275,6 +275,92 @@ function insights(ins){
       off > 0.01 ? "warn" : "");
   }
 
+  // ---- the quote spread the priced table sits inside ----
+  const sp = (pay.spread || {});
+  const sizes = Object.keys(sp).filter(k => sp[k].n >= 3);
+  if(sizes.length){
+    h += card("What the app actually quoted",
+      `<table class="mini">
+        <tr><th>size</th><th class="num">quotes</th><th class="num">worst</th>
+            <th class="num">p10</th><th class="num">p25</th>
+            <th class="num">median</th><th class="num">best</th>
+            <th class="num">priced at</th></tr>`
+      + sizes.map(k => { const d = sp[k]; return `<tr>
+          <td>${k}-pick${d.usable?"":' <span class="dim">thin</span>'}</td>
+          <td class="num">${d.n}</td>
+          <td class="num bad">${d.min.toFixed(2)}x</td>
+          <td class="num">${d.p10.toFixed(2)}x</td>
+          <td class="num">${d.p25.toFixed(2)}x</td>
+          <td class="num">${d.median.toFixed(2)}x</td>
+          <td class="num good">${d.max.toFixed(2)}x</td>
+          <td class="num dim">${d.priced==null?"—":d.priced.toFixed(2)+"x"}</td>
+        </tr>`; }).join("") + `</table>`,
+      `Every EV on the recommendations page is computed at the "priced at"
+       column, which is the BEST end of this spread. The engine cannot predict
+       which quote it will be offered — two identically composed all-standard
+       3-picks came back at 6.00x and 5.50x — so slips there also carry what
+       they are worth at the 25th percentile.`);
+  }
+
+  // ---- the one lead on why the quote moves ----
+  const ev = pay.evidence || {};
+  if(ev.n){
+    const red = (ev.rows||[]).filter(r => r.reduced);
+    h += card("Why the multiplier moved",
+      `<div class="note">${esc(ev.why)}</div>`
+      + `<table class="mini" style="margin-top:8px">
+          <tr><th>placed</th><th></th><th class="num">quoted</th>
+              <th class="num">priced</th><th>same-team pair</th></tr>`
+      + (ev.rows||[]).map(r => `<tr>
+          <td>${esc((r.created_at||"").slice(0,10))}</td>
+          <td>${r.size}-pick <span class="dim">${esc((r.tiers||[]).join("/"))}</span></td>
+          <td class="num ${r.reduced?'bad':''}">${r.quoted.toFixed(2)}x</td>
+          <td class="num dim">${r.priced==null?"—":r.priced.toFixed(2)+"x"}</td>
+          <td class="note">${(r.same_team_pairs||[]).map(p =>
+              `${esc(p.team)}: ${esc((p.stats||[]).join(" × "))}`).join("; ")
+              || '<span class="dim">none</span>'}</td>
+        </tr>`).join("") + `</table>`,
+      `${red.length} of ${ev.n} were quoted below the priced table. Tier
+       composition does not separate them. The only pattern so far: the reduced
+       entries held same-team pairs whose stats overlap MECHANICALLY (a run
+       scored is part of Hits+Runs+RBIs), while a same-team pair with unrelated
+       stats was quoted in full. That is three pairs — a lead, not a rule.`);
+  }
+
+  // ---- how the betting behaved, as opposed to how it did ----
+  const bh = ins.behavior || {};
+  if(bh.funding && bh.funding.n){
+    const f = bh.funding, stk = bh.staking || {}, dep = bh.deposits || {},
+          lag = bh.settle_lag || {};
+    h += card("How the betting was run",
+      `<div class="grid">`
+      + kv("deposits", f.n)
+      + kv("deposited", money(f.total_cents))
+      + kv("average", money(f.avg_cents))
+      + kv("per week", f.per_week==null ? "—" : f.per_week.toFixed(1))
+      + kv("median settle", lag.median_h==null ? "—"
+           : lag.median_h.toFixed(1)+"h")
+      + `</div>`
+      + (stk.pattern ? `<div style="margin-top:12px"><div class="k"
+          style="margin-bottom:6px">Stake against the previous result</div>
+          <table class="mini">
+            <tr><th></th><th class="num">n</th><th class="num">mean</th>
+                <th class="num">median</th></tr>`
+          + ["after_win","after_loss"].filter(k => stk[k]).map(k => `<tr>
+              <td>${k.replace("_"," ").replace("after","after a")}</td>
+              <td class="num">${stk[k].n}</td>
+              <td class="num">${money(stk[k].mean_cents)}</td>
+              <td class="num">${money(stk[k].median_cents)}</td></tr>`).join("")
+          + `</table><div class="note">${esc(stk.pattern)}</div></div>` : "")
+      + (dep.verdict ? `<div class="note" style="margin-top:10px">
+          Deposits: ${esc(dep.verdict)}.</div>` : ""),
+      `Descriptive. ${f.n} deposits across ${f.days_with_a_deposit} days is
+       near-daily funding rather than one float being drawn down, which is
+       worth knowing because a fractional-bankroll staking rule needs a
+       bankroll that persists between entries.`
+      + (dep.note ? ` ${esc(dep.note)}` : ""));
+  }
+
   // ---- what the account still cannot answer ----
   const gap = ins.leg_gap || [];
   if(gap.length){

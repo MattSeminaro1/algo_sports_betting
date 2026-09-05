@@ -15,7 +15,7 @@
   "description": "Is anything this produces any good? Every other dashboard says the pipeline is ALIVE -- rows arriving, jobs exiting 0. None of them say whether the numbers are right. The top-left panel is the sample size that decides whether the rest of this page means anything, and it is counted in GAMES because legs inside a game are not independent.",
   "panels": [
     {
-      "id": 14,
+      "id": 18,
       "type": "stat",
       "title": "Calibration sample",
       "description": "GAMES with both a closing line and a settled result. Legs are not the sample: legs inside one game share a pitcher, a park and a game script. This project once reported a 16-point calibration gap off 112 legs that were all ONE game. Below 30 games, read nothing here as a measurement.",
@@ -72,7 +72,7 @@
       ]
     },
     {
-      "id": 15,
+      "id": 19,
       "type": "stat",
       "title": "Standard tier over-rate",
       "description": "Should be a coin flip. Drift away from 50% is either an edge or a grading bug, and it is worth knowing which before it is worth betting on.",
@@ -122,7 +122,7 @@
       ]
     },
     {
-      "id": 16,
+      "id": 20,
       "type": "stat",
       "title": "Line-matched legs",
       "description": "Legs where the book's line equals the PrizePicks line. A devigged probability is a probability AT ITS OWN LINE, so everything else is not a disagreement -- it is a different question.",
@@ -171,7 +171,7 @@
       ]
     },
     {
-      "id": 17,
+      "id": 21,
       "type": "stat",
       "title": "Graded legs",
       "description": "The archive the whole thing rests on.",
@@ -220,7 +220,7 @@
       ]
     },
     {
-      "id": 18,
+      "id": 22,
       "type": "timeseries",
       "title": "Is the model measurable yet?",
       "description": "calibration_games is the one to watch fill -- it grows by roughly a slate a day, because closing lines freeze at first pitch and results land after. A FLAT line here means the two halves of the join stopped meeting, which every other panel would still report as healthy.",
@@ -259,7 +259,7 @@
       ]
     },
     {
-      "id": 19,
+      "id": 23,
       "type": "timeseries",
       "title": "Standard tier over-rate over time",
       "description": "A coin flip that stops being one is the earliest sign that either the board changed or the grader broke.",
@@ -298,7 +298,7 @@
       ]
     },
     {
-      "id": 20,
+      "id": 24,
       "type": "table",
       "title": "Calibration: what the books said vs what happened",
       "description": "Read the games column FIRST. `gap` is observed minus predicted, so negative means the books were high on overs. A dramatic gap on a handful of games is an afternoon's weather, not a finding.",
@@ -330,7 +330,7 @@
       ]
     },
     {
-      "id": 21,
+      "id": 25,
       "type": "table",
       "title": "Does disagreeing with the line pay?",
       "description": "Read `excess`, NOT book_side_hit. The latter rises with disagreement by construction -- a book 20 points off 0.5 is calling a near-certainty -- so its gradient is arithmetic. `excess` is what survives subtracting the book's own forecast, and edge lives only there.",

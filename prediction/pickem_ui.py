@@ -2466,7 +2466,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             try:
                 from shared import accountstore
                 rng = self._args().get("range", "30d")
-                from shared import perfstats, payoutaudit
+                from shared import behavior, perfstats, payoutaudit
                 return self._json({
                     **accountstore.performance(rng),
                     # The analysis, alongside the money. Deliberately NOT
@@ -2487,6 +2487,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         # computed with is the one the app actually quotes.
                         "payout": payoutaudit.stats(),
                         "leg_gap": accountstore.missing_legs(),
+                        # How the betting behaved, as opposed to how it did.
+                        "behavior": behavior.summary(),
                     },
                     "ranges": [{"key": k, "label": accountstore.RANGE_LABELS[k]}
                                for k in accountstore.RANGES],
