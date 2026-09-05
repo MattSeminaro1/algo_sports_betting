@@ -376,32 +376,45 @@ def check_calibration_coverage() -> Check:
 
 
 def check_streams() -> Check:
-    """Is each event-log venue still writing?
+    """Is each event-log venue writing as often as its driver should?
 
-    Distinct from check_services, which probes PORTS. A stream can be bound
-    and accepting connections while producing nothing -- listening is not
-    working, and the port check would call that healthy.
+    Distinct from check_services, which probes PORTS. A feed can be bound and
+    accepting connections while producing nothing -- listening is not working,
+    and the port check would call that healthy.
 
-    Per venue because they fail independently: parlayapi went quiet for two
-    days while kalshi_weather and nws wrote every few seconds, and a pooled
-    age would have reported the freshest and hidden it.
+    Per venue, and against each venue's OWN cadence. One threshold for all of
+    them was wrong in both directions: 30-minute polls look dead under a
+    stream's expectation, and a WebSocket that should write every few seconds
+    looks fine an hour after it died.
+
+    An UNSUPERVISED venue is reported apart from the fault. parlayapi has no
+    scheduled task and has run once ever; its silence is a configuration gap,
+    not a failure, and raising it hourly as a fault is how a check teaches you
+    to skip past it.
     """
     try:
-        from shared import eventlog, metrics
+        from shared import eventlog
         venues = eventlog.venue_freshness()
     except Exception as e:  # noqa: BLE001
         return Check("streams", FAIL, f"{type(e).__name__}: {e}", "")
     if not venues:
         return Check("streams", WARN, "no event-log partitions yet",
-                     "nothing has streamed; start the collector")
-    quiet = [v for v in venues if v["age_h"] > metrics.STREAM_LIVE_MAX_H]
-    live = len(venues) - len(quiet)
-    detail = f"{live}/{len(venues)} writing within the hour"
-    if quiet:
-        detail += " -- quiet: " + ", ".join(
-            f"{v['venue']} {v['age_h']:.1f}h" for v in quiet)
-    return _c("streams", not quiet, detail,
-              "a quiet venue is a dead feed; restart its collector",
+                     "nothing has collected; start the collector")
+
+    supervised = [v for v in venues if v["supervised"]]
+    late = [v for v in supervised if v["late"]]
+    idle = [v for v in venues if not v["supervised"]]
+
+    detail = f"{len(supervised) - len(late)}/{len(supervised)} supervised on cadence"
+    if late:
+        detail += " -- late: " + ", ".join(
+            f"{v['venue']} {v['age_h']:.1f}h" for v in late)
+    if idle:
+        detail += " -- unsupervised: " + ", ".join(
+            f"{v['venue']} {v['age_h']:.1f}h" for v in idle)
+    return _c("streams", not late, detail,
+              "a supervised venue past twice its interval is a dead feed; "
+              "check its scheduled task",
               warn_only=True)
 
 

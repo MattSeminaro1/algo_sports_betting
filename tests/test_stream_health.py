@@ -22,7 +22,13 @@ from shared import eventlog, metrics
 
 @pytest.fixture()
 def log(tmp_path):
-    """An event log with venues of different ages."""
+    """An event log with venues of different ages.
+
+    Writes NO parseable events, so freshness falls back to the file mtime.
+    That is deliberate: these cases are about which venue is judged how, and
+    the mtime path still has to work. `events` below is the fixture for the
+    cases about where the timestamp comes from.
+    """
     def venue(name, age_h, size=100):
         d = tmp_path / "date=2026-09-05" / f"venue={name}"
         d.mkdir(parents=True, exist_ok=True)
@@ -30,6 +36,31 @@ def log(tmp_path):
         p.write_bytes(b"x" * size)
         when = time.time() - age_h * 3600
         import os
+        os.utime(p, (when, when))
+        return p
+    return venue
+
+
+@pytest.fixture()
+def events(tmp_path):
+    """A venue whose last EVENT and file MTIME disagree -- the real case."""
+    def venue(name, event_age_h, mtime_age_h, day="2026-09-02", gz=False):
+        import gzip
+        import json
+        import os
+
+        d = tmp_path / f"date={day}" / f"venue={name}"
+        d.mkdir(parents=True, exist_ok=True)
+        p = d / ("events.jsonl.gz" if gz else "events.jsonl")
+        last = time.time() - event_age_h * 3600
+        lines = "".join(
+            json.dumps({"ingest_ts": last - n, "venue": name, "kind": "quote"})
+            + "\n" for n in (2, 1, 0))
+        if gz:
+            p.write_bytes(gzip.compress(lines.encode()))
+        else:
+            p.write_text(lines, encoding="utf-8")
+        when = time.time() - mtime_age_h * 3600
         os.utime(p, (when, when))
         return p
     return venue
@@ -89,28 +120,124 @@ def test_no_event_log_is_empty_not_an_error(tmp_path):
     assert eventlog.venue_freshness(tmp_path / "nope") == []
 
 
+# ------------------------------------------- the timestamp compaction moved
+
+def test_the_last_event_wins_over_the_file_mtime(events, tmp_path):
+    """COMPACTION REWRITES THE FILE, so mtime is not when the venue wrote.
+
+    The live case: parlayapi's last event was 2026-09-02 22:37 and its file
+    carried 2026-09-03 20:10, because the gzip pass touched it. Reading mtime
+    reported the feed 21 hours fresher than it was -- and compaction runs on a
+    schedule, so the longer a venue stays dead the more reliably something
+    refreshes its apparent heartbeat.
+    """
+    events("parlayapi", event_age_h=66.0, mtime_age_h=44.0)
+    v = eventlog.venue_freshness(tmp_path)[0]
+    assert v["age_h"] == pytest.approx(66.0, abs=0.1)
+    assert v["from_mtime"] is False
+
+
+def test_a_compacted_gz_partition_is_read_too(events, tmp_path):
+    """parlayapi's only partition is already gzipped -- if .gz were skipped
+    its age would come from mtime, which is the number compaction moved."""
+    events("parlayapi", event_age_h=66.0, mtime_age_h=44.0, gz=True)
+    v = eventlog.venue_freshness(tmp_path)[0]
+    assert v["age_h"] == pytest.approx(66.0, abs=0.1)
+    assert v["from_mtime"] is False
+
+
+def test_mtime_is_the_fallback_when_nothing_parses(log, tmp_path):
+    """A partial final line, or a file of something else entirely."""
+    log("junk", 3.0)
+    v = eventlog.venue_freshness(tmp_path)[0]
+    assert v["from_mtime"] is True
+    assert v["age_h"] == pytest.approx(3.0, abs=0.1)
+
+
+# ------------------------------------------------- cadence, not one threshold
+
+def test_a_poll_is_not_judged_as_a_stream(events, tmp_path):
+    """nws writes one ~2s pass every 30 minutes, measured over 343 passes.
+
+    Twenty-five minutes of silence is that venue working exactly as designed.
+    Under a stream's expectation it reads as dead.
+    """
+    events("nws", event_age_h=25 / 60, mtime_age_h=25 / 60)
+    v = eventlog.venue_freshness(tmp_path)[0]
+    assert v["driver"] == "poll"
+    assert v["expected_every_s"] == 1800.0
+    assert v["late"] is False
+
+
+def test_a_poll_that_missed_two_intervals_is_late(events, tmp_path):
+    events("nws", event_age_h=1.2, mtime_age_h=1.2)
+    assert eventlog.venue_freshness(tmp_path)[0]["late"] is True
+
+
+def test_one_missed_pass_is_not_late(events, tmp_path):
+    """The scheduler retries on its own; alerting on a single miss is noise."""
+    events("nws", event_age_h=0.7, mtime_age_h=0.7)
+    assert eventlog.venue_freshness(tmp_path)[0]["late"] is False
+
+
+def test_an_unsupervised_venue_is_never_late(events, tmp_path):
+    """parlayapi is a hand-run WebSocket with no scheduled task.
+
+    It is silent because nothing starts it, which is a configuration gap and
+    not a fault. Flagging it hourly is how a check trains you to ignore it.
+    """
+    events("parlayapi", event_age_h=66.0, mtime_age_h=66.0)
+    v = eventlog.venue_freshness(tmp_path)[0]
+    assert v["supervised"] is False
+    assert v["late"] is False
+
+
+def test_an_undeclared_venue_is_assumed_supervised(events, tmp_path):
+    """A feed nobody wrote down is likelier forgotten than deliberate, so the
+    default failure is a question rather than silence."""
+    events("brand_new_feed", event_age_h=9.0, mtime_age_h=9.0)
+    v = eventlog.venue_freshness(tmp_path)[0]
+    assert v["supervised"] is True and v["late"] is True
+
+
 # ------------------------------------------------------------- the doctor
 
-def test_the_doctor_names_the_quiet_venue(log, tmp_path, monkeypatch):
+def test_the_doctor_names_the_late_venue(log, tmp_path, monkeypatch):
     from run import doctor
 
-    log("live", 0.01)
-    log("gone", 44.0)
+    log("nws", 0.01)
+    log("kalshi_weather", 44.0)
     monkeypatch.setattr(eventlog, "EVENTS_DIR", tmp_path)
 
     c = doctor.check_streams()
     assert c.status != doctor.OK
-    assert "gone" in c.detail and "44" in c.detail
+    assert "kalshi_weather" in c.detail and "44" in c.detail
     assert "1/2" in c.detail
 
 
-def test_all_live_is_ok(log, tmp_path, monkeypatch):
+def test_all_on_cadence_is_ok(log, tmp_path, monkeypatch):
     from run import doctor
 
-    log("a", 0.01)
-    log("b", 0.02)
+    log("nws", 0.01)
+    log("kalshi_weather", 0.02)
     monkeypatch.setattr(eventlog, "EVENTS_DIR", tmp_path)
     assert doctor.check_streams().status == doctor.OK
+
+
+def test_an_unsupervised_venue_is_reported_without_failing(log, tmp_path,
+                                                           monkeypatch):
+    """It is named -- it should be visible that a feed is configured off --
+    but it does not make the check red, because it will never go green."""
+    from run import doctor
+
+    log("nws", 0.01)
+    log("parlayapi", 66.0)
+    monkeypatch.setattr(eventlog, "EVENTS_DIR", tmp_path)
+
+    c = doctor.check_streams()
+    assert c.status == doctor.OK
+    assert "unsupervised" in c.detail and "parlayapi" in c.detail
+    assert "1/1" in c.detail          # parlayapi is not in the denominator
 
 
 def test_a_port_check_would_not_catch_this(log, tmp_path, monkeypatch):
@@ -121,7 +248,7 @@ def test_a_port_check_would_not_catch_this(log, tmp_path, monkeypatch):
     """
     from run import doctor
 
-    log("bound_but_silent", 30.0)
+    log("bound_but_silent", 30.0)     # undeclared => supervised by default
     monkeypatch.setattr(eventlog, "EVENTS_DIR", tmp_path)
     assert doctor.check_streams().status != doctor.OK
 
@@ -143,3 +270,92 @@ def test_stream_series_are_sampled_per_venue(log, tmp_path, monkeypatch):
     assert out["stream_age_h.alpha"] < 1
     assert out["stream_age_h.beta"] > 24
     assert out["streams_live"] == 1.0
+
+
+def test_the_expected_interval_is_sampled_for_supervised_venues(log, tmp_path,
+                                                                monkeypatch):
+    """So a panel can show age against what THAT venue is meant to do."""
+    log("nws", 0.01)
+    log("parlayapi", 66.0)
+    monkeypatch.setattr(eventlog, "EVENTS_DIR", tmp_path)
+
+    out = metrics.sample_all()
+    assert out["stream_expect_h.nws"] == pytest.approx(0.5)
+    # Absent, not zero: an unsupervised venue has no expectation, and a 0
+    # would render as "expected every 0h", i.e. late always.
+    assert "stream_expect_h.parlayapi" not in out
+
+
+# ------------------------------------------------------- the Grafana panel
+
+def _panel(pid):
+    import json
+    import pathlib
+
+    root = pathlib.Path(__file__).resolve().parents[1]
+    d = json.loads((root / "deploy" / "grafana" / "dashboards" / "pipeline.json")
+                   .read_text(encoding="utf-8"))
+    return next(p for p in d["panels"] if p.get("id") == pid)
+
+
+def test_the_venue_panel_takes_the_latest_value_per_name(log, tmp_path,
+                                                         monkeypatch):
+    """Not the latest of the whole family.
+
+    `ts = (SELECT MAX(ts) FROM metrics WHERE name LIKE 'stream_age_h.%')`
+    returns every venue only while one sweep writes them all at one shared
+    timestamp -- which sample_all() does, so it is correct today and silently
+    drops venues the moment that stops being true.
+    """
+    from shared import db
+
+    log("nws", 0.01)
+    log("kalshi_weather", 0.02)
+    log("parlayapi", 66.0)
+    monkeypatch.setattr(eventlog, "EVENTS_DIR", tmp_path)
+    for name, value in metrics.sample_all().items():
+        # Deliberately staggered, one second apart, to break the family-wide
+        # MAX(ts) that the per-name form survives.
+        metrics.record(name, value, ts=time.time() + hash(name) % 60)
+
+    rows = db.connect().execute(_panel(12)["targets"][0]["rawQueryText"]).fetchall()
+    assert {r["venue"] for r in rows} == {"nws", "kalshi_weather", "parlayapi"}
+
+
+def test_the_panel_labels_an_unsupervised_venue_rather_than_calling_it_late(
+        log, tmp_path, monkeypatch):
+    from shared import db
+
+    log("nws", 0.01)
+    log("parlayapi", 66.0)
+    monkeypatch.setattr(eventlog, "EVENTS_DIR", tmp_path)
+    metrics.sample_all()
+
+    state = {r["venue"]: r["state"] for r in db.connect().execute(
+        _panel(12)["targets"][0]["rawQueryText"])}
+    assert state["parlayapi"] == "unsupervised"
+    assert state["nws"] == "ok"
+
+
+def test_the_stat_panel_counts_lateness_not_liveness():
+    """A "streams live" stat sits at 2-of-3 forever while parlayapi is
+    unconfigured, and a panel that is never green stops being read."""
+    q = _panel(11)["targets"][0]["rawQueryText"]
+    assert "streams_late" in q and "streams_live" not in q
+    steps = _panel(11)["fieldConfig"]["defaults"]["thresholds"]["steps"]
+    assert steps[0]["color"] == "green" and steps[0]["value"] is None
+    assert any(s["color"] == "red" and s["value"] == 1 for s in steps)
+
+
+def test_streams_late_ignores_a_venue_nothing_supervises(log, tmp_path,
+                                                         monkeypatch):
+    """streams_live counts parlayapi as quiet, which it is, and always will
+    be. streams_late is the series worth alerting on: an alert that never
+    clears is one nobody reads."""
+    log("nws", 0.01)
+    log("parlayapi", 66.0)
+    monkeypatch.setattr(eventlog, "EVENTS_DIR", tmp_path)
+
+    out = metrics.sample_all()
+    assert out["streams_live"] == 1.0        # parlayapi is quiet...
+    assert out["streams_late"] == 0.0        # ...and that is not a fault

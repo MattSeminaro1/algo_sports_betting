@@ -156,14 +156,27 @@ def sample_all(ts: float | None = None) -> dict:
     # fail independently: parlayapi has been quiet for two days while
     # kalshi_weather and nws write every few seconds, and a single pooled
     # "stream age" would report the freshest and hide the dead one.
+    #
+    # `streams_late` counts only SUPERVISED venues past twice their own
+    # interval. Against one global threshold parlayapi is permanently over and
+    # the series is a flat 1 that means "as configured" -- an alert that never
+    # clears is an alert nobody reads.
     try:
         from shared import eventlog
 
-        live = 0
+        live = late = 0
         for v in eventlog.venue_freshness():
             out[f"stream_age_h.{v['venue']}"] = v["age_h"]
+            # The venue's OWN interval, so a panel can show age against what
+            # that venue is supposed to do rather than against one number that
+            # fits none of them. Absent for an unsupervised venue -- there is
+            # no expectation to miss, and emitting a 0 would read as one.
+            if v["supervised"] and v["expected_every_s"]:
+                out[f"stream_expect_h.{v['venue']}"] = v["expected_every_s"] / 3600.0
             live += v["age_h"] <= STREAM_LIVE_MAX_H
+            late += v["late"]
         out["streams_live"] = float(live)
+        out["streams_late"] = float(late)
     except Exception:  # noqa: BLE001 -- one bad venue must not cost the sweep
         pass
 

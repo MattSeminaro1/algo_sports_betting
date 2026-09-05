@@ -521,6 +521,18 @@ function render(d){
   }
 
   // ---- entries in the same window ----
+  // "staked" is the SETTLED, NON-VOID stake -- the ROI denominator. Voided and
+  // free entries are shown beside it rather than folded in, because both are
+  // reasons the headline number is not simply "what happened to my money":
+  // a void was never a bet, and a free entry earned a return with nothing at
+  // risk. The page showed +3.1% and +22.1% at once while neither was labelled.
+  const caveats = [];
+  if(d.voided) caveats.push(
+    `${d.voided} voided (${money(d.voided_cents)} returned) — a refund is not a
+     loss, so it is in neither side of ROI`);
+  if(d.free_entries) caveats.push(
+    `${d.free_entries} placed at zero stake — the return counts, the stake
+     cannot, so ROI is flattered by risk that was never taken`);
   h += card(`Entries · ${d.label}`,
     `<div class="grid">`
     + kv("placed", d.entries)
@@ -531,9 +543,12 @@ function render(d){
     + kv("net", money(d.net_cents), signClass(d.net_cents))
     + kv("ROI", d.roi==null ? "—" : pct(d.roi),
          d.roi==null ? "" : signClass(d.roi))
+    + (d.voided ? kv("voided", d.voided, "dim") : "")
+    + (d.free_entries ? kv("free", d.free_entries, "dim") : "")
     + `</div>`,
     d.entries === 0 ? "no entries in this window"
-      : (d.settled === 0 ? "nothing settled in this window, so ROI has no denominator" : ""));
+      : (d.settled === 0 ? "nothing settled in this window, so ROI has no denominator"
+         : caveats.join(" · ")));
 
   // ---- the ledger itself ----
   const txns = d.transactions || [];

@@ -16,7 +16,7 @@
     {
       "id": 1,
       "type": "row",
-      "title": "BATCH \u2014 runs on a schedule. ABSENCE is the failure",
+      "title": "BATCH — runs on a schedule. ABSENCE is the failure",
       "description": "A batch job that has not run today is broken even though nothing errored and every process exited 0. So the column that matters is AGE, not status. `kind` comes from runlog.JOB_KIND via shared/views.py, so this and the /health page classify jobs from one source.",
       "gridPos": {
         "h": 1,
@@ -363,7 +363,7 @@
     {
       "id": 8,
       "type": "table",
-      "title": "Batch jobs \u2014 when did each last run?",
+      "title": "Batch jobs — when did each last run?",
       "description": "AGE is the health column for a batch job. `runs` and `failures` describe the last 14 days; a job with 0 failures and an age of 40h is still broken.",
       "gridPos": {
         "h": 8,
@@ -434,8 +434,8 @@
     {
       "id": 10,
       "type": "row",
-      "title": "STREAM \u2014 always on. SILENCE is the failure",
-      "description": "A stream writes NO row to `runs`, which is why it can never appear in the jobs table above -- there is nothing to list. It does not finish, so 'last run' is meaningless. What says it is alive is the age of what it WRITES: book quotes. Judged in hours here, but a healthy stream is quiet for minutes, not hours.",
+      "title": "COLLECTORS — each on its own cadence. LATENESS is the failure",
+      "description": "A collector writes NO row to `runs`, which is why it can never appear in the jobs table above -- it does not finish, so 'last run' is meaningless. What says it is alive is the age of what it WRITES. Judged against ITS OWN interval, because these are not the same kind of thing: nws and kalshi_weather are 30-minute POLLS driven by the 'Kalshi Weather Logger' scheduled task (343 passes, median gap 30.0 min), while parlayapi is a real WebSocket that nothing schedules and that has run once, by hand, ever. One threshold for all three called a healthy poll dead and would have called a dead socket healthy for an hour.",
       "gridPos": {
         "h": 1,
         "w": 24,
@@ -448,8 +448,8 @@
     {
       "id": 11,
       "type": "stat",
-      "title": "Streams live",
-      "description": "Event-log venues that wrote within the hour. THIS is the stream count. An earlier version measured `quotes` and called it the stream heartbeat -- but quotes come from an on-demand odds fetch in the UI, not from any stream, so that panel read 17 hours stale while kalshi_weather and nws were writing every few seconds.",
+      "title": "Collectors late",
+      "description": "SUPERVISED venues past twice their own interval. Zero is healthy. Counts lateness rather than liveness because parlayapi is unsupervised and permanently quiet: against a 'live' count this panel would sit at 2-of-3 forever, and a panel that is never green is one you stop reading. An earlier version measured `quotes` and called it the stream heartbeat -- but quotes come from an on-demand odds fetch in the UI, not from any collector, so that panel read 17 hours stale while kalshi_weather and nws were writing every few seconds.",
       "gridPos": {
         "h": 4,
         "w": 6,
@@ -476,16 +476,12 @@
             "mode": "absolute",
             "steps": [
               {
-                "color": "red",
+                "color": "green",
                 "value": null
               },
               {
-                "color": "orange",
+                "color": "red",
                 "value": 1
-              },
-              {
-                "color": "green",
-                "value": 2
               }
             ]
           }
@@ -496,8 +492,8 @@
         {
           "refId": "A",
           "queryType": "table",
-          "rawQueryText": "SELECT value AS n FROM metrics WHERE name = 'streams_live' ORDER BY ts DESC LIMIT 1",
-          "queryText": "SELECT value AS n FROM metrics WHERE name = 'streams_live' ORDER BY ts DESC LIMIT 1",
+          "rawQueryText": "SELECT value AS n FROM metrics WHERE name = 'streams_late' ORDER BY ts DESC LIMIT 1",
+          "queryText": "SELECT value AS n FROM metrics WHERE name = 'streams_late' ORDER BY ts DESC LIMIT 1",
           "timeColumns": []
         }
       ]
@@ -505,8 +501,8 @@
     {
       "id": 12,
       "type": "table",
-      "title": "Each stream, and when it last wrote",
-      "description": "Per venue, because they fail INDEPENDENTLY: parlayapi has been quiet for two days while the other two are live. A single pooled 'stream age' would report the freshest and hide the dead one.",
+      "title": "Each collector, against its own cadence",
+      "description": "Per venue, because they fail INDEPENDENTLY: parlayapi has been silent 66h while the other two write on the half hour, and a single pooled age would report the freshest and hide it. `expect_h` is that venue's declared interval and is BLANK when nothing schedules the venue -- an unsupervised collector has no expectation to miss, so it reads 'unsupervised' rather than 'late forever'. Age comes from the last EVENT, not the file mtime: compaction rewrites the file, which once made this venue look 22 hours fresher than it was.",
       "gridPos": {
         "h": 4,
         "w": 12,
@@ -528,8 +524,8 @@
         {
           "refId": "A",
           "queryType": "table",
-          "rawQueryText": "SELECT REPLACE(name, 'stream_age_h.', '') AS venue, ROUND(value, 3) AS age_h, datetime(ts, 'unixepoch', 'localtime') AS measured FROM metrics WHERE name LIKE 'stream_age_h.%' AND ts = (SELECT MAX(ts) FROM metrics WHERE name LIKE 'stream_age_h.%') ORDER BY age_h",
-          "queryText": "SELECT REPLACE(name, 'stream_age_h.', '') AS venue, ROUND(value, 3) AS age_h, datetime(ts, 'unixepoch', 'localtime') AS measured FROM metrics WHERE name LIKE 'stream_age_h.%' AND ts = (SELECT MAX(ts) FROM metrics WHERE name LIKE 'stream_age_h.%') ORDER BY age_h",
+          "rawQueryText": "SELECT a.venue AS venue, ROUND(a.value, 3) AS age_h, ROUND(e.value, 3) AS expect_h, CASE WHEN e.value IS NULL THEN 'unsupervised' WHEN a.value > e.value * 2 THEN 'LATE' ELSE 'ok' END AS state, datetime(a.ts, 'unixepoch', 'localtime') AS measured FROM (SELECT REPLACE(name, 'stream_age_h.', '') AS venue, value, ts FROM metrics m WHERE name LIKE 'stream_age_h.%' AND ts = (SELECT MAX(ts) FROM metrics x WHERE x.name = m.name)) a LEFT JOIN (SELECT REPLACE(name, 'stream_expect_h.', '') AS venue, value, ts FROM metrics m WHERE name LIKE 'stream_expect_h.%' AND ts = (SELECT MAX(ts) FROM metrics x WHERE x.name = m.name)) e ON e.venue = a.venue ORDER BY (e.value IS NULL), a.value / COALESCE(e.value, 1) DESC",
+          "queryText": "SELECT a.venue AS venue, ROUND(a.value, 3) AS age_h, ROUND(e.value, 3) AS expect_h, CASE WHEN e.value IS NULL THEN 'unsupervised' WHEN a.value > e.value * 2 THEN 'LATE' ELSE 'ok' END AS state, datetime(a.ts, 'unixepoch', 'localtime') AS measured FROM (SELECT REPLACE(name, 'stream_age_h.', '') AS venue, value, ts FROM metrics m WHERE name LIKE 'stream_age_h.%' AND ts = (SELECT MAX(ts) FROM metrics x WHERE x.name = m.name)) a LEFT JOIN (SELECT REPLACE(name, 'stream_expect_h.', '') AS venue, value, ts FROM metrics m WHERE name LIKE 'stream_expect_h.%' AND ts = (SELECT MAX(ts) FROM metrics x WHERE x.name = m.name)) e ON e.venue = a.venue ORDER BY (e.value IS NULL), a.value / COALESCE(e.value, 1) DESC",
           "timeColumns": []
         }
       ]
@@ -821,7 +817,7 @@
     {
       "id": 19,
       "type": "row",
-      "title": "THE ARCHIVE \u2014 is it growing, and is it sound",
+      "title": "THE ARCHIVE — is it growing, and is it sound",
       "description": "Neither batch nor stream: the state both of them produce.",
       "gridPos": {
         "h": 1,

@@ -33,13 +33,15 @@ from __future__ import annotations
 import random
 import statistics
 
-from shared import db
+from shared import accountstore, db
 
-# Entry results that resolved. `refunded` and `cancelled` return the stake and
-# are excluded from ROI entirely -- counting them as losses understates the
-# record, and as wins overstates it. They are simply not bets.
+# Entry results that resolved into a win or a loss.
 SETTLED = ("won", "lost", "partial_win", "cashed_out")
-VOID = ("refunded", "cancelled", "canceled", "void")
+
+# Results that returned the stake, excluded from ROI entirely. Imported rather
+# than redeclared: a second copy here is what let account_summary drift into
+# counting a void as a total loss, putting +3.1% and +22.1% on one page.
+VOID = accountstore.VOID
 
 
 def summary() -> dict:

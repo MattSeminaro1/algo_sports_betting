@@ -187,41 +187,128 @@ def replay(root: Path | None = None, days: Iterable[str] | None = None,
         yield env
 
 
+# How each venue is DRIVEN. Silence means a different thing for each, so a
+# single threshold cannot judge them -- which is the mistake this table exists
+# to stop me repeating. Measured, not assumed (343 passes per weather venue,
+# median 30.0 minutes apart, exactly the scheduled task's repeat interval):
+#
+#   nws / kalshi_weather   run_weather.cmd, one ~2s pass per invocation, driven
+#                          by the "Kalshi Weather Logger" scheduled task every
+#                          30 minutes. These are POLLS. Calling them streams is
+#                          the same error as calling `quotes` a stream: the
+#                          scheduler provides the cadence, and run_weather.cmd
+#                          says so in its own header.
+#
+#   parlayapi              prediction/parlay_ws.py, a real WebSocket. Nothing
+#                          schedules it. It has written on exactly one day ever
+#                          -- 6,637 events in one 117-second burst on
+#                          2026-09-02 -- because someone ran it by hand once.
+#
+# `supervised` is the load-bearing field. An unsupervised venue that is silent
+# is not broken, it is UNCONFIGURED, and reporting it as a fault every hour is
+# how a check earns being ignored.
+VENUE_CADENCE: dict[str, dict] = {
+    "nws":            {"driver": "poll",   "every_s": 1800.0, "supervised": True},
+    "kalshi_weather": {"driver": "poll",   "every_s": 1800.0, "supervised": True},
+    "parlayapi":      {"driver": "stream", "every_s": None,   "supervised": False},
+}
+
+# An unknown venue is assumed supervised: a feed nobody declared is more likely
+# forgotten than deliberate, and the failure mode we want is a question, not
+# silence.
+DEFAULT_CADENCE = {"driver": "unknown", "every_s": 3600.0, "supervised": True}
+
+# A pass is late once it has missed two intervals. One missed pass is a
+# transient the scheduler retries on its own.
+LATE_FACTOR = 2.0
+
+_TAIL_BYTES = 65536
+
+
+def _last_ingest_ts(path: Path) -> float | None:
+    """ingest_ts of the last parseable event, or None.
+
+    Reads the TAIL of a plain file rather than the whole thing -- the live
+    partition reaches several MB and this is sampled on a timer.
+    """
+    try:
+        if path.suffix == ".gz":
+            # Compacted files are small (a few hundred KB) and gzip has no
+            # seekable tail, so scan.
+            last = None
+            with gzip.open(path, "rt", encoding="utf-8", errors="ignore") as fh:
+                for line in fh:
+                    if '"ingest_ts"' in line:
+                        last = line
+            lines = [last] if last else []
+        else:
+            with open(path, "rb") as fh:
+                fh.seek(0, 2)
+                size = fh.tell()
+                fh.seek(max(0, size - _TAIL_BYTES))
+                lines = fh.read().decode("utf-8", "ignore").splitlines()
+    except OSError:
+        return None
+    for line in reversed(lines):
+        try:
+            ts = json.loads(line)["ingest_ts"]
+        except (json.JSONDecodeError, KeyError, TypeError):
+            continue
+        return ts / 1000.0 if ts > 1e11 else ts
+    return None
+
+
 def venue_freshness(root: Path | None = None) -> list[dict]:
-    """Seconds since each stream VENUE last wrote, newest first.
+    """Seconds since each VENUE last wrote an event, freshest first.
 
-    This is what a stream's health actually is. A stream fails by going
-    silent, and it writes no row to `runs` -- it never finishes, so there is
-    nothing to log and a jobs table cannot show it.
+    This is what a feed's health actually is. It fails by going silent, and it
+    writes no row to `runs` -- a long-lived collector never finishes, so there
+    is nothing to log and a jobs table cannot show it.
 
-    The dashboard measured `quotes` instead and called that "the stream's
-    heartbeat". Wrong on both counts: `quotes` is written by an ON-DEMAND odds
-    fetch from the UI, not by any stream, and the real streams live here. At
-    the time that panel would have read "silent for 17 hours", kalshi_weather
-    and nws had both written 36 seconds earlier.
-
-    Per venue, not pooled, because they fail independently -- parlayapi has
-    been quiet for two days while the other two are live, and a single
-    "stream age" would report whichever was freshest and hide it.
+    NOT THE FILE MTIME
+    ------------------
+    It was, and mtime is a lie: COMPACTION REWRITES THE FILE. parlayapi's last
+    event is 2026-09-02 22:37 and its file was stamped 2026-09-03 20:10, so the
+    gzip pass made a dead venue look 21 hours fresher than it is -- and it does
+    that on a schedule, so the longer a venue is dead the more reliably
+    something touches it. mtime survives only as the fallback for a partition
+    holding no parseable event.
     """
     base = root or EVENTS_DIR
     if not base.exists():
         return []
     now = time.time()
-    newest: dict[str, float] = {}
+    newest: dict[str, tuple[float, Path]] = {}
     sizes: dict[str, int] = {}
     for p in base.glob("date=*/venue=*/*"):
         if not p.is_file():
             continue
         venue = p.parent.name.split("=", 1)[-1]
         st = p.stat()
-        if st.st_mtime > newest.get(venue, 0.0):
-            newest[venue] = st.st_mtime
+        if st.st_mtime > newest.get(venue, (0.0, p))[0]:
+            newest[venue] = (st.st_mtime, p)
         sizes[venue] = sizes.get(venue, 0) + st.st_size
-    return sorted(
-        ({"venue": v, "age_s": now - m, "age_h": (now - m) / 3600.0,
-          "bytes": sizes.get(v, 0)} for v, m in newest.items()),
-        key=lambda d: d["age_s"])
+
+    out = []
+    for venue, (mtime, path) in newest.items():
+        seen = _last_ingest_ts(path)
+        age = now - (seen if seen is not None else mtime)
+        cad = VENUE_CADENCE.get(venue, DEFAULT_CADENCE)
+        every = cad["every_s"]
+        out.append({
+            "venue": venue,
+            "age_s": age,
+            "age_h": age / 3600.0,
+            "bytes": sizes.get(venue, 0),
+            "from_mtime": seen is None,
+            "driver": cad["driver"],
+            "supervised": cad["supervised"],
+            "expected_every_s": every,
+            # Only a supervised venue can be late: something is meant to be
+            # driving it. An unsupervised one is idle by construction.
+            "late": bool(cad["supervised"] and every and age > every * LATE_FACTOR),
+        })
+    return sorted(out, key=lambda d: d["age_s"])
 
 
 def stats(root: Path | None = None) -> dict:

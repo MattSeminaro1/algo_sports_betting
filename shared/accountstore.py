@@ -235,6 +235,17 @@ for _col, _type in (("pick_protection", "INTEGER"),
 _SETTLED = {"won", "lost", "loss", "refunded", "cancelled", "canceled", "void",
             "partial_win", "cashed_out", "cashout"}
 
+# Results that RESOLVED WITHOUT A WAGER. The stake comes back, so they belong
+# in neither side of ROI: as losses they understate the record, as wins they
+# overstate it. They are simply not bets.
+#
+# Defined HERE, and imported by perfstats, because two independent copies is
+# exactly how /performance came to show +3.1% and +22.1% at the same time --
+# perfstats excluded voids and account_summary did not. One definition, one
+# answer.
+VOID = ("refunded", "cancelled", "canceled", "void")
+_VOID_MARKS = ",".join("?" * len(VOID))
+
 
 def _cents(v) -> int | None:
     """Dollars or cents from the API to integer cents.
@@ -931,14 +942,29 @@ def performance(rng: str = "30d", now: float | None = None) -> dict:
     staked_txn = by_kind.get("stake", {}).get("cents", 0)
     returned_txn = by_kind.get("return", {}).get("cents", 0)
 
+    # Voids out of both sides of ROI -- see the long note in pnl(). A refunded
+    # entry carries amount_won_cents = 0 because the stake returns as its own
+    # ledger row, so summing it here books a returned stake as a total loss.
     ewhere, eargs = window("created_ts")
     e = con.execute(
         f"""SELECT COUNT(*) n, SUM(settled) n_settled,
                    SUM(amount_bet_cents) staked,
-                   SUM(CASE WHEN settled=1 THEN amount_bet_cents ELSE 0 END) settled_stake,
+                   SUM(CASE WHEN settled=1 AND result NOT IN ({_VOID_MARKS})
+                            THEN amount_bet_cents ELSE 0 END) settled_stake,
                    SUM(CASE WHEN settled=0 THEN amount_bet_cents ELSE 0 END) open_stake,
-                   SUM(CASE WHEN settled=1 THEN amount_won_cents ELSE 0 END) returned
-            FROM entries{ewhere}""", eargs).fetchone()
+                   SUM(CASE WHEN settled=1 AND result NOT IN ({_VOID_MARKS})
+                            THEN amount_won_cents ELSE 0 END) returned,
+                   SUM(CASE WHEN result IN ({_VOID_MARKS}) THEN 1 ELSE 0 END) voided,
+                   SUM(CASE WHEN result IN ({_VOID_MARKS})
+                            THEN amount_bet_cents ELSE 0 END) voided_cents,
+                   SUM(CASE WHEN settled=1 AND amount_bet_cents=0 THEN 1 ELSE 0 END) free
+            FROM entries{ewhere}""",
+        # VOID FIRST. SQLite binds `?` by position in the SQL TEXT, and these
+        # four marker sets are in the SELECT list, ahead of {ewhere}. Passing
+        # the window args first bound the date bounds to the result-string
+        # comparisons and every bounded range returned zero entries -- the
+        # same positional-binding trap that broke two INSERTs here already.
+        list(VOID) * 4 + list(eargs)).fetchone()
     settled_stake = e["settled_stake"] or 0
     returned = e["returned"] or 0
 
@@ -967,6 +993,12 @@ def performance(rng: str = "30d", now: float | None = None) -> dict:
         "returned_cents": returned,
         "net_cents": returned - settled_stake,
         "roi": (returned - settled_stake) / settled_stake if settled_stake else None,
+        # Excluded from ROI, reported so the money is not silently dropped.
+        "voided": e["voided"] or 0,
+        "voided_cents": e["voided_cents"] or 0,
+        # Settled entries staked at zero: real, one of them, promo_tag true.
+        # They add return with no denominator, so ROI is partly untaken risk.
+        "free_entries": e["free"] or 0,
         # The page must be able to tell "you deposited nothing this month" from
         # "no transaction data exists at all". They render identically as zero.
         "transactions_available": bool(have_txns),
@@ -1186,14 +1218,37 @@ def pnl() -> dict:
     # be the settled stake. Summing every entry's stake against only settled
     # returns reports a loss on money that is still live: three open $20
     # entries and nothing graded read as -100% ROI.
+    #
+    # A VOID IS NOT A LOSS, AND THIS QUERY USED TO SAY IT WAS
+    # -------------------------------------------------------
+    # PrizePicks refunds a voided entry as a SEPARATE ledger transaction, so
+    # the entry row keeps its stake and carries amount_won_cents = 0. Summing
+    # the entries table therefore books a returned stake as a total loss. On
+    # this account that is 8 entries and $115, and it moved the number a long
+    # way:
+    #
+    #     every settled entry      54 entries, $740 staked   ROI  +3.1%
+    #     excluding the 8 voids    46 entries, $625 staked   ROI +22.1%
+    #
+    # Both were on /performance at once -- this function fed one card and
+    # perfstats.summary() (which has always excluded voids) fed another, a
+    # factor of seven apart with nothing on the page saying why. perfstats is
+    # the correct treatment: a refunded entry is not a bet that lost, it is
+    # not a bet. Excluded here too, and reported separately so the money is
+    # still visible rather than quietly dropped.
     e = con.execute(
-        """SELECT COUNT(*) n,
-                  SUM(settled) n_settled,
-                  SUM(amount_bet_cents) staked_cents,
-                  SUM(CASE WHEN settled=1 THEN amount_bet_cents ELSE 0 END) settled_stake_cents,
-                  SUM(CASE WHEN settled=0 THEN amount_bet_cents ELSE 0 END) open_stake_cents,
-                  SUM(CASE WHEN settled=1 THEN amount_won_cents ELSE 0 END) returned_cents
-           FROM entries""").fetchone()
+        f"""SELECT COUNT(*) n,
+                   SUM(settled) n_settled,
+                   SUM(amount_bet_cents) staked_cents,
+                   SUM(CASE WHEN settled=1 AND result NOT IN ({_VOID_MARKS})
+                            THEN amount_bet_cents ELSE 0 END) settled_stake_cents,
+                   SUM(CASE WHEN settled=0 THEN amount_bet_cents ELSE 0 END) open_stake_cents,
+                   SUM(CASE WHEN settled=1 AND result NOT IN ({_VOID_MARKS})
+                            THEN amount_won_cents ELSE 0 END) returned_cents,
+                   SUM(CASE WHEN result IN ({_VOID_MARKS}) THEN 1 ELSE 0 END) voided,
+                   SUM(CASE WHEN result IN ({_VOID_MARKS})
+                            THEN amount_bet_cents ELSE 0 END) voided_cents
+            FROM entries""", VOID * 4).fetchone()
     settled_stake = e["settled_stake_cents"] or 0
     returned = e["returned_cents"] or 0
     out = {
@@ -1204,6 +1259,9 @@ def pnl() -> dict:
         "returned_cents": returned,
         "net_cents": returned - settled_stake,
         "roi": (returned - settled_stake) / settled_stake if settled_stake else None,
+        # Excluded from ROI above; carried so the page can say so.
+        "voided": e["voided"] or 0,
+        "voided_cents": e["voided_cents"] or 0,
     }
     if latest:
         out["account"] = {
