@@ -140,12 +140,25 @@ def _commence_epoch(iso) -> float | None:
 # Book probability joined to what happened. Requires line_match: a devig is
 # only valid AT the line the book priced, so comparing a book's 1.5 to a
 # PrizePicks 6.5 and calling the result a probability for 6.5 is nonsense.
-GRADED_LINES_SQL = """
+#
+# ONE OUTCOME ROW PER CLOSING LINE. `outcomes` is keyed by source as well, so
+# a stat observed by both the box score and Kalshi joins TWICE -- and every
+# consumer here counts legs: run.measure buckets them for calibration and
+# computes a Brier score over them. A leg with two feeds would carry double
+# weight in both, which is the same "big pile of legs from almost no games"
+# error this module's callers are built to refuse, arriving through the join
+# instead of through the sample.
+def _graded_lines_sql() -> str:
+    from shared import outcomestore
+
+    return f"""
 SELECT c.game_id, c.player_id, c.stat_key, c.book_line, c.fair_prob_over,
        c.n_books, c.dispersion, c.pp_line, c.pp_tier, o.value
 FROM closing_lines c
 JOIN outcomes o ON o.game_id = c.game_id AND o.player_id = c.player_id
                AND o.stat_key = c.stat_key
+               AND {outcomestore.best_source_clause(
+                   'o', 'c.game_id', 'c.player_id', 'c.stat_key')}
 WHERE c.fair_prob_over IS NOT NULL
 """
 
@@ -163,7 +176,7 @@ def graded_lines(limit: int = 500_000, line_matched_only: bool = True) -> list:
     """
     from shared import outcomestore  # noqa: F401  -- registers `outcomes`
 
-    sql = GRADED_LINES_SQL
+    sql = _graded_lines_sql()
     if line_matched_only:
         sql += " AND c.line_match = 1"
     return db.connect().execute(sql + " LIMIT ?", (limit,)).fetchall()

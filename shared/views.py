@@ -69,6 +69,13 @@ FROM graded_legs;
 
 -- The book's closing number beside the result. line_match=1 rows are the only
 -- ones where fair_prob_over is a probability AT the line offered.
+--
+-- One outcome row per closing line, via __BEST_SOURCE__. `outcomes` is keyed
+-- by SOURCE too -- two independent feeds observing one stat is the design, not
+-- an accident -- so an unfiltered join emits a row per feed. Everything
+-- downstream counts: v_calibration and calibration.buckets() report `legs`
+-- beside `games` precisely so a reader can see a thin sample, and a leg
+-- counted twice makes that column lie in the reassuring direction.
 DROP VIEW IF EXISTS v_closing_lines;
 CREATE VIEW v_closing_lines AS
 SELECT
@@ -90,6 +97,7 @@ SELECT
 FROM closing_lines c
 JOIN outcomes o ON o.game_id = c.game_id AND o.player_id = c.player_id
                AND o.stat_key = c.stat_key
+               AND __BEST_SOURCE__
 LEFT JOIN games   g ON g.game_id = c.game_id
 LEFT JOIN players p ON p.player_id = c.player_id;
 
@@ -289,6 +297,12 @@ GROUP BY pp_tier, disagreement;
 # Grafana and "stream" on the page, because both are generated from the same
 # mapping. See runlog.kind_case_sql.
 _VIEWS = _VIEWS.replace("__KIND_CASE__", runlog.kind_case_sql("job"))
+
+# Same argument for the outcome-source ranking: outcomestore.SOURCE_RANK
+# decides which feed `value_for()` believes, and the view has to believe the
+# same one or Datasette and Python disagree about what happened in a game.
+_VIEWS = _VIEWS.replace("__BEST_SOURCE__", outcomestore.best_source_clause(
+    "o", "c.game_id", "c.player_id", "c.stat_key"))
 
 db.register(_VIEWS)
 

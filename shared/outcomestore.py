@@ -126,10 +126,70 @@ db.register(_GRADED_SCHEMA)
 # pruned keep NULL, which reads correctly as "the side was never captured".
 db.ensure_column("graded_legs", "wager_sides", "TEXT")
 
+# Lower wins in value_for(). An official league feed IS the box score; Kalshi's
+# expiration_value is a human-readable string someone parsed, so it ranks below
+# the source it was derived from -- while still being kept, because it is the
+# cross-check.
+SOURCE_RANK = {
+    "mlb_statsapi": 0,
+    "nhl_api": 0,
+    "nfl_api": 0,
+    "espn": 1,
+    "kalshi": 2,
+}
+UNKNOWN_RANK = 5
+
+
+def _rank(source: str) -> int:
+    return SOURCE_RANK.get(source, UNKNOWN_RANK)
+
+
+def source_rank_sql(alias: str = "o") -> str:
+    """`SOURCE_RANK` as a SQL CASE, so a join can pick the same winner.
+
+    Every query that reads `outcomes` without naming a source gets one row PER
+    SOURCE -- that is what the composite primary key is FOR. `value_for()` knew
+    it and ranked; the SQL below did not, and one copy of the ranking had been
+    hand-written into _REFRESH_SQL with only two of the five sources in it.
+    Generated from the dict for the same reason views.py generates JOB_KIND
+    from runlog.JOB_KIND: a source must not rank one way in Python and another
+    inside a view.
+
+    Source names are dict keys defined in this file, not user input, but the
+    quotes are escaped anyway -- an apostrophe would otherwise end the string
+    literal and fail schema registration, which takes down the whole database
+    rather than one statement.
+    """
+    whens = " ".join(
+        f"WHEN '{src.replace(chr(39), chr(39) * 2)}' THEN {rank}"
+        for src, rank in sorted(SOURCE_RANK.items()))
+    return f"CASE {alias}.source {whens} ELSE {UNKNOWN_RANK} END"
+
+
+def best_source_clause(alias: str, game: str, player: str, stat: str) -> str:
+    """A join predicate keeping only the highest-ranked source for one key.
+
+    Written as `alias.source = (SELECT ... LIMIT 1)` rather than a window
+    function so it reads the same in a view, in an INSERT..SELECT and in
+    linestore's query, and so it needs nothing of SQLite beyond what the
+    oldest supported build has.
+    """
+    return (f"{alias}.source = (SELECT _r.source FROM outcomes _r "
+            f"WHERE _r.game_id = {game} AND _r.player_id = {player} "
+            f"AND _r.stat_key = {stat} "
+            f"ORDER BY {source_rank_sql('_r')}, _r.source LIMIT 1)")
+
+
 # The live join, run while `board` still holds the rows. Same lookahead clause
 # as before -- a board row refreshed DURING a game was priced against an
 # outcome that had already happened.
-_MATERIALISE_SQL = """
+#
+# The source filter is the other half. Without it this joined every feed that
+# observed the stat, and INSERT OR IGNORE kept whichever row SQLite produced
+# first -- index order, which is source name ASCENDING, so 'kalshi' would have
+# beaten 'mlb_statsapi'. Exactly backwards from SOURCE_RANK, and silent: the
+# leg count is right either way because the primary key absorbs the fan-out.
+_MATERIALISE_SQL = f"""
 INSERT OR IGNORE INTO graded_legs
 SELECT
     b.projection_id, b.game_id, b.player_id, b.stat_key, b.league, b.player,
@@ -141,6 +201,8 @@ FROM board b
 JOIN outcomes o ON o.player_id = b.player_id
                AND o.game_id  = b.game_id
                AND o.stat_key = b.stat_key
+               AND {best_source_clause('o', 'b.game_id', 'b.player_id',
+                                       'b.stat_key')}
 JOIN games g   ON g.game_id = b.game_id
 LEFT JOIN players p ON p.player_id = b.player_id
 LEFT JOIN teams   t ON t.team_id  = p.team_id
@@ -154,27 +216,23 @@ WHERE b.player_id IS NOT NULL
 # resolved in favour of the other source. What must NEVER change is the
 # pre-game record -- the line offered and when we saw it. So the outcome is
 # refreshed and the observation is not.
-_REFRESH_SQL = """
+#
+# ALL THREE COLUMNS READ THE SAME ROW. They did not: `value` ordered by a
+# hand-written rank while `over_hit` and `is_push` took a bare LIMIT 1 off the
+# same key. With two feeds disagreeing that stored value=2.0 beside line=1.5
+# and over_hit=0 -- the archive contradicting itself, and every rate in the
+# project computed off the column that lost.
+_BEST = ("(SELECT o.value FROM outcomes o "
+         "WHERE o.game_id = gl.game_id AND o.player_id = gl.player_id "
+         "AND o.stat_key = gl.stat_key "
+         f"ORDER BY {source_rank_sql('o')}, o.source LIMIT 1)")
+
+_REFRESH_SQL = f"""
 UPDATE graded_legs AS gl
-SET value = (SELECT o.value FROM outcomes o
-             WHERE o.game_id = gl.game_id AND o.player_id = gl.player_id
-               AND o.stat_key = gl.stat_key
-             ORDER BY CASE o.source WHEN 'mlb_statsapi' THEN 0
-                                    WHEN 'kalshi' THEN 2 ELSE 1 END
-             LIMIT 1),
-    over_hit = CASE WHEN (SELECT o.value FROM outcomes o
-                          WHERE o.game_id = gl.game_id
-                            AND o.player_id = gl.player_id
-                            AND o.stat_key = gl.stat_key LIMIT 1) > gl.line
-                    THEN 1 ELSE 0 END,
-    is_push  = CASE WHEN (SELECT o.value FROM outcomes o
-                          WHERE o.game_id = gl.game_id
-                            AND o.player_id = gl.player_id
-                            AND o.stat_key = gl.stat_key LIMIT 1) = gl.line
-                    THEN 1 ELSE 0 END
-WHERE EXISTS (SELECT 1 FROM outcomes o
-              WHERE o.game_id = gl.game_id AND o.player_id = gl.player_id
-                AND o.stat_key = gl.stat_key AND o.value <> gl.value)
+SET value    = {_BEST},
+    over_hit = CASE WHEN {_BEST} > gl.line THEN 1 ELSE 0 END,
+    is_push  = CASE WHEN {_BEST} = gl.line THEN 1 ELSE 0 END
+WHERE {_BEST} IS NOT NULL AND {_BEST} <> gl.value
 """
 
 
@@ -220,23 +278,6 @@ def materialize_graded() -> int:
         con.execute(_BACKFILL_SIDES_SQL)
         con.commit()
     return n
-
-# Lower wins in value_for(). An official league feed IS the box score; Kalshi's
-# expiration_value is a human-readable string someone parsed, so it ranks below
-# the source it was derived from -- while still being kept, because it is the
-# cross-check.
-SOURCE_RANK = {
-    "mlb_statsapi": 0,
-    "nhl_api": 0,
-    "nfl_api": 0,
-    "espn": 1,
-    "kalshi": 2,
-}
-UNKNOWN_RANK = 5
-
-
-def _rank(source: str) -> int:
-    return SOURCE_RANK.get(source, UNKNOWN_RANK)
 
 
 def record(game_id: str, player_id: str, stat_key: str, value: float,
@@ -290,7 +331,12 @@ def value_for(game_id: str, player_id: str, stat_key: str,
         (game_id, player_id, (stat_key or "").strip().lower())).fetchall()
     if not rows:
         return None
-    return min(rows, key=lambda r: _rank(r["source"]))["value"]
+    # Source name breaks a rank tie, matching `best_source_clause`'s ORDER BY.
+    # Two sources can share a rank (every official league feed is 0), and
+    # without an explicit tiebreak this returned whichever row the index
+    # happened to yield first -- so Python and SQL could pick different feeds
+    # for the same key while both looked deterministic.
+    return min(rows, key=lambda r: (_rank(r["source"]), r["source"]))["value"]
 
 
 def grade(game_id: str, player_id: str, stat_key: str, line: float,
