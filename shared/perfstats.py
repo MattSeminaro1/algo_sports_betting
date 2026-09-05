@@ -33,33 +33,42 @@ from __future__ import annotations
 import random
 import statistics
 
-from shared import accountstore, db
+from shared import db, results
 
-# Entry results that resolved into a win or a loss.
-SETTLED = ("won", "lost", "partial_win", "cashed_out")
-
-# Results that returned the stake, excluded from ROI entirely. Imported rather
-# than redeclared: a second copy here is what let account_summary drift into
-# counting a void as a total loss, putting +3.1% and +22.1% on one page.
-VOID = accountstore.VOID
+# The result vocabulary, from the module that owns it. NOT from accountstore:
+# importing that here opened data/board.db as a side effect of importing this
+# file, which made pytest issue DDL against the live betting database during
+# collection, and broke the running UI outright when its half-reloaded module
+# graph had an accountstore too old to have the attribute. results.py imports
+# nothing and touches nothing.
+#
+# SETTLED is taken from there too. Unifying VOID alone left the identical trap
+# one field over -- accountstore counted `loss` and `cashout` as settled and
+# this module did not, so the same two entries priced at +50% and +200% on the
+# same page.
+SETTLED = results.WON_OR_LOST
+VOID = results.VOID
 
 
 def summary() -> dict:
     """Staked, returned, net and ROI over settled entries."""
     con = db.connect()
-    marks = ",".join("?" * len(SETTLED))
     r = con.execute(
-        f"""SELECT COUNT(*)                            AS n,
-                   SUM(amount_bet_cents)               AS staked,
-                   SUM(amount_won_cents)               AS returned,
-                   SUM(result = 'won')                 AS won,
-                   SUM(result = 'lost')                AS lost
-            FROM entries WHERE result IN ({marks})""", SETTLED).fetchone()
+        f"""SELECT COUNT(*)                                  AS n,
+                   SUM(COALESCE(amount_bet_cents, 0))        AS staked,
+                   SUM(COALESCE(amount_won_cents, 0))        AS returned,
+                   SUM({results.sql_in('result', ('won',))}) AS won,
+                   SUM({results.sql_in('result', ('lost',))}) AS lost
+            FROM entries WHERE {results.sql_in('result', SETTLED)}""",
+        list(results.spellings(("won",)))
+        + list(results.spellings(("lost",)))
+        + list(results.spellings(SETTLED))).fetchone()
     staked = r["staked"] or 0
     returned = r["returned"] or 0
     voided = con.execute(
-        f"SELECT COUNT(*) n, SUM(amount_bet_cents) c FROM entries "
-        f"WHERE result IN ({','.join('?' * len(VOID))})", VOID).fetchone()
+        f"SELECT COUNT(*) n, SUM(COALESCE(amount_bet_cents, 0)) c FROM entries "
+        f"WHERE {results.sql_in('result', VOID)}",
+        list(results.spellings(VOID))).fetchone()
     pending = con.execute(
         "SELECT COUNT(*) n, SUM(amount_bet_cents) c FROM entries "
         "WHERE result = 'pending'").fetchone()

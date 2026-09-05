@@ -42,7 +42,7 @@ import json
 import re
 import time
 
-from shared import db
+from shared import db, results
 from shared.names import name_key
 
 _SCHEMA = """
@@ -226,25 +226,14 @@ for _col, _type in (("pick_protection", "INTEGER"),
                     ("leg_ids", "TEXT")):
     db.ensure_column("entries", _col, _type)
 
-# Result values that mean the entry is finished and the money has moved.
-#
-# `partial_win` and `cashed_out` were missing until the ledger sweep surfaced
-# them in real data, so two finished entries were counted as open: their stake
-# sat in "open stake" forever and their outcome never reached the ROI. Neither
-# appears in /v1/entries often enough to have shown up any other way.
-_SETTLED = {"won", "lost", "loss", "refunded", "cancelled", "canceled", "void",
-            "partial_win", "cashed_out", "cashout"}
-
-# Results that RESOLVED WITHOUT A WAGER. The stake comes back, so they belong
-# in neither side of ROI: as losses they understate the record, as wins they
-# overstate it. They are simply not bets.
-#
-# Defined HERE, and imported by perfstats, because two independent copies is
-# exactly how /performance came to show +3.1% and +22.1% at the same time --
-# perfstats excluded voids and account_summary did not. One definition, one
-# answer.
-VOID = ("refunded", "cancelled", "canceled", "void")
-_VOID_MARKS = ",".join("?" * len(VOID))
+# The result vocabulary lives in shared/results.py, which imports nothing and
+# touches no database. Re-exported here for the callers that already say
+# accountstore.VOID; results.py explains at length why the definition itself
+# must not live in this module.
+_SETTLED = set(results.spellings(results.SETTLED))
+VOID = results.VOID
+_VOID_SQL = results.sql_in("result", VOID)
+_VOID_ARGS = list(results.spellings(VOID))
 
 
 def _cents(v) -> int | None:
@@ -948,23 +937,26 @@ def performance(rng: str = "30d", now: float | None = None) -> dict:
     ewhere, eargs = window("created_ts")
     e = con.execute(
         f"""SELECT COUNT(*) n, SUM(settled) n_settled,
-                   SUM(amount_bet_cents) staked,
-                   SUM(CASE WHEN settled=1 AND result NOT IN ({_VOID_MARKS})
-                            THEN amount_bet_cents ELSE 0 END) settled_stake,
-                   SUM(CASE WHEN settled=0 THEN amount_bet_cents ELSE 0 END) open_stake,
-                   SUM(CASE WHEN settled=1 AND result NOT IN ({_VOID_MARKS})
-                            THEN amount_won_cents ELSE 0 END) returned,
-                   SUM(CASE WHEN result IN ({_VOID_MARKS}) THEN 1 ELSE 0 END) voided,
-                   SUM(CASE WHEN result IN ({_VOID_MARKS})
-                            THEN amount_bet_cents ELSE 0 END) voided_cents,
-                   SUM(CASE WHEN settled=1 AND amount_bet_cents=0 THEN 1 ELSE 0 END) free
+                   SUM(COALESCE(amount_bet_cents, 0)) staked,
+                   SUM(CASE WHEN settled=1 AND NOT {_VOID_SQL}
+                            THEN COALESCE(amount_bet_cents, 0) ELSE 0 END) settled_stake,
+                   SUM(CASE WHEN settled=0
+                            THEN COALESCE(amount_bet_cents, 0) ELSE 0 END) open_stake,
+                   SUM(CASE WHEN settled=1 AND NOT {_VOID_SQL}
+                            THEN COALESCE(amount_won_cents, 0) ELSE 0 END) returned,
+                   SUM(CASE WHEN {_VOID_SQL} THEN 1 ELSE 0 END) voided,
+                   SUM(CASE WHEN {_VOID_SQL}
+                            THEN COALESCE(amount_bet_cents, 0) ELSE 0 END) voided_cents,
+                   SUM(CASE WHEN settled=1 AND NOT {_VOID_SQL}
+                            AND COALESCE(amount_bet_cents, 0)=0
+                            THEN 1 ELSE 0 END) free
             FROM entries{ewhere}""",
         # VOID FIRST. SQLite binds `?` by position in the SQL TEXT, and these
-        # four marker sets are in the SELECT list, ahead of {ewhere}. Passing
-        # the window args first bound the date bounds to the result-string
+        # marker sets are in the SELECT list, ahead of {ewhere}. Passing the
+        # window args first bound the date bounds to the result-string
         # comparisons and every bounded range returned zero entries -- the
         # same positional-binding trap that broke two INSERTs here already.
-        list(VOID) * 4 + list(eargs)).fetchone()
+        _VOID_ARGS * 5 + list(eargs)).fetchone()
     settled_stake = e["settled_stake"] or 0
     returned = e["returned"] or 0
 
@@ -1239,16 +1231,17 @@ def pnl() -> dict:
     e = con.execute(
         f"""SELECT COUNT(*) n,
                    SUM(settled) n_settled,
-                   SUM(amount_bet_cents) staked_cents,
-                   SUM(CASE WHEN settled=1 AND result NOT IN ({_VOID_MARKS})
-                            THEN amount_bet_cents ELSE 0 END) settled_stake_cents,
-                   SUM(CASE WHEN settled=0 THEN amount_bet_cents ELSE 0 END) open_stake_cents,
-                   SUM(CASE WHEN settled=1 AND result NOT IN ({_VOID_MARKS})
-                            THEN amount_won_cents ELSE 0 END) returned_cents,
-                   SUM(CASE WHEN result IN ({_VOID_MARKS}) THEN 1 ELSE 0 END) voided,
-                   SUM(CASE WHEN result IN ({_VOID_MARKS})
-                            THEN amount_bet_cents ELSE 0 END) voided_cents
-            FROM entries""", VOID * 4).fetchone()
+                   SUM(COALESCE(amount_bet_cents, 0)) staked_cents,
+                   SUM(CASE WHEN settled=1 AND NOT {_VOID_SQL}
+                            THEN COALESCE(amount_bet_cents, 0) ELSE 0 END) settled_stake_cents,
+                   SUM(CASE WHEN settled=0
+                            THEN COALESCE(amount_bet_cents, 0) ELSE 0 END) open_stake_cents,
+                   SUM(CASE WHEN settled=1 AND NOT {_VOID_SQL}
+                            THEN COALESCE(amount_won_cents, 0) ELSE 0 END) returned_cents,
+                   SUM(CASE WHEN {_VOID_SQL} THEN 1 ELSE 0 END) voided,
+                   SUM(CASE WHEN {_VOID_SQL}
+                            THEN COALESCE(amount_bet_cents, 0) ELSE 0 END) voided_cents
+            FROM entries""", _VOID_ARGS * 4).fetchone()
     settled_stake = e["settled_stake_cents"] or 0
     returned = e["returned_cents"] or 0
     out = {

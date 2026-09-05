@@ -161,11 +161,24 @@ def sample_all(ts: float | None = None) -> dict:
     # interval. Against one global threshold parlayapi is permanently over and
     # the series is a flat 1 that means "as configured" -- an alert that never
     # clears is an alert nobody reads.
+    # GUARDED PER VENUE, not once around the loop. It used to be the latter,
+    # so the "one bad venue must not cost the sweep" promise was the opposite
+    # of what the code did: one malformed event line raised out of
+    # venue_freshness and killed every series here at once -- while Grafana's
+    # unbounded "ORDER BY ts DESC LIMIT 1" kept showing the last good value,
+    # green because measurement had stopped rather than because anything was
+    # healthy.
     try:
         from shared import eventlog
 
-        live = late = 0
-        for v in eventlog.venue_freshness():
+        venues = eventlog.venue_freshness()
+    except Exception:  # noqa: BLE001
+        venues = []
+
+    live = late = 0
+    counted = 0
+    for v in venues:
+        try:
             out[f"stream_age_h.{v['venue']}"] = v["age_h"]
             # The venue's OWN interval, so a panel can show age against what
             # that venue is supposed to do rather than against one number that
@@ -175,21 +188,49 @@ def sample_all(ts: float | None = None) -> dict:
                 out[f"stream_expect_h.{v['venue']}"] = v["expected_every_s"] / 3600.0
             live += v["age_h"] <= STREAM_LIVE_MAX_H
             late += v["late"]
+            counted += 1
+        except Exception:  # noqa: BLE001 -- this venue only
+            continue
+    # Only when at least one venue was read. Writing 0/0 from an empty sweep
+    # would be indistinguishable from "nothing is late", which is the reading
+    # that must never be produced by a failure.
+    if counted:
         out["streams_live"] = float(live)
         out["streams_late"] = float(late)
-    except Exception:  # noqa: BLE001 -- one bad venue must not cost the sweep
-        pass
 
+    # THE WRITE FAILURE IS RAISED, NOT SWALLOWED.
+    #
+    # This was `except Exception: pass`, and on 2026-09-05 it hid a live
+    # outage: every sweep computed its 27 series and stored none of them,
+    # because a connection elsewhere held the write lock and SQLITE_BUSY does
+    # not clear on its own. Reads were fine, so nothing looked wrong -- and
+    # Grafana's panels are "ORDER BY ts DESC LIMIT 1" with no time bound, so
+    # they kept serving the last good values. Forty-five minutes of green
+    # dashboards over a system that had stopped measuring itself.
+    #
+    # Sampling failures are exactly what the sampler exists to notice, so this
+    # propagates: run/sample_metrics.py runs inside runlog.track(), which
+    # marks the run failed, which the doctor and the job-health view already
+    # report. Individual QUERIES still fail soft above -- one missing table
+    # should cost one series -- but losing the whole sweep must be loud.
     if out:
-        try:
-            with db.write_lock:
-                con.executemany(
-                    "INSERT OR REPLACE INTO metrics VALUES(?,?,?)",
-                    [(n, ts, v) for n, v in out.items()])
-                con.commit()
-        except Exception:  # noqa: BLE001
-            pass
+        with db.write_lock:
+            con.executemany(
+                "INSERT OR REPLACE INTO metrics VALUES(?,?,?)",
+                [(n, ts, v) for n, v in out.items()])
+            con.commit()
     return out
+
+
+def last_write_age_s() -> float | None:
+    """Seconds since the newest sample of any series, or None if empty.
+
+    The health of the measuring system itself. Every other metric can look
+    perfect while this one is hours old, because a stale series and a series
+    that stopped being written are indistinguishable downstream.
+    """
+    row = db.connect().execute("SELECT MAX(ts) FROM metrics").fetchone()
+    return None if not row or row[0] is None else time.time() - row[0]
 
 
 def series(name: str, hours: float = 168.0) -> list[tuple[float, float]]:

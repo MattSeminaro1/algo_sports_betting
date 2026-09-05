@@ -31,6 +31,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -418,6 +419,80 @@ def check_streams() -> Check:
               warn_only=True)
 
 
+# A sweep runs every 30 minutes, so two missed sweeps is the same "one miss is
+# a transient" rule the collectors get.
+METRICS_STALE_H = 1.0
+
+
+def check_metrics_writable() -> Check:
+    """Is the measuring system itself still recording?
+
+    Every OTHER check reads a number. This one asks whether the numbers are
+    still being written, which nothing else can tell you: a series that
+    stopped updating and a series that has not changed are identical
+    downstream, and Grafana's panels are "ORDER BY ts DESC LIMIT 1" with no
+    time bound, so they serve the last good value indefinitely.
+
+    That is not hypothetical. On 2026-09-05 a connection held the write lock
+    for 45 minutes; sample_all computed all 27 series and stored none, the
+    failure was swallowed by a bare `except`, and every dashboard stayed
+    green. Reads were unaffected throughout, which is precisely why nothing
+    looked wrong.
+
+    A write PROBE, not just an age reading: an age can be fresh a moment
+    before the lock is taken, and the question here is whether the next sweep
+    will land, not whether the last one did.
+    """
+    blocked = ("a writer is holding the lock; sampling stores nothing and "
+               "every dashboard is frozen on its last good value. Find the "
+               "process holding the database open and restart it")
+
+    # The age is read on its OWN connection, read-only. db.connect() applies
+    # pending DDL on first use in a process, so it needs the write lock -- and
+    # a check whose job is to report that writes are blocked must not be
+    # stopped by writes being blocked.
+    age = None
+    try:
+        import sqlite3
+
+        from shared import db
+        con = sqlite3.connect(f"file:{db.DB_PATH}?mode=ro", uri=True, timeout=5)
+        try:
+            row = con.execute("SELECT MAX(ts) FROM metrics").fetchone()
+            if row and row[0] is not None:
+                age = time.time() - row[0]
+        finally:
+            con.close()
+    except Exception as e:  # noqa: BLE001
+        # A database or table that does not exist yet is a fresh install, not
+        # a fault. Only an unreadable EXISTING one is worth reporting.
+        if not any(s in str(e).lower() for s in
+                   ("no such table", "unable to open database")):
+            return Check("metrics writable", FAIL,
+                         f"cannot read metrics: {type(e).__name__}: {e}",
+                         blocked)
+
+    if age is None:
+        return Check("metrics writable", WARN, "no samples recorded yet",
+                     "run: python -m run.sample_metrics")
+
+    detail = f"last sample {age/3600:.1f}h ago"
+    try:
+        from shared import db as _db
+        with _db.write_lock:
+            c = _db.connect()
+            c.execute("DELETE FROM metrics WHERE name = '_doctor_probe'")
+            c.commit()
+    except Exception as e:  # noqa: BLE001
+        return Check("metrics writable", FAIL,
+                     f"{detail} -- WRITES BLOCKED: {type(e).__name__}: {e}",
+                     blocked)
+
+    return _c("metrics writable", age <= METRICS_STALE_H * 3600, detail,
+              "sampling has stopped; the dashboards are showing stale numbers",
+              warn_only=True)
+
+
 def check_raw_snapshots() -> Check:
     """backfill re-reads these, and a better parser makes them worth MORE
     later -- game_id was only extracted from 2026-09-03. Losing them means the
@@ -647,8 +722,8 @@ CHECKS = (check_python, check_packages, check_locked_versions,
           check_playwright_browser, check_disk, check_timezone,
           check_config, check_private_key, check_chrome, check_browser_profile,
           check_database, check_archive, check_payout_table,
-          check_calibration_coverage, check_streams, check_raw_snapshots,
-          check_backup,
+          check_calibration_coverage, check_streams, check_metrics_writable,
+          check_raw_snapshots, check_backup,
           check_scheduled_tasks, check_services, check_ui_is_current,
           check_git)
 

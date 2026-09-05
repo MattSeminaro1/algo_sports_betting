@@ -225,11 +225,44 @@ LATE_FACTOR = 2.0
 _TAIL_BYTES = 65536
 
 
+def _tail_lines(path: Path, want: int) -> list[str]:
+    """The last complete lines of a file, reading at most `want` bytes.
+
+    Doubles the window if the read holds no complete line, so one oversized
+    event cannot make the tail come back empty -- that reverts freshness to
+    the mtime this function exists to stop trusting, and it does so silently.
+    """
+    with open(path, "rb") as fh:
+        fh.seek(0, 2)
+        size = fh.tell()
+        while True:
+            fh.seek(max(0, size - want))
+            # A seek lands mid-character on multibyte UTF-8; errors="ignore"
+            # drops the fragment, and the partial FIRST line is discarded
+            # below anyway.
+            chunk = fh.read().decode("utf-8", "ignore")
+            lines = chunk.splitlines()
+            # Unless we read from byte zero, the first line is a fragment.
+            if want < size:
+                lines = lines[1:]
+            if lines or want >= size:
+                return lines
+            want *= 2
+
+
 def _last_ingest_ts(path: Path) -> float | None:
     """ingest_ts of the last parseable event, or None.
 
     Reads the TAIL of a plain file rather than the whole thing -- the live
     partition reaches several MB and this is sampled on a timer.
+
+    Returns None rather than raising on anything malformed. This is called
+    once per venue inside a loop, and an exception here does not cost one
+    venue's reading, it costs the whole sweep: every stream_age_h series and
+    both counters stop being written, while Grafana's unbounded
+    "ORDER BY ts DESC LIMIT 1" keeps showing the last good value. A panel
+    that stays green because measurement stopped is the worst failure
+    available.
     """
     try:
         if path.suffix == ".gz":
@@ -242,19 +275,17 @@ def _last_ingest_ts(path: Path) -> float | None:
                         last = line
             lines = [last] if last else []
         else:
-            with open(path, "rb") as fh:
-                fh.seek(0, 2)
-                size = fh.tell()
-                fh.seek(max(0, size - _TAIL_BYTES))
-                lines = fh.read().decode("utf-8", "ignore").splitlines()
-    except OSError:
+            lines = _tail_lines(path, _TAIL_BYTES)
+    except (OSError, EOFError, gzip.BadGzipFile):
         return None
     for line in reversed(lines):
         try:
             ts = json.loads(line)["ingest_ts"]
-        except (json.JSONDecodeError, KeyError, TypeError):
+            # Inside the try: a string or null ingest_ts makes this comparison
+            # raise TypeError, and it used to raise it from OUTSIDE the guard.
+            return ts / 1000.0 if ts > 1e11 else float(ts)
+        except (json.JSONDecodeError, KeyError, TypeError, ValueError):
             continue
-        return ts / 1000.0 if ts > 1e11 else ts
     return None
 
 
@@ -278,21 +309,47 @@ def venue_freshness(root: Path | None = None) -> list[dict]:
     if not base.exists():
         return []
     now = time.time()
-    newest: dict[str, tuple[float, Path]] = {}
+    newest: dict[str, tuple[str, Path]] = {}
     sizes: dict[str, int] = {}
-    for p in base.glob("date=*/venue=*/*"):
-        if not p.is_file():
+    for d in base.glob("date=*/venue=*"):
+        if not d.is_dir():
             continue
-        venue = p.parent.name.split("=", 1)[-1]
-        st = p.stat()
-        if st.st_mtime > newest.get(venue, (0.0, p))[0]:
-            newest[venue] = (st.st_mtime, p)
-        sizes[venue] = sizes.get(venue, 0) + st.st_size
+        day = d.parent.name.removeprefix("date=")
+        venue = d.name.removeprefix("venue=")
+        # PLAIN WINS over the gzip, matching partitions(). That pairing is
+        # compaction's crash state -- gzip written, original not yet removed,
+        # which compact_events tolerates because Windows may hold the original
+        # open -- and the gzip carries the NEWER mtime while the plain file
+        # carries the newer EVENTS. Picking by mtime read a venue that wrote
+        # ten seconds ago as 24 hours silent, and tripped `late`.
+        plain, gz = d / "events.jsonl", d / "events.jsonl.gz"
+        chosen = plain if plain.exists() else (gz if gz.exists() else None)
+        # Two NAMED files, never a bare glob over the directory:
+        # `events.jsonl.gz.tmp` (compaction in flight, or its residue) and
+        # `events.parquet` both sort newest by mtime, parse as nothing, and
+        # pushed the age back onto the mtime -- one of them reporting a
+        # NEGATIVE age. Size sums the partition; freshness reads `chosen`.
+        for f in (plain, gz):
+            if f.exists():
+                sizes[venue] = sizes.get(venue, 0) + f.stat().st_size
+        if chosen is None:
+            continue
+        # By PARTITION DATE, not mtime. The directory name is the day the
+        # events belong to; mtime is whenever something last touched the file,
+        # which is the number this function exists to stop trusting.
+        if day > newest.get(venue, ("", chosen))[0]:
+            newest[venue] = (day, chosen)
 
     out = []
-    for venue, (mtime, path) in newest.items():
+    for venue, (_day, path) in newest.items():
         seen = _last_ingest_ts(path)
-        age = now - (seen if seen is not None else mtime)
+        # mtime only when no event in the file parses -- a partial final line,
+        # or a partition holding something else entirely.
+        try:
+            fallback = path.stat().st_mtime
+        except OSError:
+            continue
+        age = now - (seen if seen is not None else fallback)
         cad = VENUE_CADENCE.get(venue, DEFAULT_CADENCE)
         every = cad["every_s"]
         out.append({

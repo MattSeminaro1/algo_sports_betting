@@ -13,6 +13,7 @@ both written 36 seconds earlier. A false alarm on the panel whose whole job is
 to be believed.
 """
 
+import json
 import time
 
 import pytest
@@ -152,6 +153,152 @@ def test_mtime_is_the_fallback_when_nothing_parses(log, tmp_path):
     v = eventlog.venue_freshness(tmp_path)[0]
     assert v["from_mtime"] is True
     assert v["age_h"] == pytest.approx(3.0, abs=0.1)
+
+
+# ------------------------------------- malformed input must not kill the sweep
+
+def _write(tmp_path, venue, name, body, age_h=0.0, day="2026-09-02"):
+    import os
+
+    d = tmp_path / f"date={day}" / f"venue={venue}"
+    d.mkdir(parents=True, exist_ok=True)
+    p = d / name
+    p.write_bytes(body if isinstance(body, bytes) else body.encode())
+    when = time.time() - age_h * 3600
+    os.utime(p, (when, when))
+    return p
+
+
+@pytest.mark.parametrize("bad", ['{"ingest_ts": "2026-09-05T00:00:00Z"}',
+                                 '{"ingest_ts": null}',
+                                 '{"ingest_ts": {}}',
+                                 '{"ingest_ts": "not a number"}'])
+def test_a_non_numeric_timestamp_does_not_take_down_every_venue(tmp_path, bad):
+    """The TypeError guard covered the parse but not the comparison.
+
+    `ts > 1e11` on a str or None raises from OUTSIDE the try, and it
+    propagates out of venue_freshness -- so one bad line in ONE venue's file
+    loses the reading for ALL of them.
+    """
+    _write(tmp_path, "broken", "events.jsonl", bad + "\n")
+    _write(tmp_path, "fine", "events.jsonl",
+           json.dumps({"ingest_ts": time.time()}) + "\n")
+
+    rows = eventlog.venue_freshness(tmp_path)
+    assert {r["venue"] for r in rows} == {"broken", "fine"}
+    assert next(r for r in rows if r["venue"] == "broken")["from_mtime"] is True
+
+
+def test_one_bad_venue_does_not_cost_the_whole_metrics_sweep(tmp_path,
+                                                             monkeypatch):
+    """metrics.sample_all guarded the loop from OUTSIDE, so its own comment --
+    "one bad venue must not cost the sweep" -- described the opposite of what
+    it did. A dead sweep writes no series at all, while Grafana's unbounded
+    "ORDER BY ts DESC LIMIT 1" keeps showing the last good value: green
+    because measurement stopped."""
+    _write(tmp_path, "nws", "events.jsonl",
+           json.dumps({"ingest_ts": time.time()}) + "\n")
+    monkeypatch.setattr(eventlog, "EVENTS_DIR", tmp_path)
+
+    real = eventlog.venue_freshness
+
+    def one_rotten(root=None):
+        rows = real(root)
+        return rows + [{"venue": "rotten"}]        # missing every key
+
+    monkeypatch.setattr(eventlog, "venue_freshness", one_rotten)
+    out = metrics.sample_all()
+    assert out["stream_age_h.nws"] < 1
+    assert out["streams_late"] == 0.0
+
+
+def test_an_empty_sweep_writes_no_counter_rather_than_zero(tmp_path,
+                                                           monkeypatch):
+    """0 late must mean "nothing is late", never "nothing was measured"."""
+    monkeypatch.setattr(eventlog, "venue_freshness",
+                        lambda root=None: (_ for _ in ()).throw(OSError("x")))
+    out = metrics.sample_all()
+    assert "streams_late" not in out and "streams_live" not in out
+
+
+def test_a_line_longer_than_the_tail_buffer_is_still_read(tmp_path):
+    """A single oversized event yielded no complete line, so freshness fell
+    back to the mtime this function exists to stop trusting -- silently."""
+    now = time.time()
+    fat = json.dumps({"ingest_ts": now, "payload": "x" * 200_000})
+    _write(tmp_path, "nws", "events.jsonl", fat + "\n", age_h=48.0)
+
+    v = eventlog.venue_freshness(tmp_path)[0]
+    assert v["from_mtime"] is False
+    assert v["age_h"] < 1
+
+
+def test_a_partial_final_line_falls_back_to_the_previous_event(tmp_path):
+    """JSONL's crash story: the last line may be half-written."""
+    now = time.time()
+    body = (json.dumps({"ingest_ts": now - 60}) + "\n"
+            + '{"ingest_ts": 178')       # killed mid-write
+    _write(tmp_path, "nws", "events.jsonl", body)
+
+    v = eventlog.venue_freshness(tmp_path)[0]
+    assert v["from_mtime"] is False
+    assert v["age_h"] == pytest.approx(60 / 3600, abs=0.01)
+
+
+# --------------------------------------- which file in the partition counts
+
+def test_the_compaction_crash_state_reads_the_plain_file(tmp_path):
+    """gzip written, original not yet removed -- compact_events tolerates
+    this because Windows may still hold the original open.
+
+    The gzip carries the newer MTIME and the plain file carries the newer
+    EVENTS, so picking by mtime read a venue that wrote ten seconds ago as a
+    day silent, and tripped `late`.
+    """
+    import gzip as gziplib
+
+    now = time.time()
+    _write(tmp_path, "nws", "events.jsonl",
+           json.dumps({"ingest_ts": now - 10}) + "\n", age_h=24.0)
+    _write(tmp_path, "nws", "events.jsonl.gz",
+           gziplib.compress((json.dumps({"ingest_ts": now - 86400}) + "\n").encode()),
+           age_h=0.0)
+
+    v = eventlog.venue_freshness(tmp_path)[0]
+    assert v["age_h"] < 1
+    assert v["late"] is False
+
+
+@pytest.mark.parametrize("junk", ["events.jsonl.gz.tmp", "events.parquet"])
+def test_a_non_partition_file_is_never_chosen(tmp_path, junk):
+    """Compaction's in-flight temp file and its parquet output both sort
+    newest by mtime, parse as nothing, and pushed the age back onto the
+    mtime -- one of them reporting a NEGATIVE age."""
+    now = time.time()
+    _write(tmp_path, "nws", "events.jsonl",
+           json.dumps({"ingest_ts": now - 30}) + "\n")
+    _write(tmp_path, "nws", junk, b"\x00\x01binary", age_h=-1.0)
+
+    v = eventlog.venue_freshness(tmp_path)[0]
+    assert v["age_s"] > 0
+    assert v["from_mtime"] is False
+    assert v["age_h"] == pytest.approx(30 / 3600, abs=0.01)
+
+
+def test_the_newest_partition_is_chosen_by_DATE_not_mtime(tmp_path):
+    """Compaction touches old files; the directory name says which day the
+    events belong to and nothing can rewrite that."""
+    now = time.time()
+    _write(tmp_path, "nws", "events.jsonl",
+           json.dumps({"ingest_ts": now - 30}) + "\n",
+           day="2026-09-04")
+    # An older day, re-gzipped a moment ago: newest mtime, oldest events.
+    _write(tmp_path, "nws", "events.jsonl",
+           json.dumps({"ingest_ts": now - 200000}) + "\n",
+           day="2026-08-01", age_h=0.0)
+
+    v = eventlog.venue_freshness(tmp_path)[0]
+    assert v["age_h"] == pytest.approx(30 / 3600, abs=0.01)
 
 
 # ------------------------------------------------- cadence, not one threshold
