@@ -76,18 +76,62 @@ function render(d){
     "A missed closing-line day cannot be recovered: the pre-game consensus is "
     + "gone once the game starts and matched_latest.jsonl is overwritten.");
 
-  // --- jobs ---
+  // --- account ledger: NOT the balance snapshot ---
+  const a = d.account || {};
+  if (a.entries != null) {
+    const stale = a.entries_age_h != null && a.entries_age_h > 30;
+    h += card("Account ledger", `<div class="grid">
+        <div class="kv"><div class="k">entries</div>
+          <div class="v">${num(a.entries)}</div></div>
+        <div class="kv"><div class="k">ledger age</div>
+          <div class="v ${stale?'bad':'good'}">${hrs(a.entries_age_h)}</div>
+          <div class="note">${stale ? "STALE - batch is failing" : "fresh"}</div></div>
+        <div class="kv"><div class="k">balance age</div>
+          <div class="v dim">${hrs(a.snapshot_age_h)}</div>
+          <div class="note">written by the bridge</div></div>
+      </div>`,
+      stale
+        ? "Balances stay fresh because the LIVE BRIDGE writes them with no "
+          + "signed-in session. The entry ledger comes only from the daily "
+          + "batch, which is failing with NOT SIGNED IN. Fix: "
+          + "<code>python -m prediction.pp_account --login</code>"
+        : "Balance snapshots and the entry ledger have different sources; "
+          + "a fresh balance does not mean the ledger is being written.");
+  }
+
+  // --- batch jobs: absence is the failure ---
   const jobs = d.jobs || [];
-  h += card("Jobs (14 days)",
-    jobs.length
+  const batch = jobs.filter(j => (j.kind || "batch") === "batch");
+  h += card("Batch jobs (14 days)",
+    batch.length
       ? `<div class="wrap"><table><thead><tr>
           <th>job</th><th>state</th><th class="num">last</th>
           <th class="num">runs</th><th class="num">fails</th>
           <th class="num">p50</th><th class="num">max</th>
-         </tr></thead><tbody>${jobs.map(jobRow).join("")}</tbody></table></div>`
+         </tr></thead><tbody>${batch.map(jobRow).join("")}</tbody></table></div>`
       : `<div class="empty">nothing has run yet</div>`,
-    "p50 and max rather than a mean: one retrying scrape drags an average "
-    + "somewhere no individual run has ever been.");
+    "Runs once on a schedule; LATE means it has not run. p50 and max rather "
+    + "than a mean, because one retrying scrape drags an average somewhere no "
+    + "individual run has ever been.");
+
+  // --- streams: silence is the failure, not absence ---
+  const streams = d.streams || [];
+  h += card("Streams",
+    streams.length
+      ? `<div class="wrap"><table><thead><tr>
+          <th>feed</th><th>state</th><th class="num">quiet for</th>
+          <th class="num">rows</th></tr></thead><tbody>`
+        + streams.map(s => `<tr>
+            <td><b>${esc(s.venue)}</b></td>
+            <td class="${s.live?'good':'bad'}">${s.live?"live":"QUIET"}</td>
+            <td class="num ${s.live?'':'bad'}">${hrs(s.quiet_s/3600)}</td>
+            <td class="num dim">${num(s.rows)}</td></tr>`).join("")
+        + `</tbody></table></div>`
+      : `<div class="empty">no streaming feed is connected</div>`,
+    "Judged on SILENCE, not on whether a process started. A websocket that "
+    + "reconnected an hour ago and has delivered nothing since looks identical "
+    + "to a healthy one in a run log, which is why these are not in the table "
+    + "above.");
 
   // --- orphans: the failure nothing else can see ---
   const orph = d.orphans || [];
@@ -126,8 +170,15 @@ function render(d){
       <div class="kv"><div class="k">id conflicts</div>
         <div class="v ${g.identity_conflicts?'warn':''}">${num(g.identity_conflicts)}</div>
         <div class="note">refused rather than guessed</div></div>
+    </div>
+    <div class="qrow" style="margin-top:14px">
+      <a class="qbtn go" href="${esc(d.explore_url||'#')}" target="_blank"
+         rel="noopener">Explore in Datasette &rarr;</a>
     </div>`,
-    `host ${esc(d.host||"?")}`);
+    `host ${esc(d.host||"?")} &middot; Datasette is a separate service on 8790. `
+    + `It binds to localhost and ships no login of its own, so from a phone it `
+    + `needs <code>tailscale serve --bg --https=8443 http://127.0.0.1:8790</code> `
+    + `once. Not running? <code>Start-ScheduledTask -TaskName 'algo - explore'</code>`);
 
   root.innerHTML = h;
 

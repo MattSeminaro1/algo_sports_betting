@@ -166,6 +166,31 @@ def check_account() -> dict | None:
                 "title": "The account has never been polled",
                 "body": "No balance snapshot exists. Run `pp_account --login` "
                         "once, then the daily job."}
+
+    # THE LEDGER, NOT THE SNAPSHOT.
+    #
+    # This checked snapshot age alone and reported green for two days while
+    # entries and transactions were frozen. Balance snapshots are also written
+    # by the LIVE BRIDGE, which needs no signed-in session -- so they stayed
+    # fresh while the daily batch exited 2 every morning with NOT SIGNED IN.
+    #
+    # Entries and transactions come only from that batch. They are the signal
+    # that the profile still has a session; the snapshot is not.
+    e_age = st.get("entries_age_s")
+    if e_age is None:
+        return {"issue": "account_no_entries", "action": "account",
+                "title": "No entry history",
+                "body": "Balances are being captured but no entries exist. "
+                        "Run `python -m prediction.pp_account --login` once."}
+    if e_age > ACCOUNT_MAX_H * 3600:
+        return {"issue": "account_ledger_stale", "action": "account",
+                "title": f"Entry history {e_age/86400:.1f} days stale",
+                "body": (f"Balances are fresh ({age/3600:.0f}h) because the "
+                         f"live bridge writes those, but the entry ledger is "
+                         f"{e_age/3600:.0f}h old (limit {ACCOUNT_MAX_H:.0f}h). "
+                         f"The daily batch needs a SIGNED-IN Chrome profile and "
+                         f"is failing with NOT SIGNED IN. Fix: "
+                         f"python -m prediction.pp_account --login")}
     if age > ACCOUNT_MAX_H * 3600:
         return {"issue": "account_stale", "action": "account",
                 "title": f"Account not polled in {age/3600:.0f}h",

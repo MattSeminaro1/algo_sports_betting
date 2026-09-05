@@ -771,6 +771,50 @@ def _best_slips(clears: list[dict], sizes=(2, 3)) -> list[dict]:
 HEALTH_TTL_S = 30.0
 _health_cache: tuple = (None, 0.0)
 
+# BATCH vs STREAM vs SERVICE -- three things that fail differently and were
+# previously shown in one undifferentiated list.
+#
+#   batch    runs once, on a schedule, and is LATE if it has not run today.
+#            Absence is the failure.
+#   stream   holds a connection and should always be up. Its failure is
+#            silence, measured in seconds since the last event, not "did it
+#            run" -- a websocket that reconnected an hour ago and has since
+#            delivered nothing looks identical to a healthy one from a run log.
+#   service  a long-lived process that answers requests. It is either
+#            listening or it is not.
+#
+# Judging a stream by "did it run today" says yes forever after one start, and
+# judging a batch by "is the process alive" says no always. Same list, opposite
+# meanings.
+JOB_KIND = {
+    "sync_games": "batch", "settle_outcomes": "batch",
+    "snapshot_lines": "batch", "compact_events": "batch",
+    "digest": "batch", "backup": "batch", "account_batch": "batch",
+    "coverage_audit": "batch", "backfill": "batch", "watchdog": "batch",
+    "stream": "stream", "collect": "stream",
+}
+
+# A venue in the event log that has gone quiet for longer than this is not
+# streaming, whatever its process says.
+STREAM_QUIET_S = 900.0
+
+
+def self_host() -> str:
+    """The hostname a browser reached us on, so the Datasette link works from
+    the phone as well as from the box.
+
+    Falls back to localhost. Datasette runs as a separate process on 8790 and
+    is exposed through the same Tailscale hostname, so reusing the UI's own
+    base URL is what makes the link clickable from anywhere the UI is.
+    """
+    base = getattr(AUTH, "base_url", None) if AUTH else None
+    if base:
+        from urllib.parse import urlparse
+        h = urlparse(base).hostname
+        if h:
+            return h
+    return "127.0.0.1"
+
 
 def _health() -> dict:
     """Everything about whether the pipeline is working, in one payload.
@@ -790,8 +834,8 @@ def _health() -> dict:
         return cached
 
     from batch_pickem import daily
-    from shared import (db, identity, linestore, outcomestore, runlog,
-                        views)  # noqa: F401
+    from shared import (db, identity, linestore, outcomestore,  # noqa: F401
+                        quotestore, runlog, views)
 
     con = db.connect()
 
@@ -804,9 +848,22 @@ def _health() -> dict:
     jobs = []
     for s in runlog.summary(days=14.0):
         last = runlog.last(s["job"]) or {}
-        jobs.append({**s, "last_status": last.get("status"),
+        jobs.append({**s, "kind": JOB_KIND.get(s["job"], "batch"),
+                     "last_status": last.get("status"),
                      "last_error": last.get("error"),
                      "last_metrics": last.get("metrics")})
+
+    # Streams are judged on SILENCE, not on whether a process started. Asking
+    # the event log is the only way to tell a live connection from one that
+    # reconnected an hour ago and has delivered nothing since.
+    streams = []
+    for r in con.execute(
+            "SELECT sport AS venue, COUNT(*) n, MAX(ingest_ts) newest "
+            "FROM quotes GROUP BY sport ORDER BY newest DESC"):
+        quiet = time.time() - (r["newest"] or 0)
+        streams.append({"venue": r["venue"] or "?", "rows": r["n"],
+                        "quiet_s": round(quiet, 1),
+                        "live": quiet < STREAM_QUIET_S})
 
     def _age_h(sql):
         v = _n(sql)
@@ -820,10 +877,30 @@ def _health() -> dict:
     except Exception:  # noqa: BLE001
         pass
 
+    # The ledger, which is NOT the balance snapshot. Snapshots are written by
+    # the live bridge and stay fresh with no signed-in session, so they hid a
+    # daily batch that had been failing with NOT SIGNED IN for days.
+    account = {}
+    try:
+        from shared import accountstore
+        a = accountstore.stats()
+        account = {
+            "entries": a.get("entries"),
+            "entries_age_h": round(a["entries_age_s"] / 3600, 1)
+            if a.get("entries_age_s") is not None else None,
+            "snapshot_age_h": round(a["snapshot_age_s"] / 3600, 1)
+            if a.get("snapshot_age_s") is not None else None,
+        }
+    except Exception:  # noqa: BLE001
+        pass
+
     res = {
         "generated_at": time.time(),
         "host": __import__("socket").gethostname(),
+        "explore_url": f"http://{self_host()}:8790/board/graded_legs",
         "jobs": jobs,
+        "streams": streams,
+        "account": account,
         "orphans": runlog.orphans(min_age_s=3600),
         "failures": [r for r in runlog.recent(60) if r["status"] == "failed"][:8],
         "data": {

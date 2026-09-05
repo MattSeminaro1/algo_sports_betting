@@ -368,36 +368,46 @@ def daily(headless: bool = False) -> dict:
     Every write upserts by id, so a missed day self-heals on the next run and
     re-running is harmless. Use --months for the one-off deep backfill.
     """
-    from shared import accountstore
+    from shared import accountstore, runlog
 
-    res: dict = {"mode": "daily"}
-    with PrizePicksScraper(headless=headless) as sc:
-        sc.warm_up()
-        try:
-            me = sc.get_json(USERS_URL)
-        except ScrapeError as e:
-            if "HTTP 401" in str(e) or "HTTP 403" in str(e):
-                raise NotSignedIn(
-                    "the .browser_profile Chrome profile is not signed in. "
-                    "Run `--login` once; the profile is persistent.") from e
-            raise
-        attrs = (me.get("data") or {}).get("attributes") or {}
-        if not attrs:
-            raise NotSignedIn("/users/current returned no attributes")
-        accountstore.record_account(attrs)
-        res["balance_cents"] = accountstore._cents(attrs.get("credit"))
+    # Tracked, because this job failed every morning for days and NOTHING
+    # noticed. It exits 2 with NOT SIGNED IN, writes nothing, and the watchdog
+    # was watching balance snapshots -- which the live bridge keeps fresh
+    # without a session. A failure recorded here is visible on /health and in
+    # the digest the next morning.
+    with runlog.track("account_batch") as run:
+        res: dict = {"mode": "daily"}
+        with PrizePicksScraper(headless=headless) as sc:
+            sc.warm_up()
+            try:
+                me = sc.get_json(USERS_URL)
+            except ScrapeError as e:
+                if "HTTP 401" in str(e) or "HTTP 403" in str(e):
+                    raise NotSignedIn(
+                        "the .browser_profile Chrome profile is not signed in. "
+                        "Run `--login` once; the profile is persistent.") from e
+                raise
+            attrs = (me.get("data") or {}).get("attributes") or {}
+            if not attrs:
+                raise NotSignedIn("/users/current returned no attributes")
+            accountstore.record_account(attrs)
+            res["balance_cents"] = accountstore._cents(attrs.get("credit"))
 
-        entries = _entries_pages(sc)
-        res["entries_written"] = accountstore.record_entries(entries)
-        res["ledger"] = backfill_transactions(sc, months_back=2,
-                                              stop_after_empty=2)
+            entries = _entries_pages(sc)
+            res["entries_written"] = accountstore.record_entries(entries)
+            res["ledger"] = backfill_transactions(sc, months_back=2,
+                                                  stop_after_empty=2)
 
-    # Mined AFTER the fetch, from whatever the ledger now holds. This is what
-    # turns the transaction rows into an entry history with outcomes, and it is
-    # the reason the daily job is worth running even when nothing was placed:
-    # yesterday's entries settle today.
-    res["mined"] = accountstore.mine_wagers_from_ledger()
-    res["pnl"] = accountstore.pnl()
+        # Mined AFTER the fetch, from whatever the ledger now holds. This is
+        # what turns the transaction rows into an entry history with outcomes,
+        # and it is the reason the daily job is worth running even when nothing
+        # was placed: yesterday's entries settle today.
+        res["mined"] = accountstore.mine_wagers_from_ledger()
+        res["pnl"] = accountstore.pnl()
+        st = accountstore.stats()
+        run.update(entries_written=res.get("entries_written"),
+                   mined=res.get("mined"), entries_total=st.get("entries"),
+                   balance_cents=res.get("balance_cents"))
     return res
 
 
