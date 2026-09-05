@@ -40,6 +40,7 @@ from batch_pickem.pushes import exact_side_prob
 from shared.names import name_key
 from batch_pickem.payouts import (IMPLIED_GOBLIN_PROB_2PICK, IMPLIED_GOBLIN_PROB_3PICK,
                              entry_multiplier)
+from shared import boardedge
 
 ROOT = Path(__file__).resolve().parent.parent
 BOARD = ROOT / "data" / "board_latest.jsonl"
@@ -1150,8 +1151,21 @@ def section_promos(date: str) -> str:
         partners = [l for l in book_legs
                     if _eligible_third(l, team, [name])
                     and l.player not in used_partners][:3]
-        goblin_p2 = IMPLIED_GOBLIN_PROB_2PICK
-        goblin_p3 = IMPLIED_GOBLIN_PROB_3PICK
+        # MEASURED where the archive supports it, inferred where it does not.
+        #
+        # IMPLIED_GOBLIN_PROB_* are derived by assuming PrizePicks holds its
+        # house edge constant across entry types -- a reasonable guess when
+        # nothing could check it. The archive now can: 5,365 goblin legs over
+        # 67 games land at 0.659, not 0.750/0.714. Pricing with the guess
+        # overstates a flash+goblin 2-pick by 9.1 EV points and the 3-pick by
+        # 4.8, because a smaller true probability is being multiplied by the
+        # same payout.
+        _gob = boardedge.tier_prob("goblin", fallback=IMPLIED_GOBLIN_PROB_2PICK)
+        goblin_p2 = _gob["p"]
+        goblin_p3 = (_gob["p"] if _gob["source"] == "measured"
+                     else IMPLIED_GOBLIN_PROB_3PICK)
+        # One label, so a slip can never read as measured when it was guessed.
+        _gob_note = ("measured" if _gob["source"] == "measured" else "implied")
         cands = []  # (ev, j, mult, display_legs, app_legs, players)
         if partners:
             p1 = partners[0]
@@ -1169,13 +1183,13 @@ def section_promos(date: str) -> str:
         # flash + goblin (2x), flash + goblin + best std (3.5x)
         j = p_flash * goblin_p2
         cands.append((j * entry_multiplier(2, 1) - 1, j, entry_multiplier(2, 1),
-                      [f"flash {name}", f"any goblin (implied p={goblin_p2})"],
+                      [f"flash {name}", f"any goblin ({_gob_note} p={goblin_p2:.3f})"],
                       [flash_app, goblin_app], [name]))
         if partners:
             p1 = partners[0]
             j = p_flash * goblin_p3 * p1.prob
             cands.append((j * entry_multiplier(3, 1) - 1, j, entry_multiplier(3, 1),
-                          [f"flash {name}", f"any goblin (implied p={goblin_p3})",
+                          [f"flash {name}", f"any goblin ({_gob_note} p={goblin_p3:.3f})",
                            _partner_desc(p1)],
                           [flash_app, goblin_app, partner_app(p1)], [name, p1.player]))
 
@@ -1200,9 +1214,25 @@ def section_promos(date: str) -> str:
                 flash_player=name,  # promo entries are built on this flash leg
                 note=f"needs app payout >= {1/j:.2f}x"))
             used_partners.update(pl for pl in players if pl != name)
-    lines.append("\n  NOTE: goblin probabilities are payout-ratio-implied "
-                 f"({IMPLIED_GOBLIN_PROB_2PICK}/{IMPLIED_GOBLIN_PROB_3PICK}); "
-                 "verify the app's displayed multiplier matches 2x / 3.5x before betting.")
+    # The footnote has to match what was actually used, or it becomes the
+    # thing a reader trusts instead of the number.
+    if _gob["source"] == "measured":
+        lines.append(
+            f"\n  NOTE: goblin probability {_gob['p']:.3f} is MEASURED from "
+            f"{_gob['legs']:,} graded legs over {_gob['games']} games, not "
+            f"payout-ratio-implied. The implied figures "
+            f"({IMPLIED_GOBLIN_PROB_2PICK}/{IMPLIED_GOBLIN_PROB_3PICK}) "
+            f"assume PrizePicks holds its house edge constant and run about "
+            f"{(IMPLIED_GOBLIN_PROB_2PICK - _gob['p']) * 100:.0f} points high. "
+            f"Verify the app's displayed multiplier matches 2x / 3.5x before "
+            f"betting.")
+    else:
+        lines.append(
+            "\n  NOTE: goblin probabilities are payout-ratio-implied "
+            f"({IMPLIED_GOBLIN_PROB_2PICK}/{IMPLIED_GOBLIN_PROB_3PICK}) "
+            f"because the archive is thin -- {_gob['why']}. "
+            "Verify the app's displayed multiplier matches 2x / 3.5x before "
+            "betting.")
     return "\n".join(lines)
 
 

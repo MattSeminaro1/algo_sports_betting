@@ -71,6 +71,47 @@ def by(dimension: str, tier: str = "standard") -> list[dict]:
     return rows
 
 
+def tier_prob(tier: str, fallback: float | None = None,
+              min_games: int = MIN_GAMES) -> dict:
+    """How often a leg of this tier actually lands, with its evidence.
+
+    payouts.py carries IMPLIED_GOBLIN_PROB_2PICK = 0.750 and _3PICK = 0.714,
+    inferred by assuming PrizePicks holds its house edge constant across entry
+    types. That was a reasonable guess when there was nothing to check it
+    against. There is now: 5,365 goblin legs across 67 games land at 0.659.
+
+    The gap is not academic. daily.py prices goblin entries with the inferred
+    numbers, which overstates a 2-pick-plus-goblin by 9.1 EV points and a
+    3-pick by 4.8 -- an assumption about the house's behaviour standing in for
+    a measurement of it.
+
+    Falls back to the inferred constant when the archive is too thin, and says
+    which it used. An unmeasured tier priced off a guess is fine as long as
+    nothing downstream can mistake it for evidence.
+
+    Uses the OVER rate, which is the goblin side: a goblin is the softened
+    line, and the two wager_sides populations agree (65.5% both-sides, 67.2%
+    over-only), so there is no hidden split here of the kind demons have.
+    """
+    r = db.connect().execute(
+        "SELECT COUNT(*) legs, COUNT(DISTINCT game_id) games, "
+        "AVG(over_hit) rate FROM graded_legs "
+        "WHERE tier = ? AND is_push = 0", (tier,)).fetchone()
+    legs, games, rate = r["legs"] or 0, r["games"] or 0, r["rate"]
+    ok = bool(legs and rate is not None and games >= min_games)
+    return {
+        "tier": tier,
+        "p": rate if ok else fallback,
+        "source": "measured" if ok else "inferred",
+        "measured": rate, "fallback": fallback,
+        "legs": legs, "games": games, "min_games": min_games,
+        "why": (f"{legs:,} legs across {games} games"
+                if ok else
+                f"only {games} game(s) -- below {min_games}, so the "
+                f"inferred constant stands"),
+    }
+
+
 def required_edge(size: int = 3, tier: str = "standard") -> dict | None:
     """Per-leg hit rate needed to break even, at the quotes actually offered.
 
