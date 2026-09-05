@@ -58,7 +58,13 @@ DROP VIEW IF EXISTS v_graded_legs;
 CREATE VIEW v_graded_legs AS
 SELECT projection_id, league, player, player_id, team, stat, stat_key,
        line, tier, value, outcome_source, over_hit, is_push,
-       game_id, commence_time, game_date, board_seen_ts
+       game_id, commence_time, game_date, board_seen_ts,
+       -- `tier` alone is not the population. over_hit is the rate the OVER
+       -- landed, which is the rate YOUR BET landed only where the over was
+       -- takeable; demons split on this into 9.1% and 27.7%. Omitted here at
+       -- first, as it was from GRADED_LEGS_SQL -- an explicit column list is
+       -- a place a new column has to be remembered, three times over.
+       wager_sides
 FROM graded_legs;
 
 -- The book's closing number beside the result. line_match=1 rows are the only
@@ -144,12 +150,25 @@ GROUP BY job;
 -- One row per slate date: how much was collected and how much was gradeable.
 DROP VIEW IF EXISTS v_coverage_by_date;
 CREATE VIEW v_coverage_by_date AS
+-- One row per slate, so the rate column has to be a rate that MEANS something
+-- at that grain. Pooled over_hit was 0.26-0.33 here: not the standard rate
+-- (0.39-0.55), not demon (0.19-0.22), not goblin (0.63-0.67) -- a blend
+-- describing no bet anyone can place, on a view people read to see whether
+-- collection is healthy.
+--
+-- So the rate is standard-only, which is the tier the engine bets and the one
+-- that should sit near 0.5. The tier counts sit beside it because a slate that
+-- suddenly collects no standard legs is a scrape problem the volume column
+-- alone would not show.
 SELECT game_date,
        COUNT(*)                        AS graded_legs,
        COUNT(DISTINCT game_id)         AS games,
        COUNT(DISTINCT player_id)       AS players,
-       SUM(over_hit)                   AS overs,
-       ROUND(AVG(over_hit), 4)         AS over_rate
+       SUM(tier = 'standard')          AS standard_legs,
+       SUM(tier = 'demon')             AS demon_legs,
+       SUM(tier = 'goblin')            AS goblin_legs,
+       ROUND(AVG(CASE WHEN tier = 'standard' AND is_push = 0
+                      THEN over_hit END), 4) AS standard_over_rate
 FROM v_graded_legs
 GROUP BY game_date;
 

@@ -36,43 +36,34 @@ from shared import db, views
 # subtly wrong by hand.
 EXAMPLES: dict[str, tuple[str, str]] = {
     "tier_rates": (
-        "Over-rate by tier -- the headline number",
+        "Over-rate by tier AND takeable side -- 'demon 19.4%' is two "
+        "populations averaged, and describes neither",
         """
-        SELECT tier,
-               COUNT(*)                AS legs,
-               ROUND(AVG(over_hit), 4) AS over_rate,
-               SUM(is_push)            AS pushes
-        FROM v_graded_legs
-        GROUP BY tier
+        SELECT tier, sides, forced, legs, games, over_rate, best_side_rate
+        FROM v_tier_sides
+        WHERE legs >= 50
         ORDER BY legs DESC
         """),
     "stat_rates": (
-        "Standard-tier over-rate by stat, biggest samples first",
+        "Standard-tier over-rate by stat, with z against a coin flip. "
+        "n is GAMES: legs inside one game are not independent",
         """
-        SELECT stat,
-               COUNT(*)                AS legs,
-               ROUND(AVG(over_hit), 4) AS over_rate
-        FROM v_graded_legs
-        WHERE tier = 'standard'
-        GROUP BY stat
-        HAVING legs >= 30
-        ORDER BY legs DESC
+        SELECT stat_key, legs, games, over_rate, z
+        FROM v_stat_edge
+        WHERE tier = 'standard' AND games >= 20
+        ORDER BY ABS(z) DESC
         """),
     "by_date": (
         "Collection and grading coverage per slate date",
         "SELECT * FROM v_coverage_by_date ORDER BY game_date"),
     "calibration": (
-        "Book calibration: predicted vs actual, bucketed. Watch the game count "
-        "-- legs inside one game are correlated",
+        "Book calibration for the tier the engine BETS. Pooled it is 72% "
+        "demon. Watch games, not legs -- legs inside one game are correlated",
         """
-        SELECT ROUND(fair_prob_over, 1)     AS book_says,
-               COUNT(*)                     AS legs,
-               COUNT(DISTINCT game_id)      AS games,
-               ROUND(AVG(over_hit), 3)      AS actual
-        FROM v_closing_lines
-        WHERE line_match = 1
-        GROUP BY book_says
-        ORDER BY book_says
+        SELECT band, legs, games, predicted, observed, gap
+        FROM v_calibration
+        WHERE pp_tier = 'standard'
+        ORDER BY band
         """),
     "disagreements": (
         "Where PrizePicks moved the line furthest off the book's",
@@ -85,24 +76,32 @@ EXAMPLES: dict[str, tuple[str, str]] = {
         LIMIT 25
         """),
     "top_players": (
-        "Players the board offers most often",
+        "Players the board offers most often. STANDARD only: pooled, a "
+        "player's over-rate tracks their tier mix and nothing about them",
         """
         SELECT player, league, COUNT(*) AS legs,
-               COUNT(DISTINCT stat) AS stats,
+               COUNT(DISTINCT stat)    AS stats,
+               COUNT(DISTINCT game_id) AS games,
                ROUND(AVG(over_hit), 3) AS over_rate
         FROM v_graded_legs
+        WHERE tier = 'standard'
         GROUP BY player_id
         ORDER BY legs DESC
         LIMIT 25
         """),
     "demon_reality": (
-        "How often demons actually hit, by line -- the tier with no published "
-        "multiplier",
+        "Demons split by the side the board LET YOU TAKE. An over-only demon "
+        "is a forced bet losing ten times in eleven; a both-sides one is a "
+        "different animal entirely",
         """
-        SELECT stat, line, COUNT(*) AS legs, ROUND(AVG(over_hit), 3) AS over_rate
+        SELECT COALESCE(wager_sides, '(unknown)') AS sides,
+               stat, line,
+               COUNT(*)                AS legs,
+               COUNT(DISTINCT game_id) AS games,
+               ROUND(AVG(over_hit), 3) AS over_rate
         FROM v_graded_legs
-        WHERE tier = 'demon'
-        GROUP BY stat, line
+        WHERE tier = 'demon' AND is_push = 0
+        GROUP BY sides, stat, line
         HAVING legs >= 40
         ORDER BY legs DESC
         LIMIT 25

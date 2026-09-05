@@ -164,7 +164,11 @@ class TestOtherViews:
         _slate()
         r = db.connect().execute("SELECT * FROM v_coverage_by_date").fetchone()
         assert r["graded_legs"] == 2 and r["games"] == 1
-        assert r["over_rate"] == 0.5
+        # The rate is STANDARD-only now. Pooled it was a blend of three tiers
+        # that matched none of them -- 0.26 where standard was 0.39 and demons
+        # 0.19 -- on a view read to judge whether collection is healthy.
+        assert r["standard_over_rate"] == 0.5
+        assert r["standard_legs"] == 2
 
     def test_games_view_renders_a_matchup(self):
         _slate()
@@ -227,8 +231,15 @@ class TestExamples:
                 pytest.fail(f"example {name!r} hand-joins board to outcomes")
 
     def test_a_real_example_returns_rows(self):
+        """`by_date`, not `tier_rates`.
+
+        tier_rates now reads v_tier_sides WHERE legs >= 50, so a two-leg
+        fixture correctly returns nothing -- the floor is there so a bucket of
+        three legs never reaches a reader as if it meant something. That every
+        example EXECUTES is covered in test_query_examples.py.
+        """
         _slate()
         con = query.connect_ro()
-        _why, sql = query.EXAMPLES["tier_rates"]
+        _why, sql = query.EXAMPLES["by_date"]
         rows = con.execute(sql).fetchall()
-        assert rows and rows[0]["legs"] == 2
+        assert rows and rows[0]["graded_legs"] == 2
