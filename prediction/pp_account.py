@@ -125,6 +125,13 @@ def backfill_transactions(sc: PrizePicksScraper, months_back: int = 36,
     Stops after `stop_after_empty` consecutive empty months rather than always
     walking the full range: an account has a start date, and hammering the
     endpoint for months that predate it is pointless load.
+
+    PASS 0 TO NEVER STOP EARLY. The shortcut assumes betting history has no
+    holes, and a gap is exactly what it cannot see past: bet in January and
+    again in August, and a walk from September gives July, June, May, April
+    empty -- four in a row -- and halts, having never asked about January.
+    The daily job wants the shortcut; a one-off recovery of old history does
+    not, which is what `--full` is for.
     """
     from shared import accountstore
 
@@ -147,8 +154,9 @@ def backfill_transactions(sc: PrizePicksScraper, months_back: int = 36,
             print(f"  {_MONTHS[m-1]} {y}: {n} row(s)")
         else:
             empty_run += 1
-            if empty_run >= stop_after_empty:
-                print(f"  {empty_run} empty months in a row; stopping")
+            if stop_after_empty and empty_run >= stop_after_empty:
+                print(f"  {empty_run} empty months in a row; stopping "
+                      f"(--full walks every month regardless)")
                 break
         m -= 1
         if m == 0:
@@ -213,7 +221,7 @@ def discover_transactions(sc: PrizePicksScraper,
 
 
 def poll(headless: bool = False, with_entries: bool = True,
-         months_back: int = 36) -> dict:
+         months_back: int = 36, stop_after_empty: int = 4) -> dict:
     """One pass: balances, entries and the month-walked ledger."""
     res: dict = {}
     with PrizePicksScraper(headless=headless) as sc:
@@ -255,7 +263,8 @@ def poll(headless: bool = False, with_entries: bool = True,
         # The endpoint is known now -- /member_transactions, found by reading
         # the capture -- and it pages by MONTH, so a poll walks months rather
         # than fetching one and calling the history complete.
-        res["transactions"] = backfill_transactions(sc, months_back=months_back)
+        res["transactions"] = backfill_transactions(
+            sc, months_back=months_back, stop_after_empty=stop_after_empty)
         if not res["transactions"]["rows"]:
             res["transactions_note"] = (
                 "no transaction rows returned. If this is a fresh session the "
@@ -429,6 +438,12 @@ def main() -> None:
                     help="headless draws a DataDome captcha and poisons the "
                          "trusted profile; it uses a throwaway one instead")
     ap.add_argument("--no-entries", action="store_true")
+    ap.add_argument("--full", action="store_true",
+                    help="walk EVERY month back to --months without stopping "
+                         "at the first run of empty ones. Use for a one-off "
+                         "recovery of old history: the early stop cannot see "
+                         "past a gap, so a four-month break in betting hides "
+                         "everything before it.")
     ap.add_argument("--months", type=int, default=36,
                     help="how far back to walk the ledger (default 36); it "
                          "pages by month, so this is the only way to reach "
@@ -465,7 +480,8 @@ def main() -> None:
         return
     try:
         res = poll(headless=args.headless, with_entries=not args.no_entries,
-                   months_back=args.months)
+                   months_back=args.months,
+                   stop_after_empty=0 if args.full else 4)
     except NotSignedIn as e:
         print(f"NOT SIGNED IN: {e}")
         raise SystemExit(2) from e
