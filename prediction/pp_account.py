@@ -262,6 +262,12 @@ def poll(headless: bool = False, with_entries: bool = True,
                 "profile may not be signed in; otherwise the month walk found "
                 "nothing, which for an active account means the endpoint or "
                 "its parameters have changed.")
+
+    # Everything the payloads carried and older columns never read: flags,
+    # settle times, and the leg-id linkage. Runs unconditionally and OUTSIDE
+    # the signed-in block -- it re-reads `raw` off disk, so it works when the
+    # session is dead, which is exactly when it is most useful.
+    res["backfilled"] = accountstore.backfill_from_raw()
     return res
 
 

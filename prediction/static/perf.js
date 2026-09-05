@@ -227,6 +227,72 @@ function insights(ins){
       short ? "warn" : "");
   }
 
+  // ---- is the table we price with the table they pay? ----
+  const pay = ins.payout || {};
+  if(pay.n){
+    const off = pay.ev_points || 0;
+    // Optimistic is the dangerous direction: it inflates every recommendation
+    // at once, so it gets the warning colour even when the gap is small.
+    const cls = off > 0.01 ? "bad" : (off < -0.01 ? "warn" : "good");
+    let rows = `<table class="mini">
+      <tr><th>size</th><th class="num">n</th><th class="num">priced at</th>
+          <th class="num">quoted median</th><th class="num">range</th>
+          <th class="num">exact</th><th class="num">ev error</th></tr>`
+      + (pay.rows||[]).map(r => `<tr>
+          <td>${r.size}-pick${r.thin?' <span class="dim">thin</span>':''}</td>
+          <td class="num">${r.n}</td>
+          <td class="num">${r.model.toFixed(2)}x</td>
+          <td class="num">${r.median.toFixed(2)}x</td>
+          <td class="num dim">${r.min.toFixed(2)}–${r.max.toFixed(2)}</td>
+          <td class="num">${(r.exact_share*100).toFixed(0)}%</td>
+          <td class="num ${r.ev_points>0.01?'bad':''}">${pct(-r.ev_points)}</td>
+        </tr>`).join("") + `</table>`;
+
+    const dm = pay.demotions || [];
+    h += card("The payout table, audited",
+      `<div class="verdict ${cls}" style="font-size:17px">${esc(pay.verdict)}</div>`
+      + `<div class="note" style="margin:8px 0 4px">${esc(pay.why||"")}</div>`
+      + rows
+      + (dm.length ? `<div class="k" style="margin:16px 0 6px">Pushes that
+          walked an entry down the ladder</div>`
+          + `<table class="mini"><tr><th>placed</th><th></th>
+              <th class="num">quoted</th><th class="num">paid</th>
+              <th class="num">not received</th></tr>`
+          + dm.map(d => `<tr><td>${esc((d.created_at||"").slice(0,10))}</td>
+              <td>${d.size}-pick</td>
+              <td class="num">${d.quoted.toFixed(2)}x</td>
+              <td class="num">${d.paid.toFixed(2)}x</td>
+              <td class="num bad">${money(d.cost_cents)}</td></tr>`).join("")
+          + `</table>` : ""),
+      `A push does not refund a leg — it removes it and re-prices the entry as
+       the smaller one, so a 3-pick quoted at 6.0x pays 3.0x and still reports
+       a perfect lineup.`
+      + (dm.length ? ` That has cost ${money(pay.demotion_cost_cents)} across
+         ${dm.length} entr${dm.length===1?"y":"ies"}, and a model that treats a
+         push as a refund never sees it.` : "")
+      + ` Protected and promo entries are excluded from the averages above:
+          different ladder, different bet.`,
+      off > 0.01 ? "warn" : "");
+  }
+
+  // ---- what the account still cannot answer ----
+  const gap = ins.leg_gap || [];
+  if(gap.length){
+    const legs = gap.reduce((a,g) => a + (g.want - g.have), 0);
+    h += card("Legs not yet fetched",
+      `<div class="grid">`
+      + kv("entries", gap.length)
+      + kv("legs missing", legs, "warn")
+      + kv("oldest", esc((gap[gap.length-1].created_at||"").slice(0,10)))
+      + `</div>`,
+      `The ledger names every leg of every entry, so the linkage is stored —
+       but a leg only becomes a player and a line through a signed-in fetch,
+       and ${legs} of them are still just ids. Until they land, nothing here
+       can say WHICH leg lost an entry. Run
+       <code>python -m prediction.pp_account --login</code>.`,
+      "warn");
+  }
+
   // ---- splits and streaks ----
   const st = ins.streaks || {};
   const splits = splitTable("By entry size", ins.by_size, b => `${b}-pick`)

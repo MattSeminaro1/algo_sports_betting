@@ -471,13 +471,77 @@
     {
       "id": 11,
       "type": "table",
+      "title": "Quoted multiplier vs the priced table",
+      "description": "POWER_MULT is a constant in this codebase: a 3-pick pays 6.0x. These are the multipliers the app ACTUALLY quoted. EV is (p x M) - 1, so a gap here lands on every recommendation at once. Protected and promo entries are excluded -- different ladder.",
+      "gridPos": {
+        "h": 10,
+        "w": 12,
+        "x": 0,
+        "y": 22
+      },
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "algo-sqlite"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "cellHeight": "sm"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT parlay_count AS picks, ROUND(1.0 * amount_to_win_cents / amount_bet_cents, 2) AS quoted, COUNT(*) AS entries FROM entries WHERE amount_bet_cents > 0 AND amount_to_win_cents > 0 AND parlay_count > 0 AND COALESCE(pick_protection,0) = 0 AND COALESCE(promo_tag,0) = 0 GROUP BY picks, quoted ORDER BY picks, quoted DESC",
+          "queryText": "SELECT parlay_count AS picks, ROUND(1.0 * amount_to_win_cents / amount_bet_cents, 2) AS quoted, COUNT(*) AS entries FROM entries WHERE amount_bet_cents > 0 AND amount_to_win_cents > 0 AND parlay_count > 0 AND COALESCE(pick_protection,0) = 0 AND COALESCE(promo_tag,0) = 0 GROUP BY picks, quoted ORDER BY picks, quoted DESC",
+          "timeColumns": []
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "type": "table",
+      "title": "Pushes that walked an entry down the ladder",
+      "description": "No leg LOST -- is_perfect_lineup is still true -- but a tied leg is removed and the entry re-prices as the smaller one. `shortfall` is money not received on an entry that missed nothing, and a model treating a push as a refund never sees it.",
+      "gridPos": {
+        "h": 10,
+        "w": 12,
+        "x": 12,
+        "y": 22
+      },
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "algo-sqlite"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "cellHeight": "sm"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT date(created_at) AS placed, parlay_count AS picks, result, ROUND(1.0*amount_to_win_cents/amount_bet_cents, 2) AS quoted, ROUND(1.0*amount_won_cents/amount_bet_cents, 2) AS paid, ROUND((amount_to_win_cents - amount_won_cents)/100.0, 2) AS shortfall FROM entries WHERE is_perfect_lineup = 1 AND amount_won_cents > 0 AND amount_bet_cents > 0 AND amount_won_cents < amount_to_win_cents ORDER BY created_at DESC",
+          "queryText": "SELECT date(created_at) AS placed, parlay_count AS picks, result, ROUND(1.0*amount_to_win_cents/amount_bet_cents, 2) AS quoted, ROUND(1.0*amount_won_cents/amount_bet_cents, 2) AS paid, ROUND((amount_to_win_cents - amount_won_cents)/100.0, 2) AS shortfall FROM entries WHERE is_perfect_lineup = 1 AND amount_won_cents > 0 AND amount_bet_cents > 0 AND amount_won_cents < amount_to_win_cents ORDER BY created_at DESC",
+          "timeColumns": []
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "type": "table",
       "title": "Last 40 entries",
       "description": "The raw record. `mult` is what the entry was offered, so a row paying 6.0 on three legs is the standard board and anything far above it carried a demon.",
       "gridPos": {
         "h": 12,
         "w": 24,
         "x": 0,
-        "y": 22
+        "y": 32
       },
       "datasource": {
         "type": "frser-sqlite-datasource",

@@ -307,6 +307,33 @@ def check_archive() -> Check:
               warn_only=True)
 
 
+def check_payout_table() -> Check:
+    """Is the multiplier every EV is computed with the one being quoted?
+
+    Cheap to check and expensive to get wrong: EV is (p x M) - 1, so an M that
+    is 7% high moves every recommendation 7 points in the flattering
+    direction, all at once, silently.
+    """
+    try:
+        from shared import payoutaudit
+        s = payoutaudit.summary()
+    except Exception as e:  # noqa: BLE001
+        return Check("payout table", FAIL, f"{type(e).__name__}: {e}", "")
+    if not s["n"]:
+        return Check("payout table", WARN, s["verdict"],
+                     "place a few more entries, or fetch the account: "
+                     "python -m prediction.pp_account")
+    detail = (f"{s['n']} quoted entries | exact on {s['exact_share']:.0%} | "
+              f"EV off by {s['ev_points']:+.1%} "
+              f"(worst {s['worst_size']}-pick {s['worst_points']:+.1%})")
+    # Conservative is survivable; optimistic is how a losing board looks
+    # playable. Only the flattering direction warns.
+    return _c("payout table", s["ev_points"] <= 0.02, detail,
+              "POWER_MULT prices a bigger payout than the app quoted -- "
+              "see shared/payoutaudit.py and /performance",
+              warn_only=True)
+
+
 def check_raw_snapshots() -> Check:
     """backfill re-reads these, and a better parser makes them worth MORE
     later -- game_id was only extracted from 2026-09-03. Losing them means the
@@ -443,7 +470,8 @@ CHECKS = (check_python, check_packages, check_locked_versions,
           check_optional_packages,
           check_playwright_browser, check_disk, check_timezone,
           check_config, check_private_key, check_chrome, check_browser_profile,
-          check_database, check_archive, check_raw_snapshots, check_backup,
+          check_database, check_archive, check_payout_table,
+          check_raw_snapshots, check_backup,
           check_scheduled_tasks, check_ui_is_current, check_git)
 
 

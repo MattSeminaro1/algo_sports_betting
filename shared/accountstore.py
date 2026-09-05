@@ -84,6 +84,31 @@ CREATE TABLE IF NOT EXISTS entries(
     -- paid 6.0x). A backtest that prices entries with an assumed ladder when
     -- the real one is on the row is measuring the wrong thing.
     payout_ladder   TEXT,
+    -- Flags the payload has always carried and nothing read. Each one changes
+    -- how a row must be counted:
+    --
+    --   pick_protection   a different product with a different ladder. Mixing
+    --                     protected entries into a payout audit compares two
+    --                     things that were never the same bet.
+    --   is_perfect_lineup no leg LOST. It stays true when a leg PUSHES, which
+    --                     is how a 3-pick quoted at 6.0x pays 3.0x and still
+    --                     reads as a win -- a push walks the entry down the
+    --                     ladder, it does not refund it.
+    --   promo_tag         the payout was subsidised, so its multiplier is not
+    --                     evidence about the board.
+    pick_protection   INTEGER,
+    is_perfect_lineup INTEGER,
+    promo_tag         INTEGER,
+    -- When it first settled, versus updated_at which moves on any change. The
+    -- difference is how long money sits tied up in a graded entry.
+    first_settled_at  TEXT,
+    cashed_out_at     TEXT,
+    -- The prediction ids of this entry's legs, from relationships.predictions.
+    -- The ledger sweep carries these for EVERY entry while entry_legs only has
+    -- rows for the handful a signed-in scrape caught, so this is the linkage
+    -- that makes "which legs was this entry" answerable later -- and it is the
+    -- worklist for filling entry_legs in.
+    leg_ids           TEXT,
     -- Where the row came from: 'entries' (/v1/entries) or 'ledger' (mined out
     -- of a member_transactions object). The ledger is far more complete but
     -- carries no leg detail, so a consumer needs to know which it has.
@@ -156,6 +181,13 @@ db.register(_SCHEMA)
 db.ensure_column("entries", "created_ts", "REAL")
 db.ensure_column("entries", "payout_ladder", "TEXT")
 db.ensure_column("entries", "source", "TEXT")
+for _col, _type in (("pick_protection", "INTEGER"),
+                    ("is_perfect_lineup", "INTEGER"),
+                    ("promo_tag", "INTEGER"),
+                    ("first_settled_at", "TEXT"),
+                    ("cashed_out_at", "TEXT"),
+                    ("leg_ids", "TEXT")):
+    db.ensure_column("entries", _col, _type)
 
 # Result values that mean the entry is finished and the money has moved.
 #
@@ -322,6 +354,97 @@ def record_legs(entry_id: str, legs: list[dict], now: float | None = None) -> in
     return len(vals)
 
 
+def _flag(v) -> int | None:
+    """A tri-state: 1, 0, or 'the payload did not say'.
+
+    Not `bool(v)`. A missing flag stored as 0 is indistinguishable from a flag
+    the API explicitly set false, and the upsert COALESCEs on NULL -- so
+    flattening the difference would let a source that omits the field pin it to
+    false forever.
+    """
+    return None if v is None else (1 if v else 0)
+
+
+def _leg_ids(entry: dict) -> str | None:
+    """The prediction ids of an entry's legs, comma-joined.
+
+    Order is preserved as sent. Stored as text rather than a join table because
+    it is a worklist, not a dimension: entry_legs is where a leg becomes a row
+    with a player and a line on it, and that needs a signed-in fetch these ids
+    are the input to.
+    """
+    data = ((entry.get("relationships") or {}).get("predictions") or {}
+            ).get("data")
+    ids = [str(p["id"]) for p in (data or []) if isinstance(p, dict) and
+           p.get("id")]
+    return ",".join(ids) or None
+
+
+def backfill_from_raw() -> int:
+    """Fill the flag columns for entries stored before they existed.
+
+    Everything here was already on disk inside `raw` -- this re-reads what was
+    captured rather than re-fetching anything, so it works with no session and
+    cannot be rate limited. Returns rows updated.
+    """
+    con = db.connect()
+    rows = con.execute(
+        """SELECT entry_id, raw FROM entries
+           WHERE raw IS NOT NULL AND leg_ids IS NULL""").fetchall()
+    vals = []
+    for r in rows:
+        try:
+            e = json.loads(r["raw"])
+        except (ValueError, TypeError):
+            continue
+        a = e.get("attributes") or {}
+        vals.append((_flag(a.get("pick_protection")),
+                     _flag(a.get("is_perfect_lineup")),
+                     _flag(a.get("promo_tag")),
+                     a.get("first_settled_at"), a.get("cashed_out_at"),
+                     _leg_ids(e), r["entry_id"]))
+    if not vals:
+        return 0
+    with db.write_lock:
+        con.executemany(
+            """UPDATE entries SET
+                 pick_protection   = COALESCE(?, pick_protection),
+                 is_perfect_lineup = COALESCE(?, is_perfect_lineup),
+                 promo_tag         = COALESCE(?, promo_tag),
+                 first_settled_at  = COALESCE(?, first_settled_at),
+                 cashed_out_at     = COALESCE(?, cashed_out_at),
+                 leg_ids           = COALESCE(?, leg_ids)
+               WHERE entry_id = ?""", vals)
+        con.commit()
+    return len(vals)
+
+
+def missing_legs() -> list[dict]:
+    """Entries whose legs are named in `leg_ids` but absent from entry_legs.
+
+    This is the shape of the account gap, stated exactly rather than as a
+    feeling that the scrape is behind: the ledger knows 152 legs exist and
+    entry_legs has 23 of them, because only a signed-in fetch carries the
+    player and the line.
+    """
+    out = []
+    for r in db.connect().execute(
+            """SELECT e.entry_id, e.created_at, e.result, e.parlay_count,
+                      e.leg_ids,
+                      (SELECT COUNT(*) FROM entry_legs l
+                        WHERE l.entry_id = e.entry_id) AS have
+               FROM entries e
+               WHERE e.leg_ids IS NOT NULL
+               ORDER BY e.created_at DESC"""):
+        ids = [i for i in (r["leg_ids"] or "").split(",") if i]
+        if len(ids) > (r["have"] or 0):
+            out.append({"entry_id": r["entry_id"], "created_at": r["created_at"],
+                        "result": r["result"], "parlay_count": r["parlay_count"],
+                        "want": len(ids), "have": r["have"] or 0,
+                        "leg_ids": ids})
+    return out
+
+
 def record_entries(entries: list[dict], now: float | None = None,
                    included: list | None = None, source: str = "entries") -> int:
     """Upsert entries from /v1/entries `data`. Returns rows written.
@@ -347,6 +470,11 @@ def record_entries(entries: list[dict], now: float | None = None,
             a.get("created_at"), a.get("updated_at"),
             1 if result in _SETTLED else 0,
             json.dumps(ladder, separators=(",", ":")) if ladder else None,
+            _flag(a.get("pick_protection")),
+            _flag(a.get("is_perfect_lineup")),
+            _flag(a.get("promo_tag")),
+            a.get("first_settled_at"), a.get("cashed_out_at"),
+            _leg_ids(e),
             source,
             json.dumps(e, separators=(",", ":"), default=str),
             now,
@@ -360,8 +488,10 @@ def record_entries(entries: list[dict], now: float | None = None,
             """INSERT INTO entries(entry_id,code,result,game_mode,sport,
                    parlay_count,amount_bet_cents,amount_won_cents,
                    amount_to_win_cents,created_at,updated_at,settled,
-                   payout_ladder,source,raw,ingest_ts,created_ts)
-               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                   payout_ladder,pick_protection,is_perfect_lineup,promo_tag,
+                   first_settled_at,cashed_out_at,leg_ids,
+                   source,raw,ingest_ts,created_ts)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                ON CONFLICT(entry_id) DO UPDATE SET
                  result=excluded.result,
                  amount_won_cents=excluded.amount_won_cents,
@@ -369,6 +499,19 @@ def record_entries(entries: list[dict], now: float | None = None,
                  settled=excluded.settled,
                  payout_ladder=COALESCE(excluded.payout_ladder,
                                         entries.payout_ladder),
+                 -- COALESCE throughout: the two sources carry different
+                 -- subsets of these, so a later sweep must be able to ADD a
+                 -- field without a source that omits it erasing one.
+                 pick_protection=COALESCE(excluded.pick_protection,
+                                          entries.pick_protection),
+                 is_perfect_lineup=COALESCE(excluded.is_perfect_lineup,
+                                            entries.is_perfect_lineup),
+                 promo_tag=COALESCE(excluded.promo_tag, entries.promo_tag),
+                 first_settled_at=COALESCE(excluded.first_settled_at,
+                                           entries.first_settled_at),
+                 cashed_out_at=COALESCE(excluded.cashed_out_at,
+                                        entries.cashed_out_at),
+                 leg_ids=COALESCE(excluded.leg_ids, entries.leg_ids),
                  -- 'entries' wins over 'ledger': only that path carries legs,
                  -- so a later ledger sweep must not relabel a richer row.
                  source=CASE WHEN entries.source='entries' THEN entries.source
