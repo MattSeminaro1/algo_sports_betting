@@ -1,0 +1,504 @@
+{
+  "uid": "algo-betting",
+  "title": "algo betting record",
+  "tags": [
+    "algo",
+    "money"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "refresh": "5m",
+  "time": {
+    "from": "now-90d",
+    "to": "now"
+  },
+  "description": "What the placed entries actually did. Descriptive only: this dashboard reports the record and deliberately does not judge it, because on a few dozen parlays the confidence interval is wider than the result. /performance carries that interval and the null test.",
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Net, from the ledger",
+      "description": "Returns minus stakes as the BANK recorded them. This is the only figure here that is not derived from a scrape, so when it disagrees with the entry rows below, believe this one.",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 0,
+        "y": 0
+      },
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "algo-sqlite"
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "graphMode": "none",
+        "textMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "decimals": 2,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 0
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT (SUM(CASE WHEN kind='return' THEN amount_cents ELSE 0 END) - SUM(CASE WHEN kind='stake' THEN amount_cents ELSE 0 END)) / 100.0 AS net FROM transactions",
+          "queryText": "SELECT (SUM(CASE WHEN kind='return' THEN amount_cents ELSE 0 END) - SUM(CASE WHEN kind='stake' THEN amount_cents ELSE 0 END)) / 100.0 AS net FROM transactions",
+          "timeColumns": []
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "ROI, settled entries",
+      "description": "Net over staked, across entries that actually resolved. Refunds and cancellations are excluded: they return the stake, so counting them as losses understates the record and as wins overstates it.",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 4,
+        "y": 0
+      },
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "algo-sqlite"
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "graphMode": "none",
+        "textMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "decimals": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 0
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT 1.0 * SUM(amount_won_cents - amount_bet_cents) / NULLIF(SUM(amount_bet_cents),0) AS roi FROM entries WHERE result IN ('won','lost','partial_win','cashed_out')",
+          "queryText": "SELECT 1.0 * SUM(amount_won_cents - amount_bet_cents) / NULLIF(SUM(amount_bet_cents),0) AS roi FROM entries WHERE result IN ('won','lost','partial_win','cashed_out')",
+          "timeColumns": []
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Settled entries",
+      "description": "The sample size. Under a few hundred parlays, ROI is a description of what happened and not a prediction of anything -- the /performance page carries the confidence interval that says so.",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 8,
+        "y": 0
+      },
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "algo-sqlite"
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "graphMode": "none",
+        "textMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT COUNT(*) AS n FROM entries WHERE result IN ('won','lost','partial_win','cashed_out')",
+          "queryText": "SELECT COUNT(*) AS n FROM entries WHERE result IN ('won','lost','partial_win','cashed_out')",
+          "timeColumns": []
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Win rate",
+      "description": "Entries that paid anything, over entries that settled. Not comparable to a leg hit rate: a 3-pick needs three legs.",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 12,
+        "y": 0
+      },
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "algo-sqlite"
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "graphMode": "none",
+        "textMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "decimals": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT 1.0 * SUM(result IN ('won','partial_win','cashed_out')) / NULLIF(COUNT(*),0) AS wr FROM entries WHERE result IN ('won','lost','partial_win','cashed_out')",
+          "queryText": "SELECT 1.0 * SUM(result IN ('won','partial_win','cashed_out')) / NULLIF(COUNT(*),0) AS wr FROM entries WHERE result IN ('won','lost','partial_win','cashed_out')",
+          "timeColumns": []
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Withdrawn minus deposited",
+      "description": "Bank facts only. Ahead of the deposits is the plainest statement of the position there is, and it owes nothing to the scraper.",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 16,
+        "y": 0
+      },
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "algo-sqlite"
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "graphMode": "none",
+        "textMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "decimals": 2,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 0
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT (SUM(CASE WHEN kind='withdrawal' THEN amount_cents ELSE 0 END) - SUM(CASE WHEN kind='deposit' THEN amount_cents ELSE 0 END)) / 100.0 AS net FROM transactions",
+          "queryText": "SELECT (SUM(CASE WHEN kind='withdrawal' THEN amount_cents ELSE 0 END) - SUM(CASE WHEN kind='deposit' THEN amount_cents ELSE 0 END)) / 100.0 AS net FROM transactions",
+          "timeColumns": []
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "Entries explain",
+      "description": "How much of the ledger's returns the captured entry rows account for. Short of 100% means the scrape missed rows, NOT that money went missing -- and every split below is computed on that fraction.",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 20,
+        "y": 0
+      },
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "algo-sqlite"
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "graphMode": "none",
+        "textMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0.8
+              },
+              {
+                "color": "green",
+                "value": 0.95
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT (SELECT 1.0 * SUM(amount_won_cents) FROM entries) / NULLIF((SELECT SUM(amount_cents) FROM transactions WHERE kind='return'),0) AS coverage",
+          "queryText": "SELECT (SELECT 1.0 * SUM(amount_won_cents) FROM entries) / NULLIF((SELECT SUM(amount_cents) FROM transactions WHERE kind='return'),0) AS coverage",
+          "timeColumns": []
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Cumulative P&L, by the day the entry was placed",
+      "description": "Running net and running stake. Ordered by PLACEMENT, not payout: ordered by payout a losing streak looks like a flat line followed by a cliff. The running total is absolute, so the time picker zooms the curve rather than restarting it.",
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 4
+      },
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "algo-sqlite"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "showPoints": "auto",
+            "spanNulls": true
+          }
+        }
+      },
+      "overrides": [],
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "time series",
+          "rawQueryText": "SELECT CAST(strftime('%s', date(created_at)) AS INTEGER) * 1000 AS time, SUM(SUM(amount_won_cents - amount_bet_cents)) OVER (ORDER BY date(created_at)) / 100.0 AS net, SUM(SUM(amount_bet_cents)) OVER (ORDER BY date(created_at)) / 100.0 AS staked FROM entries WHERE result IN ('won','lost','partial_win','cashed_out') AND created_at IS NOT NULL GROUP BY date(created_at) ORDER BY date(created_at)",
+          "queryText": "SELECT CAST(strftime('%s', date(created_at)) AS INTEGER) * 1000 AS time, SUM(SUM(amount_won_cents - amount_bet_cents)) OVER (ORDER BY date(created_at)) / 100.0 AS net, SUM(SUM(amount_bet_cents)) OVER (ORDER BY date(created_at)) / 100.0 AS staked FROM entries WHERE result IN ('won','lost','partial_win','cashed_out') AND created_at IS NOT NULL GROUP BY date(created_at) ORDER BY date(created_at)",
+          "timeColumns": [
+            "time"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "table",
+      "title": "By entry size",
+      "description": "Every bucket is kept, including the ones with a single entry. Dropping a 1-entry bucket would imply the split was exhaustive.",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 14
+      },
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "algo-sqlite"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "cellHeight": "sm"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT parlay_count AS picks, COUNT(*) AS n, SUM(result='won') AS won, ROUND(SUM(amount_bet_cents)/100.0, 2) AS staked, ROUND(SUM(amount_won_cents)/100.0, 2) AS returned, ROUND(1.0 * SUM(amount_won_cents - amount_bet_cents) / NULLIF(SUM(amount_bet_cents),0), 4) AS roi FROM entries WHERE result IN ('won','lost','partial_win','cashed_out') GROUP BY picks ORDER BY n DESC",
+          "queryText": "SELECT parlay_count AS picks, COUNT(*) AS n, SUM(result='won') AS won, ROUND(SUM(amount_bet_cents)/100.0, 2) AS staked, ROUND(SUM(amount_won_cents)/100.0, 2) AS returned, ROUND(1.0 * SUM(amount_won_cents - amount_bet_cents) / NULLIF(SUM(amount_bet_cents),0), 4) AS roi FROM entries WHERE result IN ('won','lost','partial_win','cashed_out') GROUP BY picks ORDER BY n DESC",
+          "timeColumns": []
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "table",
+      "title": "Where every entry went",
+      "description": "Including the ones ROI excludes. Refunds, cancellations and pending entries are real rows that the return figures deliberately skip, and a split that hides them looks tidier than the account is.",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 14
+      },
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "algo-sqlite"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "cellHeight": "sm"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT result, COUNT(*) AS n, ROUND(SUM(amount_bet_cents)/100.0, 2) AS staked, ROUND(SUM(amount_won_cents)/100.0, 2) AS returned FROM entries GROUP BY result ORDER BY n DESC",
+          "queryText": "SELECT result, COUNT(*) AS n, ROUND(SUM(amount_bet_cents)/100.0, 2) AS staked, ROUND(SUM(amount_won_cents)/100.0, 2) AS returned FROM entries GROUP BY result ORDER BY n DESC",
+          "timeColumns": []
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "table",
+      "title": "By month",
+      "description": "A month is roughly the unit a bankroll decision gets made on. Read the n column first: a good month on nine entries is a good week's variance with a calendar drawn around it.",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 14
+      },
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "algo-sqlite"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "cellHeight": "sm"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT strftime('%Y-%m', created_at) AS month, COUNT(*) AS n, SUM(result='won') AS won, ROUND(SUM(amount_bet_cents)/100.0, 2) AS staked, ROUND(1.0 * SUM(amount_won_cents - amount_bet_cents) / NULLIF(SUM(amount_bet_cents),0), 4) AS roi FROM entries WHERE result IN ('won','lost','partial_win','cashed_out') AND created_at IS NOT NULL GROUP BY month ORDER BY month DESC",
+          "queryText": "SELECT strftime('%Y-%m', created_at) AS month, COUNT(*) AS n, SUM(result='won') AS won, ROUND(SUM(amount_bet_cents)/100.0, 2) AS staked, ROUND(1.0 * SUM(amount_won_cents - amount_bet_cents) / NULLIF(SUM(amount_bet_cents),0), 4) AS roi FROM entries WHERE result IN ('won','lost','partial_win','cashed_out') AND created_at IS NOT NULL GROUP BY month ORDER BY month DESC",
+          "timeColumns": []
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "table",
+      "title": "Last 40 entries",
+      "description": "The raw record. `mult` is what the entry was offered, so a row paying 6.0 on three legs is the standard board and anything far above it carried a demon.",
+      "gridPos": {
+        "h": 12,
+        "w": 24,
+        "x": 0,
+        "y": 22
+      },
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "algo-sqlite"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "cellHeight": "sm"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT date(created_at) AS placed, sport, parlay_count AS picks, result, ROUND(amount_bet_cents/100.0, 2) AS stake, ROUND(amount_won_cents/100.0, 2) AS returned, ROUND(1.0 * amount_to_win_cents / NULLIF(amount_bet_cents,0), 2) AS mult FROM entries WHERE created_at IS NOT NULL ORDER BY created_at DESC LIMIT 40",
+          "queryText": "SELECT date(created_at) AS placed, sport, parlay_count AS picks, result, ROUND(amount_bet_cents/100.0, 2) AS stake, ROUND(amount_won_cents/100.0, 2) AS returned, ROUND(1.0 * amount_to_win_cents / NULLIF(amount_bet_cents,0), 2) AS mult FROM entries WHERE created_at IS NOT NULL ORDER BY created_at DESC LIMIT 40",
+          "timeColumns": []
+        }
+      ]
+    }
+  ]
+}

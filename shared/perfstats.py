@@ -1,0 +1,391 @@
+"""What the placed entries actually did, and whether it means anything.
+
+accountstore already owns the money truth -- deposits, withdrawals, per-entry
+rows. This is the analysis on top: cumulative P&L, breakdowns, streaks, and the
+question that matters more than any of them.
+
+THE QUESTION THAT MATTERS
+-------------------------
+The archive says every entry shape on this board returns -26% to -43%. The
+account says +35.9% ROI over 60 entries. Both can be true, because 60 parlay
+entries is a tiny sample of a very high-variance process, and the whole point
+of this project is not to confuse a good month with an edge.
+
+So `bootstrap_roi()` resamples the entries with replacement and reports the
+range the observed record is consistent with. If that interval spans the
+model's prediction, the honest answer is "these are not distinguishable yet",
+and the page says so next to the number rather than letting +36% speak alone.
+
+That is the single most valuable thing this module does. A performance page
+that shows a profit without its confidence interval is a page that will
+eventually talk someone into raising their stake.
+
+WHY BOOTSTRAP AND NOT A T-TEST
+------------------------------
+Parlay returns are wildly non-normal: 63% of entries return exactly zero and
+the rest pay 3x to 20x. The mean of such a sample has no useful standard
+error, and a t-interval on it would be arithmetic pretending to be inference.
+Resampling makes no distributional assumption at all.
+"""
+
+from __future__ import annotations
+
+import random
+import statistics
+
+from shared import db
+
+# Entry results that resolved. `refunded` and `cancelled` return the stake and
+# are excluded from ROI entirely -- counting them as losses understates the
+# record, and as wins overstates it. They are simply not bets.
+SETTLED = ("won", "lost", "partial_win", "cashed_out")
+VOID = ("refunded", "cancelled", "canceled", "void")
+
+
+def summary() -> dict:
+    """Staked, returned, net and ROI over settled entries."""
+    con = db.connect()
+    marks = ",".join("?" * len(SETTLED))
+    r = con.execute(
+        f"""SELECT COUNT(*)                            AS n,
+                   SUM(amount_bet_cents)               AS staked,
+                   SUM(amount_won_cents)               AS returned,
+                   SUM(result = 'won')                 AS won,
+                   SUM(result = 'lost')                AS lost
+            FROM entries WHERE result IN ({marks})""", SETTLED).fetchone()
+    staked = r["staked"] or 0
+    returned = r["returned"] or 0
+    voided = con.execute(
+        f"SELECT COUNT(*) n, SUM(amount_bet_cents) c FROM entries "
+        f"WHERE result IN ({','.join('?' * len(VOID))})", VOID).fetchone()
+    pending = con.execute(
+        "SELECT COUNT(*) n, SUM(amount_bet_cents) c FROM entries "
+        "WHERE result = 'pending'").fetchone()
+    return {
+        "settled": r["n"] or 0,
+        "won": r["won"] or 0,
+        "lost": r["lost"] or 0,
+        "win_rate": (r["won"] / r["n"]) if r["n"] else None,
+        "staked_cents": staked,
+        "returned_cents": returned,
+        "net_cents": returned - staked,
+        "roi": ((returned - staked) / staked) if staked else None,
+        "voided": voided["n"] or 0,
+        "voided_cents": voided["c"] or 0,
+        "pending": pending["n"] or 0,
+        "pending_cents": pending["c"] or 0,
+    }
+
+
+def _settled_rows() -> list[tuple[int, int]]:
+    marks = ",".join("?" * len(SETTLED))
+    return [(r[0] or 0, r[1] or 0) for r in db.connect().execute(
+        f"SELECT amount_bet_cents, amount_won_cents FROM entries "
+        f"WHERE result IN ({marks})", SETTLED)]
+
+
+def bootstrap_roi(trials: int = 5000, seed: int = 7) -> dict:
+    """The range of ROIs this record is consistent with.
+
+    Resamples entries with replacement `trials` times. The width of the result
+    is the finding: on a few dozen parlays it is enormous, and a headline
+    return sitting inside a band that also contains the model's prediction is
+    not evidence of an edge.
+
+    Seeded, so the same data always produces the same interval -- a confidence
+    band that shifts on every page load invites re-rolling until it says
+    something nice.
+    """
+    rows = _settled_rows()
+    n = len(rows)
+    if n < 10:
+        return {"n": n, "why": f"needs 10+ settled entries; have {n}"}
+    rng = random.Random(seed)
+    rois = []
+    for _ in range(trials):
+        staked = returned = 0
+        for _ in range(n):
+            b, w = rows[rng.randrange(n)]
+            staked += b
+            returned += w
+        if staked:
+            rois.append((returned - staked) / staked)
+    rois.sort()
+    def q(p):
+        return rois[min(len(rois) - 1, int(p * len(rois)))]
+    observed = summary()["roi"]
+    return {
+        "n": n, "trials": trials, "observed": observed,
+        "p05": q(0.05), "p50": q(0.50), "p95": q(0.95),
+        "sd": statistics.pstdev(rois) if len(rois) > 1 else None,
+        "p_negative": sum(1 for r in rois if r < 0) / len(rois),
+    }
+
+
+# EV of a RANDOM standard entry on this board, measured by run.measure. It is
+# the baseline for "did picking legs beat not picking them" -- NOT a prediction
+# of what any particular entry is worth.
+RANDOM_ENTRY_EV = -0.26
+
+
+def verdict(model_ev: float = RANDOM_ENTRY_EV) -> dict:
+    """Is the record distinguishable from betting this board at random?
+
+    WHAT THE BASELINE IS, AND IS NOT
+    `model_ev` is the EV of a RANDOM standard entry, measured across 31,521
+    graded legs. Selected entries are supposed to beat it -- that is the entire
+    purpose of the recommendation engine -- so clearing this bar is evidence
+    that selection is doing something, not evidence of a profitable system.
+
+    It is also the wrong baseline in one direction worth naming: these entries
+    include goblin legs, which hit at 66% and pay less, so their mix is not the
+    standard-tier mix the -26% was computed on.
+
+    Two tests, because they answer different questions:
+
+      bootstrap   what range is the observed record consistent with? Wide on
+                  46 parlays -- that width IS the finding.
+      null test   if the board really paid model_ev, how often would a record
+                  this good happen anyway? A p-value, and the sharper question.
+
+    Both are reported. Neither is called proof.
+    """
+    b = bootstrap_roi()
+    if "p05" not in b:
+        return {**b, "verdict": "insufficient"}
+    nt = null_test(model_ev=model_ev)
+    p = nt.get("p_value")
+    covers = b["p05"] <= model_ev <= b["p95"]
+
+    if p is None:
+        label = "not distinguishable" if covers else "unclear"
+    elif p >= 0.10:
+        label = "not distinguishable from luck"
+    elif p >= 0.01:
+        label = "suggestive, far from established"
+    else:
+        label = "unlikely to be luck alone"
+
+    return {
+        **b, "model_ev": model_ev, "covers_model": covers,
+        "p_value": p, "null_p50": nt.get("null_p50"),
+        "implied_win_rate": nt.get("implied_win_rate"),
+        "verdict": label,
+        "width": b["p95"] - b["p05"],
+        "why": (
+            f"{b['n']} settled entries. A 90% bootstrap interval runs "
+            f"{b['p05']:+.0%} to {b['p95']:+.0%} -- "
+            f"{(b['p95'] - b['p05']) * 100:.0f} points wide, which is what a "
+            f"few dozen parlays buys you. Against a random entry on this board "
+            f"({model_ev:+.0%}), a run this good happens "
+            + (f"{p:.1%} of the time by luck alone." if p is not None
+               else "at an unknown rate.")),
+        "caveat": (
+            "This compares to a RANDOM entry, and these were selected -- "
+            "beating it is the system working, not a proven edge. The sample "
+            "is also mixed-tier, while the baseline is standard-only."),
+    }
+
+
+def null_test(model_ev: float = -0.26, trials: int = 20000,
+              seed: int = 7) -> dict:
+    """If the board really pays `model_ev`, how often would this record happen?
+
+    Sharper than the bootstrap, which only asks "what range is the observed
+    data consistent with". This asks the question that actually matters: given
+    the payout each entry was offered, and assuming the board is exactly as bad
+    as the archive says, what fraction of 46-entry runs finish at least this
+    far up?
+
+    Each entry keeps its real stake and its real multiplier
+    (amount_to_win / amount_bet), and the win probability is set so its EV is
+    exactly `model_ev`:  p = (1 + model_ev) / multiplier.
+
+    A p-value of 0.15 means one run in seven does this well by luck alone --
+    on 46 parlays that is not an edge, it is a Tuesday.
+    """
+    marks = ",".join("?" * len(SETTLED))
+    rows = [(r[0] or 0, (r[1] or 0) / (r[0] or 1))
+            for r in db.connect().execute(
+                f"""SELECT amount_bet_cents, amount_to_win_cents FROM entries
+                    WHERE result IN ({marks}) AND amount_bet_cents > 0
+                      AND amount_to_win_cents > 0""", SETTLED)]
+    if len(rows) < 10:
+        return {"n": len(rows),
+                "why": f"needs 10+ entries with a recorded payout; "
+                       f"have {len(rows)}"}
+    observed = summary()["roi"]
+    if observed is None:
+        return {"n": len(rows), "why": "no settled stake"}
+
+    rng = random.Random(seed)
+    atleast = 0
+    sims = []
+    for _ in range(trials):
+        staked = returned = 0.0
+        for stake, mult in rows:
+            p = (1.0 + model_ev) / mult if mult > 0 else 0.0
+            staked += stake
+            if rng.random() < p:
+                returned += stake * mult
+        roi = (returned - staked) / staked if staked else 0.0
+        sims.append(roi)
+        if roi >= observed:
+            atleast += 1
+    sims.sort()
+    return {
+        "n": len(rows), "trials": trials, "model_ev": model_ev,
+        "observed": observed,
+        "p_value": atleast / trials,
+        "null_p50": sims[len(sims) // 2],
+        "null_p95": sims[int(0.95 * len(sims))],
+        "implied_win_rate": sum((1.0 + model_ev) / m for _s, m in rows) / len(rows),
+    }
+
+
+def reconcile() -> dict:
+    """Do the entries account for the money the ledger moved?
+
+    They do not, and the gap is worth showing rather than smoothing. The
+    transaction ledger is the bank record; `entries` is whatever a scrape
+    happened to capture, and entries mined out of the ledger carry a stake but
+    not always the matching return. A performance page built only on `entries`
+    silently under-reports.
+    """
+    con = db.connect()
+    txn = {r["kind"]: (r["c"] or 0) for r in con.execute(
+        "SELECT kind, SUM(amount_cents) c FROM transactions GROUP BY kind")}
+    e = con.execute(
+        "SELECT SUM(amount_bet_cents) s, SUM(amount_won_cents) w "
+        "FROM entries").fetchone()
+    t_staked, t_returned = txn.get("stake", 0), txn.get("return", 0)
+    e_staked, e_returned = e["s"] or 0, e["w"] or 0
+    return {
+        "txn_staked_cents": t_staked, "entry_staked_cents": e_staked,
+        "txn_returned_cents": t_returned, "entry_returned_cents": e_returned,
+        "staked_gap_cents": t_staked - e_staked,
+        "returned_gap_cents": t_returned - e_returned,
+        "entry_coverage": (e_returned / t_returned) if t_returned else None,
+        "txn_net_cents": t_returned - t_staked,
+        "entry_net_cents": e_returned - e_staked,
+        "note": ("The ledger is the bank record and is the one to believe. "
+                 "Entries cover only what a scrape captured, so a shortfall "
+                 "here is missing rows, not lost money."),
+    }
+
+
+def cumulative() -> list[dict]:
+    """Running net position by day, for a chart.
+
+    Ordered by entry date, not settlement, because that is when the decision
+    was made -- a chart ordered by payout date makes a losing streak look like
+    a flat line followed by a cliff.
+    """
+    marks = ",".join("?" * len(SETTLED))
+    rows = db.connect().execute(
+        f"""SELECT date(created_at) AS d,
+                   SUM(amount_won_cents - amount_bet_cents) AS net,
+                   SUM(amount_bet_cents)                    AS staked,
+                   COUNT(*)                                 AS n
+            FROM entries WHERE result IN ({marks}) AND created_at IS NOT NULL
+            GROUP BY d ORDER BY d""", SETTLED).fetchall()
+    out, run, run_staked = [], 0, 0
+    for r in rows:
+        run += r["net"] or 0
+        run_staked += r["staked"] or 0
+        out.append({"date": r["d"], "entries": r["n"],
+                    "net_cents": r["net"] or 0, "cum_cents": run,
+                    "cum_roi": (run / run_staked) if run_staked else None})
+    return out
+
+
+def norm_sport(label) -> str:
+    """`MIXED: WNBA,MLB` and `MIXED: MLB,WNBA` are one bucket, not two.
+
+    The account stores the sport of a cross-sport entry as a joined list in
+    whichever order the legs came back, which is arbitrary. Left alone it
+    halves the sample of every mixed shape and reports two ROIs that differ
+    only by sampling noise -- the same unordered-pair bug the correlation
+    table had, in a different table.
+    """
+    if not label:
+        return "unknown"
+    s = str(label)
+    if not s.upper().startswith("MIXED"):
+        return s
+    head, _, rest = s.partition(":")
+    parts = sorted({p.strip() for p in rest.split(",") if p.strip()})
+    return f"{head.strip()}: {','.join(parts)}" if parts else s
+
+
+def by(dimension: str) -> list[dict]:
+    """Record split by entry size, sport or game mode.
+
+    Small buckets are kept and labelled rather than hidden: "5-pick, 1 entry,
+    -100%" is honest and a page that silently drops it implies the split was
+    exhaustive.
+    """
+    col = {"size": "parlay_count", "sport": "sport",
+           "mode": "game_mode"}.get(dimension)
+    if not col:
+        return []
+    marks = ",".join("?" * len(SETTLED))
+    rows = [dict(r) for r in db.connect().execute(
+        f"""SELECT {col} AS bucket, COUNT(*) n,
+                   SUM(result = 'won')                     AS won,
+                   SUM(amount_bet_cents)                   AS staked,
+                   SUM(amount_won_cents)                   AS returned,
+                   ROUND(1.0 * SUM(amount_won_cents - amount_bet_cents)
+                         / NULLIF(SUM(amount_bet_cents), 0), 4) AS roi
+            FROM entries WHERE result IN ({marks})
+            GROUP BY bucket ORDER BY n DESC""", SETTLED)]
+    if dimension != "sport":
+        return rows
+
+    merged: dict[str, dict] = {}
+    for r in rows:
+        key = norm_sport(r["bucket"])
+        m = merged.setdefault(key, {"bucket": key, "n": 0, "won": 0,
+                                    "staked": 0, "returned": 0})
+        for f in ("n", "won", "staked", "returned"):
+            m[f] += r[f] or 0
+    for m in merged.values():
+        m["roi"] = (round((m["returned"] - m["staked"]) / m["staked"], 4)
+                    if m["staked"] else None)
+    return sorted(merged.values(), key=lambda m: -m["n"])
+
+
+def streaks() -> dict:
+    """Longest runs, which is what a losing patch feels like from inside."""
+    marks = ",".join("?" * len(SETTLED))
+    seq = [r[0] for r in db.connect().execute(
+        f"SELECT result FROM entries WHERE result IN ({marks}) "
+        f"AND created_at IS NOT NULL ORDER BY created_at", SETTLED)]
+    best = {"won": 0, "lost": 0}
+    cur_kind, cur = None, 0
+    for s in seq:
+        kind = "won" if s in ("won", "partial_win", "cashed_out") else "lost"
+        cur = cur + 1 if kind == cur_kind else 1
+        cur_kind = kind
+        best[kind] = max(best[kind], cur)
+    return {"longest_win": best["won"], "longest_loss": best["lost"],
+            "current": {"kind": cur_kind, "length": cur} if seq else None,
+            "n": len(seq)}
+
+
+def bankroll() -> dict:
+    """Money in versus money out -- the only number that is not an estimate.
+
+    Deposits and withdrawals are bank facts. Entry P&L is derived from rows
+    that a failed scrape can leave stale, so when the two disagree, the
+    transaction ledger is the one to believe.
+    """
+    con = db.connect()
+    rows = {r["kind"]: r["c"] for r in con.execute(
+        "SELECT kind, SUM(amount_cents) c FROM transactions GROUP BY kind")}
+    dep = rows.get("deposit", 0) or 0
+    wd = rows.get("withdrawal", 0) or 0
+    return {"deposited_cents": dep, "withdrawn_cents": wd,
+            "net_cents": wd - dep,
+            "staked_cents": rows.get("stake", 0) or 0,
+            "returned_cents": rows.get("return", 0) or 0}

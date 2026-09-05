@@ -100,6 +100,30 @@
     .kv{min-width:96px}
   }
 
+/* --- the confidence band on /performance ---
+   A 90% bootstrap interval drawn to scale, with the model's prediction and the
+   observed ROI marked on the same axis. The point of the picture is the WIDTH:
+   a number like "+22%" reads as a fact, and a 94-point-wide bar through it
+   reads as what it actually is. */
+.band{position:relative;height:34px;margin:14px 0 6px}
+.band .axis{position:absolute;top:16px;left:0;right:0;height:2px;
+            background:var(--line)}
+.band .span{position:absolute;top:11px;height:12px;border-radius:6px;
+            background:color-mix(in srgb,var(--accent) 30%,transparent)}
+.band .mark{position:absolute;top:6px;width:2px;height:22px;background:var(--fg)}
+.band .mark.model{background:var(--bad)}
+.band .mark.zero{background:var(--dim);opacity:.5}
+.band .tag{position:absolute;font-size:10px;color:var(--dim);white-space:nowrap;
+           transform:translateX(-50%)}
+.band .tag.hi{top:-2px}.band .tag.lo{top:24px}
+/* Cumulative P&L. Fixed viewBox, scaled by CSS, so it is sharp on a phone. */
+.spark{width:100%;height:90px;display:block}
+.spark path.line{fill:none;stroke:var(--accent);stroke-width:2;
+                 vector-effect:non-scaling-stroke}
+.spark path.fill{fill:color-mix(in srgb,var(--accent) 14%,transparent);stroke:0}
+.spark line.zero{stroke:var(--dim);stroke-width:1;stroke-dasharray:3 3;opacity:.6;
+                 vector-effect:non-scaling-stroke}
+
 /* --- a link styled as a button: the Datasette hand-off on /health --- */
 .qrow{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:8px 0}
 .qbtn{cursor:pointer;font-size:12px;padding:6px 12px;border-radius:7px;

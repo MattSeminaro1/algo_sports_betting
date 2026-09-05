@@ -97,12 +97,163 @@ function renderLineups(d){
                + ls.map(lineupCard).join("");
 }
 
+const pct = v => v==null ? "—" : (v>=0?"+":"") + (v*100).toFixed(1) + "%";
+
+// The verdict phrase decides the colour, not the ROI. A green +22% beside
+// "not distinguishable from luck" is the page contradicting itself.
+const VERDICT_CLS = {
+  "unlikely to be luck alone": "good",
+  "suggestive, far from established": "warn",
+  "not distinguishable from luck": "dim",
+  "not distinguishable": "dim", "unclear": "dim", "insufficient": "dim",
+};
+
+// The bootstrap interval, to scale, with the model's prediction on the same
+// axis. Everything is positioned as a percentage of a shared domain, so the
+// eye compares distances rather than trusting two numbers side by side.
+function band(v){
+  const lo = Math.min(v.p05, v.model_ev, 0), hi = Math.max(v.p95, v.observed, 0);
+  const pad = (hi - lo) * 0.08 || 0.1;
+  const x = r => ((r - (lo - pad)) / ((hi + pad) - (lo - pad)) * 100).toFixed(2);
+  const covers = v.covers_model;
+  return `<div class="band">
+    <div class="axis"></div>
+    <div class="span" style="left:${x(v.p05)}%;right:${(100-x(v.p95)).toFixed(2)}%"></div>
+    <div class="mark zero" style="left:${x(0)}%"></div>
+    <div class="mark model" style="left:${x(v.model_ev)}%"></div>
+    <div class="mark" style="left:${x(v.observed)}%"></div>
+    <div class="tag hi" style="left:${x(v.observed)}%">you ${pct(v.observed)}</div>
+    <div class="tag lo" style="left:${x(v.model_ev)}%">random ${pct(v.model_ev)}</div>
+    <div class="tag lo" style="left:${x(v.p05)}%">${pct(v.p05)}</div>
+    <div class="tag lo" style="left:${x(v.p95)}%">${pct(v.p95)}</div>
+  </div>
+  <div class="note ${covers?'warn':''}">${covers
+    ? `The band CONTAINS the random-entry baseline — on this much data the two
+       are not yet separable.`
+    : `The band clears the random-entry baseline, on ${v.n} entries.`}</div>`;
+}
+
+// Cumulative net, in cents, as a filled area with the break-even line drawn.
+// Plotted against index rather than calendar date: the gaps between betting
+// days carry no information and stretching the axis over them just flattens
+// the shape that matters.
+function spark(rows){
+  const pts = rows.map(r => r.cum_cents);
+  if(pts.length < 2) return "";
+  const W = 300, H = 90, lo = Math.min(0, ...pts), hi = Math.max(0, ...pts);
+  const span = (hi - lo) || 1;
+  const X = i => (i / (pts.length - 1) * W).toFixed(2);
+  const Y = v => (H - (v - lo) / span * (H - 6) - 3).toFixed(2);
+  const line = pts.map((v,i) => `${i?"L":"M"}${X(i)} ${Y(v)}`).join(" ");
+  return `<svg class="spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+    <path class="fill" d="${line} L${W} ${Y(lo)} L0 ${Y(lo)} Z"/>
+    <line class="zero" x1="0" y1="${Y(0)}" x2="${W}" y2="${Y(0)}"/>
+    <path class="line" d="${line}"/></svg>`;
+}
+
+function splitTable(title, rows, labelFn){
+  if(!rows || !rows.length) return "";
+  return `<div style="flex:1;min-width:260px"><div class="k"
+      style="margin-bottom:6px">${title}</div><table class="mini">
+    <tr><th></th><th class="num">n</th><th class="num">won</th>
+        <th class="num">staked</th><th class="num">roi</th></tr>`
+    + rows.map(r => `<tr><td>${esc(labelFn(r.bucket))}</td>
+        <td class="num">${r.n}</td><td class="num">${r.won}</td>
+        <td class="num">${money(r.staked)}</td>
+        <td class="num ${signClass(r.roi)}">${pct(r.roi)}</td></tr>`).join("")
+    + `</table></div>`;
+}
+
+// The analysis half of the page: what the record means, before what it was.
+function insights(ins){
+  if(!ins) return "";
+  const s = ins.summary || {}, v = ins.verdict || {}, r = ins.reconcile || {};
+  let h = "";
+
+  // ---- the verdict, first, because a bare ROI is the thing that gets people
+  // to raise their stake ----
+  const cls = VERDICT_CLS[v.verdict] || "dim";
+  h += card("Is this an edge yet?",
+    `<div class="verdict ${cls}" style="font-size:20px">${esc(v.verdict||"—")}</div>`
+    + `<div class="grid" style="margin-top:12px">`
+    + kv("roi", pct(s.roi), signClass(s.roi))
+    + kv("net", money(s.net_cents), signClass(s.net_cents))
+    + kv("settled", s.settled)
+    + kv("win rate", s.win_rate==null ? "—" : (s.win_rate*100).toFixed(1)+"%")
+    + kv("p vs random", v.p_value==null ? "—" : v.p_value.toFixed(3),
+         v.p_value!=null && v.p_value < 0.05 ? "good" : "")
+    + kv("P(true roi < 0)", v.p_negative==null ? "—"
+         : (v.p_negative*100).toFixed(0)+"%")
+    + `</div>`
+    + (v.p05!=null ? band(v) : "")
+    + `<div class="note" style="margin-top:8px">${esc(v.why||"")}</div>`,
+    esc(v.caveat||""), "warn");
+
+  // ---- cumulative P&L ----
+  const cum = ins.cumulative || [];
+  if(cum.length){
+    const last = cum[cum.length-1];
+    h += card("Cumulative P&L",
+      spark(cum)
+      + `<div class="grid" style="margin-top:10px">`
+      + kv("position", money(last.cum_cents), signClass(last.cum_cents))
+      + kv("running roi", pct(last.cum_roi), signClass(last.cum_roi))
+      + kv("betting days", cum.length)
+      + kv("best day", money(Math.max(...cum.map(c=>c.net_cents))), "good")
+      + kv("worst day", money(Math.min(...cum.map(c=>c.net_cents))), "bad")
+      + `</div>`,
+      `Ordered by the day the entry was PLACED, not the day it paid — a chart
+       ordered by payout makes a losing streak look like a flat line followed
+       by a cliff. ${esc(cum[0].date)} → ${esc(last.date)}.`);
+  }
+
+  // ---- does the bet record account for the bank record? ----
+  if(r.txn_returned_cents){
+    const covg = r.entry_coverage;
+    const short = covg!=null && covg < 0.95;
+    h += card("Ledger vs entries",
+      `<div class="grid">`
+      + kv("ledger net", money(r.txn_net_cents), signClass(r.txn_net_cents))
+      + kv("entries net", money(r.entry_net_cents), signClass(r.entry_net_cents))
+      + kv("staked gap", money(r.staked_gap_cents), short?"warn":"")
+      + kv("returned gap", money(r.returned_gap_cents), short?"warn":"")
+      + kv("entries explain", covg==null ? "—" : (covg*100).toFixed(0)+"%",
+           short ? "warn" : "good")
+      + `</div>`,
+      esc(r.note||"") + (short
+        ? ` Every split below is computed on the ${(covg*100).toFixed(0)}% the
+            entry rows cover, so read them as shape, not as totals.`
+        : ""),
+      short ? "warn" : "");
+  }
+
+  // ---- splits and streaks ----
+  const st = ins.streaks || {};
+  const splits = splitTable("By entry size", ins.by_size, b => `${b}-pick`)
+               + splitTable("By sport", ins.by_sport, b => b || "unknown");
+  if(splits){
+    h += card("Splits",
+      `<div class="grid" style="align-items:flex-start">${splits}</div>`
+      + `<div class="grid" style="margin-top:14px">`
+      + kv("longest win run", st.longest_win)
+      + kv("longest loss run", st.longest_loss, st.longest_loss>=6?"bad":"")
+      + kv("current", st.current ? `${st.current.length} ${st.current.kind}` : "—",
+           st.current ? (st.current.kind==="won"?"good":"bad") : "")
+      + `</div>`,
+      `Buckets with a handful of entries are kept rather than hidden — a
+       1-entry bucket at +1100% is honest, and dropping it would imply the
+       split was exhaustive.`);
+  }
+  return h;
+}
+
 function render(d){
   const root = document.getElementById("root");
   const sub  = document.getElementById("sub");
   if(d.error){ root.innerHTML = `<div class="card bad">${d.error}</div>`; return; }
 
   let h = chips(d.ranges, d.range);
+  h += insights(d.insights);
 
   // ---- deposits and withdrawals ----
   if(d.transactions_available){

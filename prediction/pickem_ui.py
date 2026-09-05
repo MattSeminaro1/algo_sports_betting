@@ -2460,8 +2460,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
             try:
                 from shared import accountstore
                 rng = self._args().get("range", "30d")
+                from shared import perfstats
                 return self._json({
                     **accountstore.performance(rng),
+                    # The analysis, alongside the money. Deliberately NOT
+                    # windowed by `rng`: a confidence interval computed over
+                    # "last 7 days" of parlays is a number with no content,
+                    # and letting the range picker shrink the sample invites
+                    # finding a window where the record looks good.
+                    "insights": {
+                        "summary": perfstats.summary(),
+                        "verdict": perfstats.verdict(),
+                        "reconcile": perfstats.reconcile(),
+                        "cumulative": perfstats.cumulative(),
+                        "streaks": perfstats.streaks(),
+                        "by_size": perfstats.by("size"),
+                        "by_sport": perfstats.by("sport"),
+                        "bankroll": perfstats.bankroll(),
+                    },
                     "ranges": [{"key": k, "label": accountstore.RANGE_LABELS[k]}
                                for k in accountstore.RANGES],
                     "transactions": accountstore.transactions(rng),
