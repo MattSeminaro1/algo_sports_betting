@@ -135,14 +135,32 @@ class TestExploreLink:
     def test_the_health_payload_offers_a_datasette_url(self):
         assert "/board/graded_legs" in ui._health()["explore_url"]
 
-    def test_it_falls_back_to_localhost(self, monkeypatch):
+    def test_it_falls_back_to_localhost_on_the_box(self, monkeypatch):
         monkeypatch.setattr(ui, "AUTH", None)
-        assert "127.0.0.1" in ui.self_host()
+        assert ui.explore_url().startswith("http://127.0.0.1:8790/explore/")
 
-    def test_it_uses_the_reachable_hostname_when_known(self, monkeypatch):
-        """Localhost is useless from a phone. The UI already knows the name it
-        was reached on, so the hand-off should reuse it."""
+    def test_it_reuses_the_tailnet_hostname(self, monkeypatch):
+        """Localhost is useless from a phone, and the UI already knows the
+        name it was reached on."""
         class _A:
             base_url = "https://box.tail1234.ts.net"
         monkeypatch.setattr(ui, "AUTH", _A())
-        assert ui.self_host() == "box.tail1234.ts.net"
+        assert ui.explore_url() == \
+            "https://box.tail1234.ts.net/explore/board/graded_legs"
+
+    def test_it_is_a_path_not_a_port(self, monkeypatch):
+        """The regression. The first version pointed at <host>:8790, which
+        could never work: Datasette binds to localhost and tailscale serve was
+        proxying only / to the UI. Nothing listened on 8790 off-box."""
+        class _A:
+            base_url = "https://box.tail1234.ts.net"
+        monkeypatch.setattr(ui, "AUTH", _A())
+        url = ui.explore_url()
+        assert ":8790" not in url
+        assert "/explore/" in url
+
+    def test_a_trailing_slash_on_the_base_does_not_double_up(self, monkeypatch):
+        class _A:
+            base_url = "https://box.tail1234.ts.net/"
+        monkeypatch.setattr(ui, "AUTH", _A())
+        assert "//explore" not in ui.explore_url().replace("https://", "")

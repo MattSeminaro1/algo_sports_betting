@@ -799,21 +799,23 @@ JOB_KIND = {
 STREAM_QUIET_S = 900.0
 
 
-def self_host() -> str:
-    """The hostname a browser reached us on, so the Datasette link works from
-    the phone as well as from the box.
+def explore_url() -> str:
+    """A Datasette link that actually opens from wherever the UI was opened.
 
-    Falls back to localhost. Datasette runs as a separate process on 8790 and
-    is exposed through the same Tailscale hostname, so reusing the UI's own
-    base URL is what makes the link clickable from anywhere the UI is.
+    The first version pointed at <tailnet-host>:8790, which could never work:
+    Datasette binds to localhost, and `tailscale serve` was proxying only / to
+    the UI. Nothing was listening on 8790 off-box.
+
+    It is now published as a PATH on the same tailnet hostname
+    (`run.explore --setup-tailscale`), so the correct link is the UI's own base
+    URL with /explore appended -- same host, same certificate, already
+    authenticated by Tailscale.
     """
-    base = getattr(AUTH, "base_url", None) if AUTH else None
+    base = (getattr(AUTH, "base_url", None) or "").rstrip("/") if AUTH else ""
     if base:
-        from urllib.parse import urlparse
-        h = urlparse(base).hostname
-        if h:
-            return h
-    return "127.0.0.1"
+        return f"{base}/explore/board/graded_legs"
+    # Opened directly on the box: the proxy is not in the path at all.
+    return "http://127.0.0.1:8790/explore/board/graded_legs"
 
 
 def _health() -> dict:
@@ -897,7 +899,7 @@ def _health() -> dict:
     res = {
         "generated_at": time.time(),
         "host": __import__("socket").gethostname(),
-        "explore_url": f"http://{self_host()}:8790/board/graded_legs",
+        "explore_url": explore_url(),
         "jobs": jobs,
         "streams": streams,
         "account": account,
@@ -2097,7 +2099,7 @@ PAIR_PAGE = f"""<title>Pair this device</title><style>{_PAIR_CSS}</style>
   <div class="card">
     <ol>
       <li>Look at the terminal running <code>pickem_ui</code> on your
-          computer — it printed a QR code at startup.</li>
+          computer â€” it printed a QR code at startup.</li>
       <li>Scan it with your phone's camera.</li>
       <li>You'll land straight in, and stay paired across restarts.</li>
     </ol>
@@ -2510,3 +2512,4 @@ def main() -> None:
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     main()
+

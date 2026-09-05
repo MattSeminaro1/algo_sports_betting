@@ -1,4 +1,4 @@
-﻿"""The board carrying identity ids, and the graded join that needs them.
+"""The board carrying identity ids, and the graded join that needs them.
 
 This is the wire that closes the loop: board lines on one side, observed
 outcomes on the other, joined on keys that are exact by construction. The

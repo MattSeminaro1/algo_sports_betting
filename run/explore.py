@@ -25,11 +25,23 @@ caches a snapshot that then goes stale.
 
 REACHING IT FROM A PHONE
 ------------------------
-Binds to localhost by default. Datasette ships no authentication, so do NOT
-put it on 0.0.0.0 on an untrusted network. Expose it the way the rest of this
-box is exposed -- through Tailscale, which does the identity part:
+Binds to localhost. Datasette ships no authentication, so it must never go on
+0.0.0.0 -- that publishes the archive to the LAN. It is exposed the way the UI
+already is, through Tailscale, which supplies the identity:
 
-    tailscale serve --bg --https=8443 http://127.0.0.1:8790
+    python -m run.explore --setup-tailscale
+
+which runs
+
+    tailscale serve --bg --https=443 --set-path=/explore http://127.0.0.1:8790
+
+putting it at https://<your-box>.ts.net/explore alongside the UI at /, on one
+hostname and one certificate.
+
+BASE_URL IS NOT OPTIONAL WHEN SERVED UNDER A PATH
+Datasette builds absolute links from its own root. Proxied at /explore without
+being told so, every link it renders points at / -- which is the UI -- and the
+first click leaves the app. Hence --base-url, matching --set-path.
 """
 
 from __future__ import annotations
@@ -49,6 +61,40 @@ SQL_TIME_LIMIT_MS = 8000
 MAX_RETURNED_ROWS = 2000
 
 
+BASE_PATH = "/explore"
+
+
+def tailscale_exe() -> str | None:
+    import shutil
+    return (shutil.which("tailscale")
+            or next((p for p in (r"C:\Program Files\Tailscale\tailscale.exe",
+                                 r"C:\Program Files (x86)\Tailscale\tailscale.exe")
+                     if Path(p).exists()), None))
+
+
+def setup_tailscale(port: int) -> int:
+    """Publish Datasette at /explore on the tailnet hostname the UI uses.
+
+    A path on the existing HTTPS listener rather than a second port: one
+    hostname, one certificate, and the UI's own base URL can be reused to build
+    a link that works from a phone.
+    """
+    exe = tailscale_exe()
+    if not exe:
+        print("tailscale CLI not found; install Tailscale or expose "
+              "http://127.0.0.1:%d yourself." % port, file=sys.stderr)
+        return 1
+    cmd = [exe, "serve", "--bg", "--https=443", f"--set-path={BASE_PATH}",
+           f"http://127.0.0.1:{port}"]
+    print("  " + " ".join(cmd))
+    rc = subprocess.call(cmd)
+    if rc == 0:
+        subprocess.call([exe, "serve", "status"])
+        print(f"\n  Datasette is now at <your-box>.ts.net{BASE_PATH}")
+        print("  The /health page's link will point there.")
+    return rc
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--port", type=int, default=8790)
@@ -56,7 +102,16 @@ def main() -> int:
                     help="localhost by default; Datasette has no auth of its "
                          "own, so expose it via Tailscale rather than binding "
                          "it wide")
+    ap.add_argument("--base-url", default=BASE_PATH + "/",
+                    help="path it is proxied under. Must match --set-path, or "
+                         "every link Datasette renders points at the UI "
+                         "instead of itself")
+    ap.add_argument("--setup-tailscale", action="store_true",
+                    help="publish it at /explore on the tailnet, once")
     a = ap.parse_args()
+
+    if a.setup_tailscale:
+        return setup_tailscale(a.port)
 
     from shared import db, views  # noqa: F401 -- views registers the view DDL
     db.connect()                  # apply any pending DDL before Datasette opens
@@ -70,16 +125,19 @@ def main() -> int:
            "--setting", "sql_time_limit_ms", str(SQL_TIME_LIMIT_MS),
            "--setting", "max_returned_rows", str(MAX_RETURNED_ROWS),
            "--setting", "facet_time_limit_ms", "3000"]
+    if a.base_url:
+        # Datasette builds absolute links from its own root. Proxied under a
+        # path without knowing it, every link it renders points at / -- which
+        # here is the UI -- and the first click leaves the app.
+        cmd += ["--setting", "base_url", a.base_url]
     if CONFIG.exists():
         cmd += ["--metadata", str(CONFIG)]
 
     print(f"  archive:  {db.DB_PATH}  ({db.db_mb()} MB)")
-    print(f"  browse:   http://{a.host}:{a.port}/board")
-    print(f"  start at: http://{a.host}:{a.port}/board/graded_legs")
+    print(f"  local:    http://{a.host}:{a.port}{a.base_url}board/graded_legs")
     if a.host == "127.0.0.1":
-        print("\n  For the phone, expose it through Tailscale rather than "
-              "binding wide:")
-        print(f"    tailscale serve --bg --https=8443 http://127.0.0.1:{a.port}")
+        print(f"\n  Localhost only. To reach it from a phone, once:")
+        print(f"    python -m run.explore --setup-tailscale")
     print()
     try:
         return subprocess.call(cmd)

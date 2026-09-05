@@ -1,4 +1,4 @@
-﻿function render(d){
+function render(d){
   const sub=document.getElementById("sub"), root=document.getElementById("root");
   if(d.status!=="ok"){
     sub.textContent = new Date().toLocaleTimeString();

@@ -1,4 +1,4 @@
-﻿"""What the graded archive actually says about the board.
+"""What the graded archive actually says about the board.
 
     python -m run.measure
     python -m run.measure --min-n 200

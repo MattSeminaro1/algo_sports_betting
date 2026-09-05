@@ -1,4 +1,4 @@
-﻿"""The graded-archive report, and the backfill that fills it.
+"""The graded-archive report, and the backfill that fills it.
 
 The report's job is to be believed, so the tests are about not overclaiming:
 a rate with no sample behind it must not be flagged, the null used for each
