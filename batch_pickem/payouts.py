@@ -45,9 +45,24 @@ POWER_MULT: dict[int, float] = {
     6: 37.5,
 }
 
-# 3-pick multiplier seen on an entry containing a same-team pair (2026-07-08).
-# Kept because it is the only evidence about how correlation is priced.
-CORRELATED_3PICK_MULT = 5.5
+# NOT USED BY ANYTHING. Kept only as a record, and labelled because a bare
+# constant beside POWER_MULT reads as an active pricing rule.
+#
+# It came from a 3-pick containing a same-team pair displaying 5.5x on
+# 2026-07-08, on the theory that PrizePicks reduces the multiplier for
+# correlated legs. Two things have happened since:
+#
+#   - PrizePicks has an explicit `correlated_entry` flag and it is FALSE on
+#     all 60 entries this account has placed, including the 5.5x ones. So
+#     whatever moves the multiplier, that flag is not it.
+#   - The quote turns out not to be a constant AT ALL: 3-picks priced at 6.00x
+#     were quoted 3.25x to 6.20x, and two IDENTICALLY composed all-standard
+#     3-picks came back 6.00x and 5.50x. No (size, composition) table can
+#     produce both.
+#
+# The live version of this question is payoutaudit.reduction_evidence(), which
+# reports the entries and their same-team pairs and calls itself evidence.
+CORRELATED_3PICK_MULT = 5.5  # unreferenced; see payoutaudit.reduction_evidence
 
 # ---- what an entry becomes when legs VOID (push or DNP) ----
 # From `full_payout_multipliers` on the captured wagers. The outer index is the
@@ -78,6 +93,23 @@ def void_ladder(n_legs: int, n_voided: int) -> float:
 
 # ---- FLEX: {num_legs: {num_correct: multiplier}} ----
 # Any #correct not listed pays 0.
+#
+# REACHED BY NOTHING LIVE, and NEVER OBSERVED. Twelve numbers, none of them
+# corroborated by a placed entry: all 60 entries in the account are
+# game_mode='prizepools', so no flex entry has ever been quoted, let alone
+# settled.
+#
+# The only consumer is PayoutTable.multipliers(n, "flex"), read by
+# batch_pickem.ev.best_entry_type, read by batch_pickem.optimize -- which
+# nothing imports and no scheduled task runs. It is an unbuilt stage that
+# match.py's docstring calls "next stage".
+#
+# Labelled rather than deleted because the optimizer is a legitimate thing to
+# build. But if it IS built, these twelve numbers become live prices with no
+# evidence behind them -- the POWER_MULT[4,5,6] problem, worse, because power
+# at least has two corroborated sizes to calibrate the published table's
+# reliability against. tests/test_payout_reachability.py fails the moment
+# optimize becomes reachable, so the question cannot be skipped by accident.
 FLEX_MULT: dict[int, dict[int, float]] = {
     3: {3: 2.25, 2: 1.25},
     4: {4: 5.0, 3: 1.5},
@@ -85,7 +117,10 @@ FLEX_MULT: dict[int, dict[int, float]] = {
     6: {6: 25.0, 5: 2.0, 4: 0.4},
 }
 
-VALID_SIZES = range(2, 7)
+# Unreferenced. The sizes actually offered are decided per caller -- the
+# recommendations builder uses (2, 3) and the EV table (2, 3, 4, 5) -- so this
+# never constrained anything.
+VALID_SIZES = range(2, 7)  # unreferenced
 
 
 @dataclass(frozen=True)

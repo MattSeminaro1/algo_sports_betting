@@ -245,6 +245,47 @@ def quote_distribution(size: int | None = None) -> dict[int, dict]:
     return out
 
 
+def flex_corroboration() -> dict:
+    """Has a FLEX entry ever been placed, let alone settled?
+
+    FLEX_MULT is twelve numbers -- four sizes with two or three partial-payout
+    rungs each -- and not one of them has been observed. Every entry in this
+    account is game_mode='prizepools'.
+
+    Nothing live reads them today: the only path is
+    PayoutTable.multipliers(n, 'flex') -> ev.best_entry_type ->
+    batch_pickem.optimize, which nothing imports. This exists so that when the
+    optimizer IS built, the question "on what evidence?" already has a
+    function to ask rather than needing to be remembered.
+
+    A flex ladder is recognisable in the raw data: it pays on MORE than one
+    outcome per rung. Every ladder seen so far pays on exactly one, except the
+    pick_protection entries -- and protection is not flex.
+    """
+    con = db.connect()
+    modes = {r["game_mode"]: r["n"] for r in con.execute(
+        "SELECT game_mode, COUNT(*) n FROM entries GROUP BY game_mode")}
+    multi = 0
+    for r in con.execute(
+            "SELECT payout_ladder FROM entries WHERE payout_ladder IS NOT NULL"):
+        try:
+            lad = json.loads(r["payout_ladder"])
+        except (ValueError, TypeError):
+            continue
+        if any(sum(1 for v in sub if v) > 1 for sub in lad):
+            multi += 1
+    return {
+        "entries": sum(modes.values()), "game_modes": modes,
+        "flex_entries": modes.get("flex", 0),
+        "multi_payout_ladders": multi,
+        "corroborated": bool(modes.get("flex")),
+        "why": ("no flex entry has ever been placed -- every entry is "
+                + ", ".join(f"{k}={v}" for k, v in sorted(modes.items()))
+                + f"; {multi} ladder(s) pay on more than one outcome per rung, "
+                  f"which is pick_protection rather than flex"),
+    }
+
+
 def corroboration(size: int) -> dict:
     """Has the priced multiplier for this entry size ever been OBSERVED?
 
