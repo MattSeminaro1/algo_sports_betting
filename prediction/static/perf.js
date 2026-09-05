@@ -412,8 +412,12 @@ function render(d){
   const sub  = document.getElementById("sub");
   if(d.error){ root.innerHTML = `<div class="card bad">${d.error}</div>`; return; }
 
+  // The range-dependent cards come FIRST, directly under the control that
+  // changes them. They used to sit below nine cards of whole-history analysis,
+  // so clicking 7d/30d/90d moved nothing in the visible part of the page and
+  // the control looked broken. It was not -- it just governed nothing you
+  // could see without scrolling past 22,000 characters.
   let h = chips(d.ranges, d.range);
-  h += insights(d.insights);
 
   // ---- deposits and withdrawals ----
   if(d.transactions_available){
@@ -510,6 +514,22 @@ function render(d){
               t.kind==="other" ? ` <span class="warn">(${esc(t.kind)})</span>` : ""}</td>
           </tr>`).join("")
       + `</tbody></table>`);
+  }
+
+  // Everything below here is measured over the WHOLE archive and does not
+  // move with the range chips. That is deliberate -- a confidence interval or
+  // a payout audit computed over "last 7 days" of parlays is a number with no
+  // content, and letting the picker shrink the sample invites hunting for a
+  // window where the record looks good. Said out loud, because a section that
+  // silently ignores the control above it reads as a bug.
+  const whole = insights(d.insights);
+  if(whole){
+    h += `<div class="banner" style="margin-top:18px">
+        <b>Whole history below</b> — the range buttons above do not apply.
+        A bootstrap interval or a payout audit over seven days of parlays
+        would be noise with decimals, so these are always measured over
+        everything.
+      </div>` + whole;
   }
 
   root.innerHTML = h;
