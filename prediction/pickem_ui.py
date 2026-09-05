@@ -800,7 +800,7 @@ def _best_slips(clears: list[dict], sizes=(2, 3)) -> list[dict]:
     instead of assumed.
     """
     from batch_pickem.payouts import entry_multiplier
-    from shared import correlations
+    from shared import correlations, payoutaudit
 
     out = []
     for n in sizes:
@@ -818,6 +818,12 @@ def _best_slips(clears: list[dict], sizes=(2, 3)) -> list[dict]:
                     "ev": mult * j["joint"] - 1,
                     "ev_independent": mult * j["independent"] - 1,
                     "legs": legs}
+            # `mult` is what POWER_MULT says this size pays. The account was
+            # quoted that exact number on only 48% of its 3-picks, and two
+            # identically-composed all-standard 3-picks came back 6.00x and
+            # 5.50x -- so the headline EV assumes the best quote in a spread
+            # this engine cannot predict. Price it across that spread too.
+            cand["ev_band"] = payoutaudit.ev_band(j["joint"], n)
             out.append(cand)
     # Best first, and a shape that is strictly worse than its sibling still
     # appears -- seeing that stacking gained 7 points of EV and cost nothing

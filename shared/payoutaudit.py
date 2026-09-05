@@ -206,6 +206,132 @@ def demotions() -> list[dict]:
     return out
 
 
+# Entry sizes whose quote spread is measured well enough to price against.
+# Below this the percentiles are just the two or three quotes themselves.
+MIN_FOR_BAND = 10
+
+
+def _pctile(v: list[float], p: float) -> float:
+    v = sorted(v)
+    return v[min(len(v) - 1, int(p * len(v)))]
+
+
+def quote_distribution(size: int | None = None) -> dict[int, dict]:
+    """The spread of multipliers actually quoted, per entry size.
+
+    NOT a better constant. The point of the spread is that composition does not
+    predict it -- two all-standard 3-picks in this account were quoted 6.00x and
+    5.50x -- so the honest use is to price a recommendation across the range
+    rather than at any single point in it.
+    """
+    by: dict[int, list[float]] = {}
+    for q in quotes():
+        by.setdefault(q["size"], []).append(q["quoted"])
+    out = {}
+    for n, v in by.items():
+        if size is not None and n != size:
+            continue
+        out[n] = {
+            "n": len(v), "p10": _pctile(v, 0.10), "p25": _pctile(v, 0.25),
+            "median": statistics.median(v), "mean": statistics.mean(v),
+            "max": max(v), "min": min(v),
+            "priced": POWER_MULT.get(n),
+            "usable": len(v) >= MIN_FOR_BAND,
+        }
+    return out
+
+
+def ev_band(joint: float, size: int) -> dict | None:
+    """EV of an entry at the multipliers this account has actually been quoted.
+
+    The number a recommendation leads with is EV at the priced multiplier, and
+    it is the most optimistic number on the page: it assumes the quote will be
+    the best one in the distribution. `ev_p25` is the same entry if the app
+    quotes what it quoted on a quarter of past entries.
+
+    On real numbers the gap is not decorative. A 3-pick of three 55% legs
+    prices at -0.2% and is -8.5% at p25 -- the multiplier uncertainty is wider
+    than any edge this project has ever claimed.
+    """
+    d = quote_distribution(size).get(size)
+    if not d or not d["usable"] or not d["priced"]:
+        return None
+    ev = {k: joint * d[k] - 1 for k in ("priced", "median", "p25", "p10")}
+    return {
+        **ev, "joint": joint, "size": size, "n": d["n"],
+        "mult": {k: d[k] for k in ("priced", "median", "p25", "p10")},
+        # The only honest gate: an entry that is positive at the priced
+        # multiplier and negative at p25 is a bet on getting a good quote, not
+        # a bet on the legs.
+        "robust": ev["p25"] > 0,
+        "spread_points": ev["priced"] - ev["p25"],
+    }
+
+
+# Stats that overlap MECHANICALLY: a run scored is a component of
+# Hits+Runs+RBIs, so two teammates holding those two stats are linked by
+# arithmetic rather than by game script. Derived from the same reasoning as
+# shared.correlations, which found lifts replicate only where mechanical.
+def reduction_evidence() -> dict:
+    """Why two identically-composed all-standard 3-picks were quoted differently.
+
+    Every entry whose legs are fully known, with its same-team pairs and the
+    multiplier it was quoted. This is EVIDENCE, deliberately not a rule: at the
+    time of writing it rests on three MLB same-team hitter pairs, two reduced
+    and one not.
+
+    The pattern is that the two reduced pairs both held {Runs, Hits+Runs+RBIs}
+    -- mechanically overlapping stats -- while the pair quoted at full price
+    held {Total Bases, Hits}. If that holds up it means PrizePicks prices
+    exactly the correlations this project measured as real, which would be a
+    good reason to expect the reduction rather than be surprised by it.
+    """
+    rows = []
+    for r in db.connect().execute(
+            """SELECT e.entry_id, e.created_at, e.parlay_count n,
+                      1.0*e.amount_to_win_cents/e.amount_bet_cents AS quoted,
+                      COUNT(l.leg_id) have
+               FROM entries e JOIN entry_legs l ON l.entry_id = e.entry_id
+               WHERE e.amount_bet_cents > 0 AND e.amount_to_win_cents > 0
+               GROUP BY e.entry_id HAVING have = e.parlay_count
+               ORDER BY e.created_at"""):
+        legs = [dict(x) for x in db.connect().execute(
+            "SELECT player, team, league, stat, odds_type FROM entry_legs "
+            "WHERE entry_id = ? ORDER BY leg_id", (r["entry_id"],))]
+        # A leg with no team is not on "the same team" as another leg with no
+        # team -- grouping them would invent a same-team pair out of two gaps
+        # in the data, which is the one reading this evidence must not support.
+        teams = [x["team"] for x in legs if x["team"]]
+        pairs = []
+        for t in {x for x in teams if teams.count(x) > 1}:
+            same = [x for x in legs if x["team"] == t]
+            pairs.append({"team": t,
+                          "league": same[0]["league"],
+                          "stats": sorted(x["stat"] or "" for x in same),
+                          "players": [x["player"] for x in same]})
+        model = POWER_MULT.get(r["n"])
+        rows.append({
+            "entry_id": r["entry_id"], "created_at": r["created_at"],
+            "size": r["n"], "quoted": r["quoted"], "priced": model,
+            "reduced": bool(model and r["quoted"] < model - 1e-9),
+            "tiers": sorted({x["odds_type"] for x in legs}),
+            "same_team_pairs": pairs,
+        })
+    reduced = [r for r in rows if r["reduced"]]
+    full = [r for r in rows if not r["reduced"]]
+    return {
+        "n": len(rows), "reduced": len(reduced),
+        "rows": rows,
+        "why": (
+            f"{len(rows)} entries have every leg's tier and team known. "
+            f"{len(reduced)} were quoted BELOW the priced table and "
+            f"{len(full)} at or above it. Tier composition does not separate "
+            f"them -- all-standard 3-picks appear in both groups -- so the "
+            f"multiplier is not predictable from what this project can see "
+            f"before placing."),
+    }
+
+
 def stats() -> dict:
     """Everything the page and the doctor need, in one query pass."""
     d = demotions()
@@ -215,4 +341,6 @@ def stats() -> dict:
         "measured": measured_power(),
         "demotions": d,
         "demotion_cost_cents": sum(x["cost_cents"] for x in d),
+        "spread": quote_distribution(),
+        "evidence": reduction_evidence(),
     }

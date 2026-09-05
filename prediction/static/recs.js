@@ -18,6 +18,27 @@ function esc(s){
     "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"
   }[c]));
 }
+// The multiplier a slip is priced at is the BEST one in a spread the engine
+// cannot predict: two identically-composed all-standard 3-picks on this
+// account came back 6.00x and 5.50x. So every slip carries what it is worth
+// if the quote comes in at the 25th percentile instead of the top.
+//
+// `robust` is the only honest gate. A slip positive at the priced multiplier
+// and negative at p25 is a bet on getting a good quote, not a bet on the legs.
+function evBand(b){
+  if(!b) return "";
+  const s = v => (v>0?"+":"") + (v*100).toFixed(1) + "%";
+  const cls = b.robust ? "good" : "bad";
+  return `<div class="note" style="margin-top:4px">
+    if quoted at the 25th percentile (${b.mult.p25.toFixed(2)}x rather than
+    ${b.mult.priced.toFixed(2)}x):
+    <span class="${cls}">${s(b.p25)}</span>
+    <span class="dim">· worst seen ${b.mult.p10.toFixed(2)}x → ${s(b.p10)}
+    · ${b.n} quotes</span>
+    ${b.robust ? "" : ` <b class="bad">— positive only at the best quote</b>`}
+  </div>`;
+}
+
 function card(title, inner, note){
   return `<div class="card"><div class="k" style="margin-bottom:10px">${title}</div>`
        + inner + (note ? `<div class="note">${note}</div>` : "") + `</div>`;
@@ -134,6 +155,7 @@ function render(d){
             ? `<div class="note dim">correlated: ` + s.correlated_pairs.map(p =>
                 `${esc(p.a)}&times;${esc(p.b)} ${p.rel} ${p.lift}`).join(", ")
               + `</div>` : ""}
+          ${evBand(s.ev_band)}
         </div>`;
         }).join("")
       : `<div class="empty">nothing priceable on the board</div>`,
