@@ -644,14 +644,24 @@ def _measured_block() -> dict:
         p_std = std_hits / max(1, std_n)
         ev = []
         if legs and std_n:
+            from shared import payoutaudit
             for n in (2, 3, 4, 5):
                 mult = entry_multiplier(n, 0)
                 if not mult:
                     continue
                 joint = p_std ** n
+                # Only 2- and 3-picks have ever been quoted to this account.
+                # 4 and 5 use the published table, which is demonstrably not a
+                # constant even where it CAN be checked -- 3-picks priced at
+                # 6.00x were quoted 3.25x to 6.20x. An EV built on an
+                # unobserved multiplier must not read like the two beside it.
+                corr = payoutaudit.corroboration(n)
                 ev.append({"label": f"{n}-pick", "joint": joint,
                            "breakeven": (1 / joint) if joint else None,
-                           "pays": mult, "ev": mult * joint - 1})
+                           "pays": mult, "ev": mult * joint - 1,
+                           "corroborated": corr["corroborated"],
+                           "quotes": corr["quotes"],
+                           "quote_note": corr["why"]})
         block = {
             "legs": len(legs),
             "dates": len({l["commence_time"][:10] for l in legs

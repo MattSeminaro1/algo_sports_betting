@@ -156,11 +156,18 @@ function render(d){
        <td class="num ${t.forced && t.best_side_rate < 0.2 ? "bad" : ""}"
            >${pct(t.best_side_rate)}</td>
        <td class="num dim">${(t.n||0).toLocaleString()}</td></tr>`).join("");
-    const evs = (m.ev||[]).map(e =>
-      `<tr><td>${e.label}</td>
+    // A row whose multiplier has never been quoted is an assumption sitting
+    // beside two measurements. Dim it and say so, rather than letting the
+    // 4-pick and 5-pick read like the 2-pick and 3-pick.
+    const evs = (m.ev||[]).map(e => {
+      const un = e.corroborated === false;
+      return `<tr${un ? ' class="dim"' : ''}><td>${e.label}${
+          un ? ' <span class="pill warn">unverified</span>' : ''}</td>
        <td class="num dim">${e.breakeven==null?"—":e.breakeven.toFixed(2)+"x"}</td>
-       <td class="num">${e.pays.toFixed(1)}x</td>
-       <td class="num ${e.ev>0?'good':'bad'}">${sgn(e.ev)}</td></tr>`).join("");
+       <td class="num" title="${esc(e.quote_note||"")}">${e.pays.toFixed(1)}x${
+          un ? "" : ` <span class="dim">(${e.quotes})</span>`}</td>
+       <td class="num ${un ? "dim" : (e.ev>0?'good':'bad')}">${sgn(e.ev)}</td></tr>`;
+    }).join("");
     h += card("What this board has actually paid",
       `<table><thead><tr><th>tier</th><th class="num">over</th>
        <th class="num">takeable side</th>
@@ -173,6 +180,11 @@ function render(d){
       `${m.legs.toLocaleString()} graded legs over ${m.dates} slate date(s). `
       + `EV uses the MEASURED standard rate, so it holds regardless of what the `
       + `payout table implies. A leg needs ${pct(m.leg_bar)} for a 3-pick to break even. `
+      + `<b>Rows marked unverified</b> use a multiplier this account has never `
+      + `been quoted — only 2- and 3-picks have been. The published table is `
+      + `not a constant even where it can be checked (3-picks priced at 6.00x `
+      + `were quoted 3.25x to 6.20x), so it is not more reliable on sizes it `
+      + `cannot. `
       + `<b>Tiers are split by which sides the board allowed</b> — "over" is the `
       + `rate the over landed, which is the rate your BET landed only where the `
       + `over was takeable. Demons blended together read 19.4%, an average of `

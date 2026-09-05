@@ -325,9 +325,18 @@ def check_payout_table() -> Check:
         return Check("payout table", WARN, s["verdict"],
                      "place a few more entries, or fetch the account: "
                      "python -m prediction.pp_account")
+    from batch_pickem.payouts import POWER_MULT
+    unverified = [n for n in sorted(POWER_MULT)
+                  if n >= 2 and not payoutaudit.corroboration(n)["corroborated"]]
     detail = (f"{s['n']} quoted entries | exact on {s['exact_share']:.0%} | "
               f"EV off by {s['ev_points']:+.1%} "
               f"(worst {s['worst_size']}-pick {s['worst_points']:+.1%})")
+    if unverified:
+        # Not a failure -- an unplayed size has no quotes and cannot. Worth
+        # stating because those multipliers are published guesses, and the
+        # published table is wrong on the sizes that CAN be checked.
+        detail += (" | never quoted, priced from the published table: "
+                   + ", ".join(f"{n}-pick" for n in unverified))
     # Conservative is survivable; optimistic is how a losing board looks
     # playable. Only the flattering direction warns.
     return _c("payout table", s["ev_points"] <= 0.02, detail,

@@ -245,6 +245,39 @@ def quote_distribution(size: int | None = None) -> dict[int, dict]:
     return out
 
 
+def corroboration(size: int) -> dict:
+    """Has the priced multiplier for this entry size ever been OBSERVED?
+
+    POWER_MULT carries 2 through 6. Only 2 and 3 have ever been quoted to this
+    account -- 4, 5 and 6 come from "the widely-published US standard tables"
+    per payouts.py's own docstring, and nothing has checked them.
+
+    That matters more here than it would elsewhere, because the sizes that ARE
+    observed turned out not to be constants: a 3-pick priced at 6.00x was
+    quoted anywhere from 3.25x to 6.20x. A published table that is wrong by a
+    factor on the sizes we can see is not more trustworthy on the sizes we
+    cannot.
+
+    So an EV computed for a 4-pick is an assumption multiplied by a
+    probability, and it must not sit unlabelled beside an EV computed from a
+    measured multiplier.
+    """
+    priced = POWER_MULT.get(size)
+    d = quote_distribution(size).get(size)
+    n = d["n"] if d else 0
+    return {
+        "size": size, "priced": priced, "quotes": n,
+        "median": d["median"] if d else None,
+        "min": d["min"] if d else None,
+        "max": d["max"] if d else None,
+        "corroborated": bool(n),
+        "why": (f"{n} observed quote(s), median {d['median']:.2f}x"
+                if n else
+                "never quoted to this account -- the multiplier is the "
+                "published table, unverified"),
+    }
+
+
 def ev_band(joint: float, size: int) -> dict | None:
     """EV of an entry at the multipliers this account has actually been quoted.
 
