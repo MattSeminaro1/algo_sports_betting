@@ -1,4 +1,4 @@
-"""The alert layer, which must not go off.
+﻿"""The alert layer, which must not go off.
 
 An alert saying "place this bet" is a recommendation with money behind it, and
 this project's own measurements say every entry shape currently returns -26% to
@@ -124,7 +124,8 @@ class TestBacktestGate:
         night is not a track record however good it looks."""
         from shared import linestore
         rows = [{"fair_prob_over": 0.9, "n_books": 3, "pp_tier": "standard",
-                 "value": 2.0, "book_line": 0.5, "game_id": "g1"}] * 10
+                 "stat_key": "hits", "value": 2.0, "book_line": 0.5,
+                 "game_id": "g1"}] * 10
         monkeypatch.setattr(linestore, "graded_lines", lambda **k: rows)
         b = alerts.backtest("edge_leg")["edge_leg"]
         assert b["hit_rate"] == 1.0, "it did win every time"
@@ -134,7 +135,8 @@ class TestBacktestGate:
     def test_a_losing_rule_is_not_ready(self, monkeypatch):
         from shared import linestore
         rows = [{"fair_prob_over": 0.9, "n_books": 3, "pp_tier": "standard",
-                 "value": 0.0, "book_line": 0.5, "game_id": f"g{i}"}
+                 "stat_key": "hits", "value": 0.0, "book_line": 0.5,
+                 "game_id": f"g{i}"}
                 for i in range(500)]
         monkeypatch.setattr(linestore, "graded_lines", lambda **k: rows)
         b = alerts.backtest("edge_leg")["edge_leg"]
@@ -143,7 +145,8 @@ class TestBacktestGate:
     def test_a_proven_rule_is_ready(self, monkeypatch):
         from shared import linestore
         rows = [{"fair_prob_over": 0.9, "n_books": 3, "pp_tier": "standard",
-                 "value": 2.0, "book_line": 0.5, "game_id": f"g{i}"}
+                 "stat_key": "hits", "value": 2.0, "book_line": 0.5,
+                 "game_id": f"g{i}"}
                 for i in range(500)]
         monkeypatch.setattr(linestore, "graded_lines", lambda **k: rows)
         b = alerts.backtest("edge_leg")["edge_leg"]
@@ -152,12 +155,63 @@ class TestBacktestGate:
     def test_the_bar_is_the_three_pick_breakeven_not_fifty(self, monkeypatch):
         from shared import linestore
         rows = [{"fair_prob_over": 0.9, "n_books": 3, "pp_tier": "standard",
+                 "stat_key": "hits",
                  "value": 2.0 if i % 100 < 52 else 0.0, "book_line": 0.5,
                  "game_id": f"g{i}"} for i in range(500)]
         monkeypatch.setattr(linestore, "graded_lines", lambda **k: rows)
         b = alerts.backtest("edge_leg")["edge_leg"]
         assert 0.50 < b["hit_rate"] < 0.5503
         assert b["beats_bar"] is False, "52% beats a coin flip and still loses"
+
+
+class TestBacktestGradesWithThePushRules:
+    """The gate graded with a bare `value > line`, which is corr_bets._hit --
+    the comparison batch_pickem/pushes.py exists to replace.
+
+    A leg landing exactly on a whole-number line is neither a win nor a loss:
+    it voids and the entry re-prices a size down. Graded here it counted as a
+    LOSS, and sat in the denominator besides, so the measured hit rate fell by
+    more than the push rate. That is conservative -- it can only refuse a rule,
+    never enable one -- but this is the function that decides whether the alert
+    layer may start telling someone to place bets, and it should be measuring
+    the thing it claims to measure.
+    """
+
+    def _rows(self, monkeypatch, values, line=2.0):
+        from shared import linestore
+        rows = [{"fair_prob_over": 0.9, "n_books": 3, "pp_tier": "standard",
+                 "stat_key": "pitcher strikeouts", "value": v,
+                 "book_line": line, "game_id": f"g{i}"}
+                for i, v in enumerate(values)]
+        monkeypatch.setattr(linestore, "graded_lines", lambda **k: rows)
+        return alerts.backtest("edge_leg")["edge_leg"]
+
+    def test_a_push_is_not_graded_as_a_loss(self, monkeypatch):
+        """400 legs: 200 clear the line, 200 land exactly on it. The decided
+        legs went 200 for 200, which is 100% -- not 50%."""
+        b = self._rows(monkeypatch, [3.0] * 200 + [2.0] * 200)
+        assert b["hit_rate"] == 1.0
+
+    def test_a_push_is_not_a_trial(self, monkeypatch):
+        """`legs` gates readiness against MIN_BACKTEST_LEGS, so counting
+        pushes there credits the rule with evidence it does not have."""
+        b = self._rows(monkeypatch, [3.0] * 200 + [2.0] * 200)
+        assert b["legs"] == 200
+        assert b["pushed"] == 200
+
+    def test_an_all_push_sample_is_not_ready_and_does_not_divide_by_zero(
+            self, monkeypatch):
+        b = self._rows(monkeypatch, [2.0] * 500)
+        assert b["ready"] is False
+        assert b["hit_rate"] is None
+        assert b["legs"] == 0 and b["pushed"] == 500
+
+    def test_a_half_point_line_is_unaffected(self, monkeypatch):
+        """The ordinary case must cost nothing: a half-point line on an
+        integer stat cannot push, so every leg stays a trial."""
+        b = self._rows(monkeypatch, [2.0] * 300 + [0.0] * 200, line=0.5)
+        assert b["legs"] == 500 and b["pushed"] == 0
+        assert b["hit_rate"] == pytest.approx(0.6)
 
 
 class TestCurrentState:
@@ -171,3 +225,4 @@ class TestCurrentState:
     def test_evaluation_is_always_safe_to_run(self):
         alerts.evaluate()
         assert alerts.history() == []
+

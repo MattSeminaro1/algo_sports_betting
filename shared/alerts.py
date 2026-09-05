@@ -129,6 +129,7 @@ def _edge_backtest() -> dict:
     beside the result. Anything less is not a test of the rule, it is a
     description of the board.
     """
+    from batch_pickem.pushes import outcome
     from shared import linestore
 
     bar = float(_cfg("alert_edge_prob", DEFAULT_EDGE_PROB))
@@ -138,25 +139,48 @@ def _edge_backtest() -> dict:
     fired = [r for r in rows
              if max(r["fair_prob_over"], 1 - r["fair_prob_over"]) >= bar]
     if not fired:
-        return {"legs": 0, "games": 0, "ready": False,
+        return {"legs": 0, "games": 0, "pushed": 0, "hit_rate": None,
+                "ready": False,
                 "why": "no historical leg has ever met this rule"}
-    hits = 0
+
+    # Graded through pushes.outcome, not `value > line`. The bare comparison is
+    # corr_bets._hit, which this project already replaced everywhere else: a
+    # stat landing exactly on a whole-number line is neither a win nor a loss,
+    # it voids and re-prices the entry a size down. Counting it as a loss AND
+    # as a trial understated the rule by more than the push rate -- on the
+    # whole-number lines that are 54% of Pitcher Strikeouts, pushes.py measured
+    # a 13.8% median push rate.
+    #
+    # The direction is conservative, so no alert was ever wrongly enabled by
+    # it. But this is the function that decides whether the layer may begin
+    # telling someone to place bets, and "the rule looks worse than it is" is
+    # not a property to leave in the gate that grants that permission.
+    hits = decided = pushed = 0
     for r in fired:
-        over = r["fair_prob_over"] >= 0.5
-        won = (r["value"] > r["book_line"]) if over else (r["value"] < r["book_line"])
-        hits += 1 if won else 0
+        side = "over" if r["fair_prob_over"] >= 0.5 else "under"
+        res = outcome(r["value"], r["book_line"], side, r["stat_key"])
+        if res == "push":
+            pushed += 1
+            continue
+        decided += 1
+        hits += 1 if res == "win" else 0
     games = len({r["game_id"] for r in fired})
-    rate = hits / len(fired)
+    rate = (hits / decided) if decided else None
     from prediction.pickem_ui import _leg_bar
     need = _leg_bar(3)
-    enough = len(fired) >= MIN_BACKTEST_LEGS and games >= MIN_BACKTEST_GAMES
+    # `decided`, not len(fired): a pushed leg is not evidence about the rule,
+    # so it must not help clear MIN_BACKTEST_LEGS either.
+    enough = decided >= MIN_BACKTEST_LEGS and games >= MIN_BACKTEST_GAMES
+    beats = rate is not None and rate >= need
     return {
-        "legs": len(fired), "games": games, "hit_rate": rate,
-        "needed": need, "beats_bar": rate >= need,
-        "ready": enough and rate >= need,
+        "legs": decided, "games": games, "pushed": pushed, "hit_rate": rate,
+        "needed": need, "beats_bar": beats,
+        "ready": enough and beats,
         "why": ("ok" if enough else
                 f"needs {MIN_BACKTEST_LEGS} legs across "
-                f"{MIN_BACKTEST_GAMES} games; have {len(fired)} across {games}"),
+                f"{MIN_BACKTEST_GAMES} games; have {decided} across {games}"
+                + (f" ({pushed} pushed, which is not evidence)"
+                   if pushed else "")),
     }
 
 
