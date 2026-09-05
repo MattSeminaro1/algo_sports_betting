@@ -5,7 +5,10 @@
 // already been duplicated once in this codebase and drifted.
 
 const pct = v => v==null ? "—" : (v*100).toFixed(1)+"%";
-const sgn = v => (v>=0?"+":"")+(v*100).toFixed(1)+"%";
+// Null-guarded like pct above. `null >= 0` is TRUE in JavaScript, so without
+// the check sgn(null) returns "+0.0%" -- a missing number rendered as a real
+// one, which is the worst possible failure for a figure someone bets on.
+const sgn = v => v==null ? "—" : (v>=0?"+":"")+(v*100).toFixed(1)+"%";
 const am = v => v==null ? "—" : (v>0?"+"+v:""+v);
 // Money arrives as integer cents everywhere, because the API speaks cents and
 // the store keeps it that way. Formatting is the only place it becomes a

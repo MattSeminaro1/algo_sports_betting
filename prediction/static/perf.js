@@ -97,7 +97,15 @@ function renderLineups(d){
                + ls.map(lineupCard).join("");
 }
 
-const pct = v => v==null ? "—" : (v>=0?"+":"") + (v*100).toFixed(1) + "%";
+// NO `const pct` HERE. shell.js already declares one, and two classic
+// <script> tags share a single global lexical scope -- so a second
+// `const pct` throws "Identifier 'pct' has already been declared", the whole
+// of this file fails to evaluate, render() is never defined, and #root sits
+// at "loading..." forever. The page looks hung and the console holds the only
+// evidence.
+//
+// Use shell's pair: pct() is unsigned (a probability), sgn() is signed (a
+// return). Both return an em dash on null.
 
 // The verdict phrase decides the colour, not the ROI. A green +22% beside
 // "not distinguishable from luck" is the page contradicting itself.
@@ -122,10 +130,10 @@ function band(v){
     <div class="mark zero" style="left:${x(0)}%"></div>
     <div class="mark model" style="left:${x(v.model_ev)}%"></div>
     <div class="mark" style="left:${x(v.observed)}%"></div>
-    <div class="tag hi" style="left:${x(v.observed)}%">you ${pct(v.observed)}</div>
-    <div class="tag lo" style="left:${x(v.model_ev)}%">random ${pct(v.model_ev)}</div>
-    <div class="tag lo" style="left:${x(v.p05)}%">${pct(v.p05)}</div>
-    <div class="tag lo" style="left:${x(v.p95)}%">${pct(v.p95)}</div>
+    <div class="tag hi" style="left:${x(v.observed)}%">you ${sgn(v.observed)}</div>
+    <div class="tag lo" style="left:${x(v.model_ev)}%">random ${sgn(v.model_ev)}</div>
+    <div class="tag lo" style="left:${x(v.p05)}%">${sgn(v.p05)}</div>
+    <div class="tag lo" style="left:${x(v.p95)}%">${sgn(v.p95)}</div>
   </div>
   <div class="note ${covers?'warn':''}">${covers
     ? `The band CONTAINS the random-entry baseline — on this much data the two
@@ -160,7 +168,7 @@ function splitTable(title, rows, labelFn){
     + rows.map(r => `<tr><td>${esc(labelFn(r.bucket))}</td>
         <td class="num">${r.n}</td><td class="num">${r.won}</td>
         <td class="num">${money(r.staked)}</td>
-        <td class="num ${signClass(r.roi)}">${pct(r.roi)}</td></tr>`).join("")
+        <td class="num ${signClass(r.roi)}">${sgn(r.roi)}</td></tr>`).join("")
     + `</table></div>`;
 }
 
@@ -176,7 +184,7 @@ function insights(ins){
   h += card("Is this an edge yet?",
     `<div class="verdict ${cls}" style="font-size:20px">${esc(v.verdict||"—")}</div>`
     + `<div class="grid" style="margin-top:12px">`
-    + kv("roi", pct(s.roi), signClass(s.roi))
+    + kv("roi", sgn(s.roi), signClass(s.roi))
     + kv("net", money(s.net_cents), signClass(s.net_cents))
     + kv("settled", s.settled)
     + kv("win rate", s.win_rate==null ? "—" : (s.win_rate*100).toFixed(1)+"%")
@@ -197,7 +205,7 @@ function insights(ins){
       spark(cum)
       + `<div class="grid" style="margin-top:10px">`
       + kv("position", money(last.cum_cents), signClass(last.cum_cents))
-      + kv("running roi", pct(last.cum_roi), signClass(last.cum_roi))
+      + kv("running roi", sgn(last.cum_roi), signClass(last.cum_roi))
       + kv("betting days", cum.length)
       + kv("best day", money(Math.max(...cum.map(c=>c.net_cents))), "good")
       + kv("worst day", money(Math.min(...cum.map(c=>c.net_cents))), "bad")
@@ -245,7 +253,7 @@ function insights(ins){
           <td class="num">${r.median.toFixed(2)}x</td>
           <td class="num dim">${r.min.toFixed(2)}–${r.max.toFixed(2)}</td>
           <td class="num">${(r.exact_share*100).toFixed(0)}%</td>
-          <td class="num ${r.ev_points>0.01?'bad':''}">${pct(-r.ev_points)}</td>
+          <td class="num ${r.ev_points>0.01?'bad':''}">${sgn(-r.ev_points)}</td>
         </tr>`).join("") + `</table>`;
 
     const dm = pay.demotions || [];
