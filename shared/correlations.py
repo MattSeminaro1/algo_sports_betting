@@ -67,9 +67,21 @@ import time
 
 from shared import db
 
+# The old table was keyed (rel, stat_a, stat_b) with no tier. Tier has to join
+# the primary key -- without it INSERT OR REPLACE makes the standard-tier row
+# overwrite the demon one and vice versa, the two silently clobbering each
+# other, which is worse than the pooling it replaces. SQLite cannot add a
+# column to a primary key in place.
+#
+# So: a new table, and an unconditional DROP of the old one. Safe because this
+# is a derived cache that refresh() recomputes from graded_legs in about a
+# second; nothing here is a record of anything. Dropping in the DDL keeps the
+# migration idempotent and needs no connection at import time.
 _SCHEMA = """
-CREATE TABLE IF NOT EXISTS correlations(
+DROP TABLE IF EXISTS correlations;
+CREATE TABLE IF NOT EXISTS correlations_by_tier(
     rel         TEXT NOT NULL,     -- same_player | same_team | opponent
+    tier        TEXT NOT NULL,     -- 'standard' | 'demon' | 'goblin' | '*'
     stat_a      TEXT NOT NULL,     -- '*' for the relationship-level pooled row
     stat_b      TEXT NOT NULL,
     pairs       INTEGER NOT NULL,
@@ -78,11 +90,41 @@ CREATE TABLE IF NOT EXISTS correlations(
     p_both      REAL,
     lift        REAL,
     measured_ts REAL NOT NULL,
-    PRIMARY KEY(rel, stat_a, stat_b)
+    PRIMARY KEY(rel, tier, stat_a, stat_b)
 ) WITHOUT ROWID;
 """
 
 db.register(_SCHEMA)
+
+TABLE = "correlations_by_tier"
+
+# LIFT IS NOT COMPARABLE ACROSS BASE RATES, so a tier is part of the key.
+#
+# lift = P(both) / (P(a) P(b)) is bounded above by 1 / max(P(a), P(b)). A tier
+# hitting 21% can reach 4.8; one hitting 50% cannot exceed 2.0. Pooling them
+# does not average two estimates of one quantity -- it mixes quantities with
+# different ceilings.
+#
+# Measured, which is how this was found:
+#
+#     same_player, all tiers    1.470     366,702 pairs
+#     same_player, demon only   1.904     225,918   <- 62% of the pooled sample
+#     same_player, standard     1.337         787   <- what the engine BETS
+#     same_player, goblin       1.173       9,692
+#
+# The engine restricts slips to standard tier and was multiplying their joint
+# by 1.470 -- a demon statistic imported into a standard-tier bet, inflating
+# the joint and therefore the EV. The same flattering direction as every other
+# defect this archive has surfaced.
+
+# The pooled-across-tiers row. Kept because it is what a mixed-tier entry would
+# need, and because dropping it would silently change what old callers read.
+ALL_TIERS = "*"
+
+# Tiers worth measuring separately. A pair spanning two tiers is not counted in
+# either -- it belongs to neither base rate, and inventing a bucket for it
+# would be the pooling mistake again at a smaller scale.
+TIERS = ("standard", "demon", "goblin")
 
 REL_SQL = """
 CASE WHEN a.player_id = b.player_id THEN 'same_player'
@@ -128,21 +170,30 @@ def _pairs_sql(by_stat: bool, extra_where: str = "") -> str:
     """
 
 
-def measure(by_stat: bool = False, min_pairs: int = MIN_PAIRS) -> list[dict]:
-    """Pooled lift from the archive. Returns rows, newest measurement wins.
+def measure(by_stat: bool = False, min_pairs: int = MIN_PAIRS,
+            tier: str = ALL_TIERS) -> list[dict]:
+    """Lift from the archive, within one tier. Returns rows.
 
     `lift` is P(both hit) / (P(a) * P(b)). 1.0 is independence; above it the
     two clear together more often than chance.
+
+    `tier` restricts BOTH legs of every pair. A cross-tier pair is excluded
+    rather than assigned to one side: it has no single base rate, and lift is
+    meaningless without one.
     """
     from shared import outcomestore  # noqa: F401 -- registers graded_legs
 
+    where = ("WHERE a.is_push = 0 AND b.is_push = 0" if tier == ALL_TIERS else
+             "WHERE a.is_push = 0 AND b.is_push = 0 "
+             f"AND a.tier = '{tier}' AND b.tier = '{tier}'")
     rows = []
-    for r in db.connect().execute(_pairs_sql(by_stat)):
+    for r in db.connect().execute(_pairs_sql(by_stat, where)):
         d = dict(r)
         if d["pairs"] < min_pairs:
             continue
         denom = (d["p_a"] or 0) * (d["p_b"] or 0)
         d["lift"] = (d["p_both"] / denom) if denom else None
+        d["tier"] = tier
         d.setdefault("stat_a", "*")
         d.setdefault("stat_b", "*")
         rows.append(d)
@@ -150,20 +201,30 @@ def measure(by_stat: bool = False, min_pairs: int = MIN_PAIRS) -> list[dict]:
 
 
 def refresh(by_stat: bool = False) -> int:
-    """Measure and store. Cheap enough to run after each settlement."""
-    rows = measure(by_stat=by_stat)
-    if not rows:
-        return 0
+    """Measure and store, every tier plus the pooled row.
+
+    The pooled row is kept because a mixed-tier entry has no single tier to
+    look up. It is NOT what a standard-tier slip should use, and `lift()`
+    prefers the tier-specific row precisely so that fallback is a last resort
+    rather than the default it used to be.
+    """
     now = time.time()
+    stored = 0
     con = db.connect()
-    with db.write_lock:
-        con.executemany(
-            "INSERT OR REPLACE INTO correlations VALUES(?,?,?,?,?,?,?,?,?)",
-            [(r["rel"], r.get("stat_a", "*"), r.get("stat_b", "*"),
-              r["pairs"], r["p_a"], r["p_b"], r["p_both"], r["lift"], now)
-             for r in rows])
-        con.commit()
-    return len(rows)
+    for t in (ALL_TIERS, *TIERS):
+        rows = measure(by_stat=by_stat, tier=t)
+        if not rows:
+            continue
+        with db.write_lock:
+            con.executemany(
+                f"INSERT OR REPLACE INTO {TABLE} "
+                "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                [(r["rel"], t, r.get("stat_a", "*"), r.get("stat_b", "*"),
+                  r["pairs"], r["p_a"], r["p_b"], r["p_both"], r["lift"], now)
+                 for r in rows])
+            con.commit()
+        stored += len(rows)
+    return stored
 
 
 # Relationships whose STAT-PAIR lifts survive a split-half test, and may
@@ -174,34 +235,52 @@ REPLICATES = {"same_player"}
 MIN_REPLICATION_R = 0.7
 
 
-def lift(rel: str, default: float = 1.0) -> float:
-    """The relationship-level pooled lift, or 1.0 if never measured."""
-    r = db.connect().execute(
-        "SELECT lift, pairs FROM correlations "
-        "WHERE rel=? AND stat_a='*' AND stat_b='*'", (rel,)).fetchone()
+def lift(rel: str, default: float = 1.0, tier: str = ALL_TIERS) -> float:
+    """The relationship-level lift for a tier, or 1.0 if never measured.
+
+    Falls back to the pooled row only when the tier has none of its own. That
+    fallback is a last resort and not the default: pooled lift is dominated by
+    demons, whose 21% base rate lets lift reach values a 50% tier cannot.
+    """
+    con = db.connect()
+    r = con.execute(
+        f"SELECT lift, pairs FROM {TABLE} "
+        "WHERE rel=? AND tier=? AND stat_a='*' AND stat_b='*'",
+        (rel, tier)).fetchone()
+    if (not r or r["lift"] is None) and tier != ALL_TIERS:
+        r = con.execute(
+            f"SELECT lift, pairs FROM {TABLE} "
+            "WHERE rel=? AND tier=? AND stat_a='*' AND stat_b='*'",
+            (rel, ALL_TIERS)).fetchone()
     if not r or r["lift"] is None:
         return default
     # A lift within a couple of points of 1 is independence with extra steps.
     return default if abs(r["lift"] - 1.0) < FLAT else r["lift"]
 
 
-def lift_for(rel: str, stat_a: str | None, stat_b: str | None) -> float:
+def lift_for(rel: str, stat_a: str | None, stat_b: str | None,
+             tier: str = ALL_TIERS) -> float:
     """The most specific lift the evidence supports for this pair.
 
     Stat-pair detail ONLY where it replicates. For same_team, "Hits x Runs
     = 1.22" and "Hits x Walks = 0.93" look like structure and are noise: those
     two numbers do not survive to the next three slates. Reaching for them is
     how a builder talks itself into a stack.
+
+    Specificity is bounded by evidence in BOTH directions -- a stat-pair row
+    for the right tier is preferred, but a thin one is not, and the tier's
+    pooled row beats a stat-pair row measured on a different base rate.
     """
     if rel in REPLICATES and stat_a and stat_b:
         # Stored sorted, so one lookup rather than trying both orders.
         lo, hi = sorted((stat_a, stat_b))
         r = db.connect().execute(
-            "SELECT lift, pairs FROM correlations "
-            "WHERE rel=? AND stat_a=? AND stat_b=?", (rel, lo, hi)).fetchone()
+            f"SELECT lift, pairs FROM {TABLE} "
+            "WHERE rel=? AND tier=? AND stat_a=? AND stat_b=?",
+            (rel, tier, lo, hi)).fetchone()
         if r and r["lift"] is not None and r["pairs"] >= MIN_PAIRS:
             return r["lift"]
-    return lift(rel)
+    return lift(rel, tier=tier)
 
 
 def split_half_r() -> dict:
@@ -280,6 +359,11 @@ def joint(legs: list[dict]) -> dict:
     (see MAX_LIFT_BOOST): an entry builder that overstates its own joint is
     talking itself into a bet, which is the failure this whole archive exists
     to prevent.
+
+    THE LIFT IS LOOKED UP FOR THE PAIR'S OWN TIER. Both legs must share it --
+    a cross-tier pair has no single base rate, and lift without one is not a
+    quantity. Such a pair falls back to the pooled row, which is the honest
+    answer for a bet that spans two populations.
     """
     p = 1.0
     for leg in legs:
@@ -292,15 +376,24 @@ def joint(legs: list[dict]) -> dict:
     for i in range(len(legs)):
         for j in range(i + 1, len(legs)):
             rel = relationship(legs[i], legs[j])
-            L = lift_for(rel, legs[i].get("stat"), legs[j].get("stat"))
+            tier = _pair_tier(legs[i], legs[j])
+            L = lift_for(rel, legs[i].get("stat"), legs[j].get("stat"),
+                         tier=tier)
             if abs(L - 1.0) < FLAT:
                 continue
             pairs.append({"a": legs[i].get("player"), "b": legs[j].get("player"),
-                          "rel": rel, "lift": round(L, 3)})
+                          "rel": rel, "tier": tier, "lift": round(L, 3)})
             boost *= L
     boost = min(boost, MAX_LIFT_BOOST)
     return {"independent": p, "joint": min(p * boost, 1.0),
             "boost": round(boost, 3), "pairs": pairs}
+
+
+def _pair_tier(a: dict, b: dict) -> str:
+    """The tier both legs share, or ALL_TIERS when they do not share one."""
+    ta = (a.get("tier") or a.get("odds_type") or "standard")
+    tb = (b.get("tier") or b.get("odds_type") or "standard")
+    return ta if ta == tb and ta in TIERS else ALL_TIERS
 
 
 # A pairwise product overstates the true multi-way joint, and the error grows
@@ -319,11 +412,33 @@ def relationship(a: dict, b: dict) -> str:
     return "opponent"
 
 
-def stats() -> dict:
+def stats(tier: str = "standard") -> dict:
+    """Relationship-level lifts, for ONE tier.
+
+    Defaults to standard because that is what the entry builder bets. Asking
+    for the pooled row means asking a question about a mixture, and the answer
+    is dominated by demons.
+    """
     con = db.connect()
     rows = {r["rel"]: dict(r) for r in con.execute(
-        "SELECT * FROM correlations WHERE stat_a='*' AND stat_b='*'")}
-    return {"measured": len(rows),
+        f"SELECT * FROM {TABLE} WHERE tier=? AND stat_a='*' AND stat_b='*'",
+        (tier,))}
+    by_tier = {}
+    for r in con.execute(
+            f"SELECT tier, rel, lift, pairs FROM {TABLE} "
+            "WHERE stat_a='*' AND stat_b='*' ORDER BY tier, rel"):
+        by_tier.setdefault(r["tier"], {})[r["rel"]] = {
+            "lift": round(r["lift"], 4) if r["lift"] is not None else None,
+            "pairs": r["pairs"]}
+    return {"measured": len(rows), "tier": tier,
             "lifts": {k: round(v["lift"], 4) for k, v in rows.items()
                       if v["lift"] is not None},
-            "pairs": {k: v["pairs"] for k, v in rows.items()}}
+            "pairs": {k: v["pairs"] for k, v in rows.items()},
+            # Shown side by side because the spread between them IS the point:
+            # lift is base-rate dependent, so these are not four estimates of
+            # one number.
+            "by_tier": by_tier,
+            "note": ("lift is bounded by 1/max(p_a,p_b), so a low-base-rate "
+                     "tier reaches values a high one cannot -- these are not "
+                     "comparable across tiers"),
+            }

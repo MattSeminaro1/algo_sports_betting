@@ -130,6 +130,27 @@ function render(d){
         <td class="num ${v>1.02?'good':(v<0.98?'bad':'dim')}">${v.toFixed(3)}</td>
         <td class="num dim">${n?n.toLocaleString():"&mdash;"}</td></tr>`;
     }).join("");
+    // The same relationship across tiers. Shown because the SPREAD is the
+    // point: these are not four estimates of one number.
+    const byTier = c.by_tier || {};
+    const tierNames = Object.keys(byTier);
+    const rels = Object.keys(c.lifts);
+    const tierTable = tierNames.length > 1
+      ? `<div class="k" style="margin:16px 0 6px">The same lift, per tier</div>
+         <table class="mini"><tr><th>tier</th>`
+        + rels.map(r => `<th class="num">${esc(r)}</th>`).join("")
+        + `</tr>`
+        + tierNames.map(t => `<tr>
+            <td>${t === "*" ? "<i>all pooled</i>" : esc(t)}
+              ${t === c.tier ? '<span class="pill sel">used</span>' : ""}</td>`
+            + rels.map(r => {
+                const v = (byTier[t]||{})[r];
+                return `<td class="num ${t===c.tier?"":"dim"}">${
+                  v && v.lift!=null ? v.lift.toFixed(3) : "&mdash;"}</td>`;
+              }).join("") + `</tr>`).join("")
+        + `</table>`
+      : "";
+
     h += card("How legs move together",
       `<table><thead><tr><th>relationship</th><th class="num">lift</th>
        <th class="num">pairs</th></tr></thead><tbody>${rows}</tbody></table>`
@@ -138,11 +159,17 @@ function render(d){
             pairs: ` + c.top_pairs.slice(0,4).map(p =>
               `${esc(p.stat_a)}&times;${esc(p.stat_b)} ${p.lift}`).join(", ")
             + `</div>`
-         : ""),
+         : "")
+      + tierTable,
       "Lift is P(both hit) / P(a)P(b). Above 1 they clear together more often "
       + "than chance, which <b>raises</b> the joint for an all-must-hit entry. "
       + "Measured from the graded archive, pooled by relationship because "
-      + "player-pair lifts do not replicate here (split-half r = 0.027).");
+      + "player-pair lifts do not replicate here (split-half r = 0.027). "
+      + `Figures above are for the <b>${esc(c.tier||"")}</b> tier, which is `
+      + "what the entry builder bets. <b>Lift is bounded by 1/max(p) so it is "
+      + "not comparable across tiers</b> — a 21%-base-rate tier can reach 4.8 "
+      + "where a 50% one cannot exceed 2.0, which is why the pooled row (a "
+      + "demon number, from two thirds of the archive) is not used here.");
   }
 
   const slips = d.slips || [];

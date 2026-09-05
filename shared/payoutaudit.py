@@ -44,7 +44,11 @@ import json
 import statistics
 
 from batch_pickem.payouts import POWER_MULT
-from shared import db
+# accountstore imported for the side effect: it registers the `entries` and
+# `entry_legs` schemas every query here reads. Relying on some other module
+# having imported it first is a dependency by luck, and this module is now
+# called from the recommendations path, which imports neither.
+from shared import accountstore, db  # noqa: F401
 
 # Below this, a per-size figure is a description of a handful of bets. Reported
 # anyway -- hiding it implies the sizes shown were the only ones played -- but

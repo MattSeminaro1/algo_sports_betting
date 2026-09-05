@@ -60,8 +60,8 @@ class TestLift:
     def test_a_measured_lift_is_returned(self):
         con = db.connect()
         with db.write_lock:
-            con.execute("INSERT INTO correlations VALUES"
-                        "('same_team','*','*',9999,0.3,0.3,0.11,1.22,0)")
+            con.execute("INSERT INTO correlations_by_tier VALUES"
+                        "('same_team','*','*','*',9999,0.3,0.3,0.11,1.22,0)")
             con.commit()
         assert C.lift("same_team") == 1.22
 
@@ -70,8 +70,8 @@ class TestLift:
         invites reading any deviation as signal."""
         con = db.connect()
         with db.write_lock:
-            con.execute("INSERT INTO correlations VALUES"
-                        "('opponent','*','*',9999,0.3,0.3,0.09,1.004,0)")
+            con.execute("INSERT INTO correlations_by_tier VALUES"
+                        "('opponent','*','*','*',9999,0.3,0.3,0.09,1.004,0)")
             con.commit()
         assert C.lift("opponent") == 1.0
 
@@ -79,15 +79,20 @@ class TestLift:
 class TestStatPairResolution:
     """Detail only where it replicates."""
 
-    def _store(self, rel, sa, sb, lift, pairs=5000):
+    def _store(self, rel, sa, sb, lift, pairs=5000, tier=C.ALL_TIERS):
         con = db.connect()
         lo, hi = sorted((sa, sb))
         with db.write_lock:
-            con.execute("INSERT OR REPLACE INTO correlations VALUES"
-                        "(?,?,?,?,?,?,?,?,0)",
-                        (rel, lo, hi, pairs, 0.3, 0.3, 0.1, lift))
-            con.execute("INSERT OR REPLACE INTO correlations VALUES"
-                        "(?,'*','*',999999,0.3,0.3,0.1,?,0)", (rel, 1.05))
+            con.execute(
+                f"INSERT OR REPLACE INTO {C.TABLE}(rel, tier, stat_a, stat_b,"
+                " pairs, p_a, p_b, p_both, lift, measured_ts)"
+                " VALUES(?,?,?,?,?,0.3,0.3,0.1,?,0)",
+                (rel, tier, lo, hi, pairs, lift))
+            con.execute(
+                f"INSERT OR REPLACE INTO {C.TABLE}(rel, tier, stat_a, stat_b,"
+                " pairs, p_a, p_b, p_both, lift, measured_ts)"
+                " VALUES(?,?,'*','*',999999,0.3,0.3,0.1,?,0)",
+                (rel, tier, 1.05))
             con.commit()
 
     def test_same_player_uses_the_stat_pair(self):
@@ -116,11 +121,14 @@ class TestStatPairResolution:
 
 
 class TestJoint:
-    def _lift(self, rel, value):
+    def _lift(self, rel, value, tier=C.ALL_TIERS):
         con = db.connect()
         with db.write_lock:
-            con.execute("INSERT OR REPLACE INTO correlations VALUES"
-                        "(?,'*','*',999999,0.3,0.3,0.1,?,0)", (rel, value))
+            con.execute(
+                f"INSERT OR REPLACE INTO {C.TABLE}(rel, tier, stat_a, stat_b,"
+                " pairs, p_a, p_b, p_both, lift, measured_ts)"
+                " VALUES(?,?,'*','*',999999,0.3,0.3,0.1,?,0)",
+                (rel, tier, value))
             con.commit()
 
     def test_independent_legs_multiply(self):
@@ -211,8 +219,14 @@ class TestSlipShapes:
     def test_stacking_raises_ev_when_correlation_is_measured(self):
         con = db.connect()
         with db.write_lock:
-            con.execute("INSERT OR REPLACE INTO correlations VALUES"
-                        "('same_team','*','*',999999,0.3,0.3,0.1,1.2,0)")
+            # Stored for the STANDARD tier: `_best_slips` builds standard-tier
+            # legs, and joint() now looks up the lift for the pair's own tier
+            # rather than the pooled row.
+            con.execute(
+                f"INSERT OR REPLACE INTO {C.TABLE}(rel, tier, stat_a, stat_b,"
+                " pairs, p_a, p_b, p_both, lift, measured_ts)"
+                " VALUES('same_team','standard','*','*',999999,"
+                "0.3,0.3,0.1,1.2,0)")
             con.commit()
         slips = {s["shape"]: s for s in
                  ui._best_slips(self._legs(), sizes=(3,))}

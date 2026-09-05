@@ -681,12 +681,19 @@ def _correlation_block() -> dict:
         s = correlations.stats()
         block = {
             "lifts": s["lifts"], "pairs": s["pairs"],
+            "tier": s["tier"], "by_tier": s["by_tier"], "note": s["note"],
             "replicates": sorted(correlations.REPLICATES),
+            # Stat-pair rows for the tier the builder actually bets. Pooled
+            # rows would rank demon pairs, whose 21% base rate lets lift reach
+            # values a standard pair cannot -- the ordering would be by tier,
+            # dressed up as by strength.
             "top_pairs": [
                 dict(r) for r in db_rows(
                     "SELECT rel, stat_a, stat_b, pairs, ROUND(lift,3) AS lift "
-                    "FROM correlations WHERE stat_a <> '*' AND pairs >= ? "
-                    "ORDER BY lift DESC LIMIT 8", (correlations.MIN_PAIRS,))],
+                    f"FROM {correlations.TABLE} "
+                    "WHERE tier = ? AND stat_a <> '*' AND pairs >= ? "
+                    "ORDER BY lift DESC LIMIT 8",
+                    (s["tier"], correlations.MIN_PAIRS))],
         }
     except Exception as e:  # noqa: BLE001
         block = {"error": f"{type(e).__name__}: {e}"}
