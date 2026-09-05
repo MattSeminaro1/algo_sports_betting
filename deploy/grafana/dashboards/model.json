@@ -300,13 +300,45 @@
     {
       "id": 24,
       "type": "table",
+      "title": "Hit rate by tier AND takeable side",
+      "description": "The split that makes the demon tier readable. `over_rate` is how often the OVER landed; that is how often YOUR BET landed only where the over was takeable (forced=1). Blended by tier, demons read 19.4% -- an average of an over-only population at 9.1% and a both-sides one at 27.7%, describing neither. `best_side_rate` is NOT an achievable return: which side carries the demon payout is not in this data.",
+      "gridPos": {
+        "h": 9,
+        "w": 24,
+        "x": 0,
+        "y": 23
+      },
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "algo-sqlite"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "cellHeight": "sm"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT tier, sides, forced, legs, games, over_rate, best_side_rate FROM v_tier_sides WHERE legs >= 50 ORDER BY legs DESC",
+          "queryText": "SELECT tier, sides, forced, legs, games, over_rate, best_side_rate FROM v_tier_sides WHERE legs >= 50 ORDER BY legs DESC",
+          "timeColumns": []
+        }
+      ]
+    },
+    {
+      "id": 25,
+      "type": "table",
       "title": "Calibration: what the books said vs what happened",
       "description": "Read the games column FIRST. `gap` is observed minus predicted, so negative means the books were high on overs. A dramatic gap on a handful of games is an afternoon's weather, not a finding.",
       "gridPos": {
         "h": 10,
         "w": 12,
         "x": 0,
-        "y": 13
+        "y": 32
       },
       "datasource": {
         "type": "frser-sqlite-datasource",
@@ -330,7 +362,7 @@
       ]
     },
     {
-      "id": 25,
+      "id": 26,
       "type": "table",
       "title": "Does disagreeing with the line pay?",
       "description": "Read `excess`, NOT book_side_hit. The latter rises with disagreement by construction -- a book 20 points off 0.5 is calling a near-certainty -- so its gradient is arithmetic. `excess` is what survives subtracting the book's own forecast, and edge lives only there.",
@@ -338,7 +370,7 @@
         "h": 10,
         "w": 12,
         "x": 12,
-        "y": 13
+        "y": 32
       },
       "datasource": {
         "type": "frser-sqlite-datasource",

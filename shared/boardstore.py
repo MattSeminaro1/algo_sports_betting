@@ -68,7 +68,14 @@ CREATE TABLE IF NOT EXISTS board(
     -- New columns go at the END so db.ensure_column and CREATE TABLE agree on
     -- ordering for the positional INSERT below.
     player_id     TEXT,
-    game_id       TEXT
+    game_id       TEXT,
+    -- Which sides the board allowed: 'over', 'under_or_over', or NULL when the
+    -- payload omitted it. Without this, `over_hit` on a graded leg is the rate
+    -- the OVER landed, which equals the rate YOUR BET landed only when the
+    -- over was takeable. Demons split into two unrelated populations on it --
+    -- over-only demons hit 9.1% and both-sides demons 27.7% -- so the tier's
+    -- headline rate described neither half of itself.
+    wager_sides   TEXT
 );
 -- Every lookup is by player and stat; the line then picks among the rows,
 -- which is why it is the third column rather than a separate index.
@@ -82,6 +89,7 @@ db.register(_SCHEMA)
 # database. See db.ensure_column.
 db.ensure_column("board", "player_id", "TEXT")
 db.ensure_column("board", "game_id", "TEXT")
+db.ensure_column("board", "wager_sides", "TEXT")
 db.connect().execute(
     "CREATE INDEX IF NOT EXISTS ix_board_ids ON board(player_id, game_id)")
 
@@ -167,8 +175,25 @@ def _row_tuple(r: dict, source: str, ids: tuple = (None, None),
         r.get("status"), r.get("start_time"),
         1 if r.get("is_promo") else 0, source,
         time.time() if observed_ts is None else float(observed_ts),
-        ids[0], ids[1],
+        ids[0], ids[1], _wager_sides(r),
     )
+
+
+def _wager_sides(r: dict) -> str | None:
+    """Normalise allowed_wager_types to a stable, comparable string.
+
+    The payload sends a list whose ORDER is not guaranteed, and an unordered
+    pair written two ways is two buckets holding half a sample each -- the
+    mistake already made once with stat pairs and once with mixed-sport
+    labels. Sorted and joined, so 'over,under' and 'under,over' are one value.
+    """
+    v = r.get("allowed_wager_types")
+    if v is None:
+        return None
+    if isinstance(v, str):
+        v = [p.strip() for p in v.split(",")]
+    parts = sorted({str(p).strip() for p in v if str(p).strip()})
+    return ",".join(parts) or None
 
 
 def upsert(rows, source: str = "live", observed_ts: float | None = None) -> int:
@@ -198,8 +223,11 @@ def upsert(rows, source: str = "live", observed_ts: float | None = None) -> int:
     con = _connect()
     with _write_lock:
         con.executemany(
-            """INSERT INTO board VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """INSERT INTO board VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                ON CONFLICT(projection_id) DO UPDATE SET
+                 -- COALESCE like the ids below: a scrape whose payload omitted
+                 -- the field must not erase what an earlier one recorded.
+                 wager_sides=COALESCE(excluded.wager_sides, board.wager_sides),
                  player=excluded.player, player_key=excluded.player_key,
                  team=excluded.team, league=excluded.league,
                  stat=excluded.stat, stat_key=excluded.stat_key,

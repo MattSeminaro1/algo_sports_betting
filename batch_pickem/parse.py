@@ -16,6 +16,23 @@ PROJECTION_FIELDS = [
     "line_score",
     "flash_sale_line_score",
     "odds_type",
+    # WHICH SIDES THE BOARD LETS YOU TAKE. Discarded until 2026-09-05, and its
+    # absence made the demon tier uninterpretable: `over_hit` is the rate at
+    # which the OVER landed, which is only the rate at which YOUR BET landed if
+    # the over was the side you were allowed to take.
+    #
+    # Split by this field across 31,307 graded legs, "demon hits 19.4%" turns
+    # out to be an average of two populations that behave nothing alike:
+    #
+    #   demon, over only        10,961 legs   over hit  9.1%
+    #   demon, under_or_over    13,653 legs   over hit 27.7%
+    #   goblin (either)          5,298 legs   over hit ~66%
+    #   standard (either)        1,395 legs   over hit ~50%
+    #
+    # Two thirds of the archive is demons, so this one missing string was
+    # blending the largest tier on the board into a number that described
+    # neither half of it.
+    "allowed_wager_types",
     "is_promo",
     "description",
     "start_time",

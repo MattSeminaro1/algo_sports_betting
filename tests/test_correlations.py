@@ -22,9 +22,15 @@ def _leg(pid, player, team, stat, hit, game="g1"):
     """One graded leg, written straight into the archive."""
     con = db.connect()
     with db.write_lock:
+        # Columns named, not positional: a positional INSERT breaks the moment
+        # the archive gains a field, which is a test failing for a reason that
+        # has nothing to do with what it is testing.
         con.execute(
-            "INSERT OR REPLACE INTO graded_legs VALUES"
-            "(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            """INSERT OR REPLACE INTO graded_legs(
+                 projection_id, game_id, player_id, stat_key, league, player,
+                 team, stat, line, tier, value, outcome_source, over_hit,
+                 is_push, commence_time, game_date, board_seen_ts, graded_ts)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (pid, game, f"mlb:{player}", stat.lower(), MLB, player, team,
              stat, 0.5, "standard", 1.0 if hit else 0.0, "mlb_statsapi",
              1 if hit else 0, 0, PITCH, "2026-09-03", 1.0, 1.0))

@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import gzip
 import json
 import re
 import sys
@@ -44,13 +45,28 @@ from pathlib import Path
 
 from batch_pickem.parse import normalize_snapshot
 from batch_pickem.prizepicks import BoardSnapshot
-from shared import boardstore, identity, outcomestore
+from shared import boardstore, db, identity, outcomestore
 
 ROOT = Path(__file__).resolve().parent.parent
 RAW_DIR = ROOT / "data" / "raw"
 
 # pp_board_20260902_170019.json
 _STAMP = re.compile(r"pp_board_(\d{8})_(\d{6})")
+
+
+def snapshots() -> list[Path]:
+    """Every board snapshot, compressed or not, oldest first.
+
+    The glob is `.json*`, not `.json`. It was `.json`, and snapshots get
+    gzipped as they age -- so this returned the newest handful and silently
+    skipped 51 of 58 files. A backfill that cannot see 88% of the history it
+    exists to replay reports success on almost nothing.
+
+    Sorted by the capture stamp in the name rather than by filename, so a
+    `.json` and a `.json.gz` interleave in true chronological order instead of
+    grouping by extension.
+    """
+    return sorted(RAW_DIR.glob("pp_board_*.json*"), key=snapshot_time)
 
 
 def snapshot_time(path: Path) -> float:
@@ -70,9 +86,22 @@ def snapshot_time(path: Path) -> float:
     return path.stat().st_mtime
 
 
+def read_snapshot(path: Path) -> dict:
+    """Parse a snapshot whether or not it has been compressed.
+
+    Snapshots are gzipped once they age, so a reader that only handles plain
+    JSON can see the newest few and none of the history -- which is the exact
+    opposite of what a backfill is for.
+    """
+    if path.suffix == ".gz":
+        with gzip.open(path, "rt", encoding="utf-8") as fh:
+            return json.load(fh)
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
 def load_rows(path: Path) -> list[dict]:
     """Normalised board rows from a raw snapshot, with today's parser."""
-    data = json.loads(path.read_text(encoding="utf-8"))
+    data = read_snapshot(path)
     return normalize_snapshot(BoardSnapshot(
         fetched_at=data.get("fetched_at", 0),
         leagues=data.get("leagues", []),
@@ -100,9 +129,75 @@ def slate_dates(rows: list[dict], league: str = "MLB") -> set[str]:
     return out
 
 
+def backfill_sides(verbose: bool = True) -> dict:
+    """Fill graded_legs.wager_sides from the raw snapshots, by projection id.
+
+    Surgical on purpose. The full replay round-trips every projection through
+    `board`, which is pruned at 36h and would be re-inflated with hundreds of
+    thousands of rows to recover one string per leg. This reads the snapshots
+    and updates the archive directly.
+
+    Only fills NULLs, and only from a snapshot that actually carried the field
+    -- a leg whose side was never captured stays NULL, which is the truthful
+    answer and the one the tier splits know how to exclude.
+    """
+    sides: dict[str, str] = {}
+    snaps = snapshots()
+    for p in snaps:
+        try:
+            doc = read_snapshot(p)
+        except (OSError, ValueError) as e:
+            if verbose:
+                print(f"  {p.name}: unreadable ({type(e).__name__})")
+            continue
+        for item in _resources(doc):
+            a = item.get("attributes") or {}
+            if "odds_type" not in a:
+                continue
+            pid, raw = str(item.get("id") or ""), a.get("allowed_wager_types")
+            if pid and raw:
+                sides[pid] = boardstore._wager_sides({"allowed_wager_types": raw})
+
+    if verbose:
+        print(f"  {len(snaps)} snapshot(s) -> sides for {len(sides):,} "
+              f"projection(s)")
+    if not sides:
+        return {"snapshots": len(snaps), "known": 0, "updated": 0}
+
+    con = db.connect()
+    todo = [(sides[r[0]], r[0]) for r in con.execute(
+        "SELECT projection_id FROM graded_legs WHERE wager_sides IS NULL")
+        if r[0] in sides]
+    with db.write_lock:
+        con.executemany(
+            "UPDATE graded_legs SET wager_sides = ? WHERE projection_id = ?",
+            todo)
+        con.commit()
+    remaining = con.execute(
+        "SELECT COUNT(*) FROM graded_legs WHERE wager_sides IS NULL"
+    ).fetchone()[0]
+    if verbose:
+        print(f"  updated {len(todo):,} graded leg(s); {remaining:,} still "
+              f"unknown (no snapshot carried them)")
+    return {"snapshots": len(snaps), "known": len(sides),
+            "updated": len(todo), "still_null": remaining}
+
+
+def _resources(node):
+    """Every JSON:API resource in a document, at any depth."""
+    if isinstance(node, dict):
+        if isinstance(node.get("attributes"), dict):
+            yield node
+        for v in node.values():
+            yield from _resources(v)
+    elif isinstance(node, list):
+        for v in node:
+            yield from _resources(v)
+
+
 def run(limit: int | None = None, dry_run: bool = False,
         league: str = "MLB", verbose: bool = True) -> dict:
-    snaps = sorted(RAW_DIR.glob("pp_board_*.json"))
+    snaps = snapshots()
     if limit:
         snaps = snaps[-limit:]
     if not snaps:
@@ -177,7 +272,13 @@ def main() -> int:
     ap.add_argument("--league", default="MLB",
                     help="only this league has an outcome adapter today")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--sides-only", action="store_true",
+                    help="only fill graded_legs.wager_sides from the raw "
+                         "snapshots; does not touch board or outcomes")
     a = ap.parse_args()
+    if a.sides_only:
+        backfill_sides()
+        return 0
     run(limit=a.limit, dry_run=a.dry_run, league=a.league)
     return 0
 

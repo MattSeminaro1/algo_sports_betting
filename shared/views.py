@@ -145,6 +145,32 @@ SELECT game_date,
 FROM v_graded_legs
 GROUP BY game_date;
 
+-- Hit rate by tier AND by which sides the board allowed.
+--
+-- Splitting on wager_sides is not a refinement, it is the difference between a
+-- number that means something and one that does not. `over_hit` is the rate
+-- the OVER landed; that equals the rate YOUR BET landed only where the over
+-- was takeable. Demons blended read 19.4% -- an average of an over-only
+-- population at 9.1% and a both-sides population at 27.7%, which describes
+-- neither half. Two thirds of the archive is demons.
+--
+-- `best_side_rate` is the over rate for a forced over, and the better of the
+-- two sides where both were allowed. It is NOT an achievable return: which
+-- side carries the demon payout is not in this data.
+CREATE VIEW IF NOT EXISTS v_tier_sides AS
+SELECT tier,
+       COALESCE(wager_sides, '(unknown)')  AS sides,
+       CASE WHEN wager_sides = 'over' THEN 1 ELSE 0 END AS forced,
+       COUNT(*)                            AS legs,
+       COUNT(DISTINCT game_id)             AS games,
+       ROUND(AVG(over_hit), 4)             AS over_rate,
+       ROUND(CASE WHEN wager_sides = 'over' THEN AVG(over_hit)
+                  ELSE MAX(AVG(over_hit), 1 - AVG(over_hit)) END, 4)
+                                           AS best_side_rate
+FROM graded_legs
+WHERE is_push = 0
+GROUP BY tier, sides;
+
 -- Predicted probability against what happened, in 10-point bands.
 --
 -- `games` is the column that decides whether any row here means anything, and
@@ -207,6 +233,7 @@ VIEWS = {
     "v_coverage_by_date": "legs, games and over-rate per slate date",
     "v_runs": "every job execution: duration, status, metrics",
     "v_job_health": "per job over 14d: runs, failures, orphans, timing",
+    "v_tier_sides": "hit rate by tier AND takeable side -- demons are two populations",
     "v_calibration": "book probability vs what happened -- READ THE games COLUMN",
     "v_edge_test": "does disagreeing with the line pay? read `excess`, not hit rate",
 }

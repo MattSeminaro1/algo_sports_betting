@@ -106,7 +106,13 @@ CREATE TABLE IF NOT EXISTS graded_legs(
     commence_time  TEXT,
     game_date      TEXT,
     board_seen_ts  REAL NOT NULL,      -- when the line was observed, PRE-GAME
-    graded_ts      REAL NOT NULL
+    graded_ts      REAL NOT NULL,
+    -- Which sides the board allowed. `over_hit` is the rate the OVER landed,
+    -- which is the rate YOUR BET landed only when the over was takeable -- so
+    -- without this the tier rates blend populations. Demons split on it into
+    -- over-only (over hits 9.1%) and both-sides (27.7%), and two thirds of
+    -- this table is demons.
+    wager_sides    TEXT
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS ix_graded_game ON graded_legs(game_id);
 CREATE INDEX IF NOT EXISTS ix_graded_player ON graded_legs(player_id, stat_key);
@@ -115,6 +121,10 @@ CREATE INDEX IF NOT EXISTS ix_graded_tier ON graded_legs(tier, stat_key);
 """
 
 db.register(_GRADED_SCHEMA)
+# The live table predates this column. Backfilled by settle_outcomes from the
+# board rows that are still present; older legs whose board rows have been
+# pruned keep NULL, which reads correctly as "the side was never captured".
+db.ensure_column("graded_legs", "wager_sides", "TEXT")
 
 # The live join, run while `board` still holds the rows. Same lookahead clause
 # as before -- a board row refreshed DURING a game was priced against an
@@ -126,7 +136,7 @@ SELECT
     t.name, b.stat, b.line, b.tier, o.value, o.source,
     CASE WHEN o.value > b.line THEN 1 ELSE 0 END,
     CASE WHEN o.value = b.line THEN 1 ELSE 0 END,
-    g.commence_time, date(g.commence_time), b.updated, ?
+    g.commence_time, date(g.commence_time), b.updated, ?, b.wager_sides
 FROM board b
 JOIN outcomes o ON o.player_id = b.player_id
                AND o.game_id  = b.game_id
@@ -168,6 +178,25 @@ WHERE EXISTS (SELECT 1 FROM outcomes o
 """
 
 
+# Fill wager_sides on legs archived before the column existed, from whatever
+# board rows are still present. Separate from _REFRESH_SQL because that one is
+# about CORRECTING an outcome, and this is about a field that was never
+# captured -- conflating them would let a board row rewrite a graded result.
+#
+# Only fills NULLs. The board is pruned at 36h, so this reaches recent legs
+# only; older ones keep NULL, which reads correctly as "never captured" rather
+# than being guessed at.
+_BACKFILL_SIDES_SQL = """
+UPDATE graded_legs AS gl
+SET wager_sides = (SELECT b.wager_sides FROM board b
+                   WHERE b.projection_id = gl.projection_id)
+WHERE gl.wager_sides IS NULL
+  AND EXISTS (SELECT 1 FROM board b
+              WHERE b.projection_id = gl.projection_id
+                AND b.wager_sides IS NOT NULL)
+"""
+
+
 def materialize_graded() -> int:
     """Capture every gradeable board line into the permanent archive.
 
@@ -188,6 +217,7 @@ def materialize_graded() -> int:
         # row exists to preserve, and rewriting them would let a late refresh
         # launder a post-game price into history.
         con.execute(_REFRESH_SQL)
+        con.execute(_BACKFILL_SIDES_SQL)
         con.commit()
     return n
 

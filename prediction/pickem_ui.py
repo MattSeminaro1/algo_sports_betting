@@ -605,17 +605,27 @@ def _measured_block() -> dict:
         from shared import outcomestore
 
         legs = outcomestore.graded_legs(limit=2_000_000)
-        tiers: dict[str, list[int]] = {}
+        # Keyed by (tier, sides), NOT tier alone. `over_hit` is the rate the
+        # OVER landed, which is the rate YOUR BET landed only where the over
+        # was the side the board let you take. Blended by tier, demons read
+        # 19.4% -- an average of an over-only population at 9.1% and a
+        # both-sides one at 27.7%, describing neither.
+        tiers: dict[tuple, list[int]] = {}
         for leg in legs:
-            t = leg["tier"] or "standard"
-            b = tiers.setdefault(t, [0, 0])
+            key = (leg["tier"] or "standard",
+                   leg.get("wager_sides") or "unknown")
+            b = tiers.setdefault(key, [0, 0])
             b[1] += 1
             if outcome(leg["value"], leg["line"], "over") == "win":
                 b[0] += 1
-        p_std = (tiers.get("standard", [0, 0])[0]
-                 / max(1, tiers.get("standard", [0, 1])[1]))
+        # Standard tier across every side: they agree to within a point
+        # (49.9% both-sides, 53.7% over-only), so pooling them is safe here in
+        # a way it emphatically is not for demons.
+        std_hits = sum(b[0] for k, b in tiers.items() if k[0] == "standard")
+        std_n = sum(b[1] for k, b in tiers.items() if k[0] == "standard")
+        p_std = std_hits / max(1, std_n)
         ev = []
-        if legs and tiers.get("standard", [0, 0])[1]:
+        if legs and std_n:
             for n in (2, 3, 4, 5):
                 mult = entry_multiplier(n, 0)
                 if not mult:
@@ -628,9 +638,18 @@ def _measured_block() -> dict:
             "legs": len(legs),
             "dates": len({l["commence_time"][:10] for l in legs
                           if l["commence_time"]}),
-            "tiers": [{"tier": t, "over_rate": b[0] / b[1], "n": b[1]}
-                      for t, b in sorted(tiers.items(), key=lambda kv: -kv[1][1])
-                      if b[1]],
+            "tiers": [{"tier": k[0], "sides": k[1],
+                       "over_rate": b[0] / b[1], "n": b[1],
+                       # On an over-only line the over IS the bet. Where both
+                       # sides were takeable the better one is reported, and
+                       # labelled, so a 27.7% over is not mistaken for a bet
+                       # nobody had to make.
+                       "forced": k[1] == "over",
+                       "best_side_rate": (b[0] / b[1] if k[1] == "over"
+                                          else max(b[0] / b[1],
+                                                   1 - b[0] / b[1]))}
+                      for k, b in sorted(tiers.items(), key=lambda kv: -kv[1][1])
+                      if b[1] >= 50],
             "ev": ev,
             "leg_bar": _leg_bar(3),
         }

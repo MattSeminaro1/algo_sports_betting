@@ -77,7 +77,11 @@ function render(d){
   const m = d.measured || {};
   if(m.legs){
     const tiers = (m.tiers||[]).map(t =>
-      `<tr><td>${t.tier}</td><td class="num">${pct(t.over_rate)}</td>
+      `<tr><td>${t.tier}
+         <span class="dim">${t.forced ? "over only" : esc(t.sides||"")}</span></td>
+       <td class="num">${pct(t.over_rate)}</td>
+       <td class="num ${t.forced && t.best_side_rate < 0.2 ? "bad" : ""}"
+           >${pct(t.best_side_rate)}</td>
        <td class="num dim">${(t.n||0).toLocaleString()}</td></tr>`).join("");
     const evs = (m.ev||[]).map(e =>
       `<tr><td>${e.label}</td>
@@ -86,6 +90,7 @@ function render(d){
        <td class="num ${e.ev>0?'good':'bad'}">${sgn(e.ev)}</td></tr>`).join("");
     h += card("What this board has actually paid",
       `<table><thead><tr><th>tier</th><th class="num">over</th>
+       <th class="num">takeable side</th>
        <th class="num">legs</th></tr></thead><tbody>${tiers}</tbody></table>
        <div style="height:10px"></div>
        <table><thead><tr><th>entry</th><th class="num">breakeven</th>
@@ -93,7 +98,13 @@ function render(d){
        <tbody>${evs}</tbody></table>`,
       `${m.legs.toLocaleString()} graded legs over ${m.dates} slate date(s). `
       + `EV uses the MEASURED standard rate, so it holds regardless of what the `
-      + `payout table implies. A leg needs ${pct(m.leg_bar)} for a 3-pick to break even.`);
+      + `payout table implies. A leg needs ${pct(m.leg_bar)} for a 3-pick to break even. `
+      + `<b>Tiers are split by which sides the board allowed</b> — "over" is the `
+      + `rate the over landed, which is the rate your BET landed only where the `
+      + `over was takeable. Demons blended together read 19.4%, an average of `
+      + `an over-only population at 9.1% and a both-sides one at 27.7% that `
+      + `describes neither. Which side carries the demon payout is not in the `
+      + `data, so a high both-sides number is not a bet.`);
   }
 
   const legs = d.singles || [];
