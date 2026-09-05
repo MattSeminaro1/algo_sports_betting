@@ -416,11 +416,6 @@ def _app_leg(side: str, player: str, stat: str, line, team: str = "",
     return f"{player}: {direction} {line} {stat}{tag}{extra}"
 
 
-# backwards-compatible alias (older call sites)
-def _leg_str(side: str, player: str, stat: str, line, team: str = "") -> str:
-    return _app_leg(side, player, stat, line, team)
-
-
 def _load_board() -> list[dict]:
     with BOARD.open(encoding="utf-8") as f:
         return [json.loads(l) for l in f]
@@ -1262,11 +1257,19 @@ def section_promos(date: str) -> str:
 
 # ---------- Orchestration ----------
 
-# A full all-league match costs roughly this much quota. Policy: the Odds API
-# is spent at most ONCE per calendar day (first non-free run); every later run
-# that day reuses the morning's matched data automatically. Floor 0 = spend
-# until the key runs out (user's explicit choice).
-MATCH_QUOTA_COST_EST = 150
+# Policy: the Odds API is spent at most ONCE per calendar day (first non-free
+# run); every later run that day reuses the morning's matched data
+# automatically. Floor 0 = spend until the key runs out (user's explicit
+# choice), which is what makes the once-a-day rule the thing doing the
+# rationing rather than the floor.
+#
+# MATCH_QUOTA_COST_EST = 150 used to sit here as "a full all-league match costs
+# roughly this much quota". Nothing read it: the quota check compares the live
+# `remaining` against DEFAULT_QUOTA_FLOOR and never against an estimate. A
+# number that reads as a measured cost while reaching nothing is the pattern
+# payouts.py labels rather than leaves lying around, and this one is not even a
+# record worth keeping -- the legacy Odds API path it described is superseded
+# by ParlayAPI.
 DEFAULT_QUOTA_FLOOR = 0
 
 

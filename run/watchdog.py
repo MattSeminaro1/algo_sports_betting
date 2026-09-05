@@ -30,7 +30,12 @@ from shared import notify
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
-LOGS = DATA / "logs"
+# `LOGS = DATA / "logs"` lived here and was read by nothing. It is a leftover
+# from when checks watched files: check_settlement's docstring records that
+# watching data/settled_legs.jsonl reported "Settlement 4.2 days stale" every
+# run while settlement was 7.8 hours old, because the SQLite migration had
+# superseded the file. Every check now asks the database. A path constant
+# pointing at the old world is an invitation to write that check again.
 TASK_NAME = "PrizePicks Daily 5PM CT"
 
 # Settlement grades yesterday's board, so a day plus a margin is normal and two

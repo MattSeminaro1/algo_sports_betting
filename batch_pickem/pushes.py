@@ -63,7 +63,14 @@ from batch_pickem.payouts import POWER_MULT, void_ladder
 
 # Smallest entry you can PLACE. Not the smallest an entry can become: voids can
 # reduce one below this, and it keeps playing rather than refunding.
-MIN_ENTRY_LEGS = 2
+#
+# UNREFERENCED, and kept as a record rather than deleted -- it is a real fact
+# about the product, and the docstring below cites it when explaining what
+# entry_multiplier_after_pushes used to do. It stopped being a rule on
+# 2026-08-26: the code branched on it to return 1.0 (a refund) whenever fewer
+# than two legs survived, which the captured full_payout_multipliers disproved.
+# Labelled so it cannot be mistaken for a threshold something still enforces.
+MIN_ENTRY_LEGS = 2  # unreferenced; see entry_multiplier_after_pushes
 
 
 # Stats that do NOT take integer values. Fantasy scores are built from weighted
