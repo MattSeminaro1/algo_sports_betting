@@ -641,6 +641,45 @@ def _measured_block() -> dict:
     return block
 
 
+CORR_TTL_S = 900.0
+_corr_cache: tuple = (None, 0.0)
+
+
+def _correlation_block() -> dict:
+    """What the archive says about legs moving together, and how much of it
+    survives a replication test.
+
+    Shown because the numbers change what an entry is worth, and because the
+    honest half -- that same-team stat-pair detail does NOT replicate -- is
+    exactly the half a builder is tempted to use.
+    """
+    global _corr_cache
+    block, at = _corr_cache
+    if block is not None and (time.time() - at) < CORR_TTL_S:
+        return block
+    try:
+        from shared import correlations
+        s = correlations.stats()
+        block = {
+            "lifts": s["lifts"], "pairs": s["pairs"],
+            "replicates": sorted(correlations.REPLICATES),
+            "top_pairs": [
+                dict(r) for r in db_rows(
+                    "SELECT rel, stat_a, stat_b, pairs, ROUND(lift,3) AS lift "
+                    "FROM correlations WHERE stat_a <> '*' AND pairs >= ? "
+                    "ORDER BY lift DESC LIMIT 8", (correlations.MIN_PAIRS,))],
+        }
+    except Exception as e:  # noqa: BLE001
+        block = {"error": f"{type(e).__name__}: {e}"}
+    _corr_cache = (block, time.time())
+    return block
+
+
+def db_rows(sql: str, args=()) -> list:
+    from shared import db
+    return db.connect().execute(sql, args).fetchall()
+
+
 def _scan_recommendations(top: int = 25) -> dict:
     """Today's board legs the books think clear the per-leg bar.
 
@@ -724,11 +763,19 @@ def _scan_recommendations(top: int = 25) -> dict:
             f"50% -- three 50% legs at 6x return 0.75. "
             f"Excluded: {unpriceable:,} demon/goblin (multiplier is not in the "
             f"feed, so EV is not computable) and {thin:,} single-book quotes."),
-        "slips": _best_slips(clears),
+        # Built from the best legs available, NOT only from those clearing the
+        # bar. On a night when nothing clears -- which is most nights -- an
+        # empty card says "no data" when the truth is "here is the best
+        # possible entry and it loses 23%". The EV field carries that.
+        "slips": _best_slips(rows[:16]),
         "slips_note": (
-            "Legs from different games, so the joint is not inflated by "
-            "same-game correlation. EV assumes independence; pooled lifts "
-            "measured ~1.2x, which does not close a 25% gap."),
+            "Two shapes per size. `spread` is one leg per team, which the "
+            "archive measures as genuinely independent (opponent lift 0.996). "
+            "`stacked` puts n-1 legs on one team, where the measured lift is "
+            "1.064 per pair -- correlation RAISES the joint for an "
+            "all-must-hit entry, and also raises variance the payout does not "
+            "pay for."),
+        "correlations": _correlation_block(),
         "measured": _measured_block(),
     }
     _recs_cache = (sig, res, time.time())
@@ -736,36 +783,80 @@ def _scan_recommendations(top: int = 25) -> dict:
 
 
 def _best_slips(clears: list[dict], sizes=(2, 3)) -> list[dict]:
-    """Greedy best entry per size, one leg per game.
+    """Best entry per size, spread across teams and stacked on one.
 
-    One leg per game because same-game legs are correlated: stacking them
-    multiplies exposure while the independent-EV arithmetic below quietly
-    stops applying.
+    TWO CANDIDATES PER SIZE, because correlation cuts both ways and the
+    archive now says by how much:
+
+      spread   one leg per team. Measured opponent lift is 0.996, so these
+               really are independent and the plain product is right.
+      stacked  same-team legs. Measured lift 1.064 per pair, which RAISES the
+               joint for an all-must-hit entry -- every leg has to land, and
+               teammates land together when the team scores.
+
+    The stacked version is not automatically better: it buys joint probability
+    with variance the payout does not compensate, and PrizePicks requires two
+    teams anyway. Both are offered with their EV so the trade is visible
+    instead of assumed.
     """
     from batch_pickem.payouts import entry_multiplier
+    from shared import correlations
 
     out = []
     for n in sizes:
-        picked, seen = [], set()
-        for r in clears:
-            key = (r["league"], r["team"])
-            if key in seen:
-                continue
-            seen.add(key)
-            picked.append(r)
-            if len(picked) == n:
-                break
-        if len(picked) < n:
-            continue
         mult = entry_multiplier(n, 0)
         if not mult:
             continue
-        joint = 1.0
-        for r in picked:
-            joint *= r["prob"]
-        out.append({"n_legs": n, "mult": mult, "joint": joint,
-                    "ev": mult * joint - 1, "legs": picked})
+        for shape, legs in (("spread", _pick_spread(clears, n)),
+                            ("stacked", _pick_stacked(clears, n))):
+            if len(legs) < n:
+                continue
+            j = correlations.joint(legs)
+            cand = {"n_legs": n, "shape": shape, "mult": mult,
+                    "joint": j["joint"], "independent": j["independent"],
+                    "boost": j["boost"], "correlated_pairs": j["pairs"],
+                    "ev": mult * j["joint"] - 1,
+                    "ev_independent": mult * j["independent"] - 1,
+                    "legs": legs}
+            out.append(cand)
+    # Best first, and a shape that is strictly worse than its sibling still
+    # appears -- seeing that stacking gained 7 points of EV and cost nothing
+    # is the point of showing both.
+    out.sort(key=lambda c: -c["ev"])
     return out
+
+
+def _pick_spread(clears: list[dict], n: int) -> list[dict]:
+    """Highest-edge legs, at most one per team: uncorrelated by construction."""
+    picked, seen = [], set()
+    for r in clears:
+        key = (r["league"], r["team"])
+        if key in seen:
+            continue
+        seen.add(key)
+        picked.append(r)
+        if len(picked) == n:
+            break
+    return picked
+
+
+def _pick_stacked(clears: list[dict], n: int) -> list[dict]:
+    """The best n-1 legs from one team, plus the best leg from another.
+
+    PrizePicks requires at least two teams, so a pure stack is not placeable;
+    this is the most correlated entry the rules allow.
+    """
+    by_team: dict = {}
+    for r in clears:
+        by_team.setdefault((r["league"], r["team"]), []).append(r)
+    best_team = max(by_team.values(), key=len, default=[])
+    if len(best_team) < n - 1:
+        return []
+    stack = best_team[:n - 1]
+    key = (stack[0]["league"], stack[0]["team"])
+    other = next((r for r in clears
+                  if (r["league"], r["team"]) != key), None)
+    return stack + [other] if other else []
 
 
 HEALTH_TTL_S = 30.0

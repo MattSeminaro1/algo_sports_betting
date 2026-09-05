@@ -172,6 +172,14 @@ def run(days: int = 1, date: str | None = None, dry_run: bool = False,
         # than 36h on every run, so a leg not captured before the next scrape
         # is gone from the record until a backfill re-derives it from raw.
         captured = 0 if dry_run else outcomestore.materialize_graded()
+        # Correlation is measured FROM the graded archive, so it is only as
+        # current as the last capture. Refreshed here rather than on a
+        # schedule of its own, because the two can never then disagree about
+        # which slates they have seen.
+        if not dry_run and captured:
+            from shared import correlations
+            correlations.refresh(by_stat=True)
+            correlations.refresh(by_stat=False)
         s = outcomestore.stats()
         # `disputed` is the number worth watching over time: two independent
         # feeds disagreeing about one stat means a parser is broken, and it is

@@ -1,0 +1,225 @@
+"""Correlation measured from the archive, and the replication test that
+decides how much of it may be used.
+
+This project already paid for the lesson once: pair-SPECIFIC lifts have a
+split-half r of 0.027 and using their magnitude is how you talk yourself into
+a bet. The measurement here is at a coarser resolution, and the tests exist to
+keep the coarseness honest -- if same_team stat-pair detail ever starts being
+used without passing a replication test, one of these fails.
+"""
+
+import pytest
+
+from prediction import pickem_ui as ui
+from shared import correlations as C
+from shared import boardstore, db, identity, outcomestore
+
+MLB = "MLB"
+PITCH = "2026-09-03T23:40:00Z"
+
+
+def _leg(pid, player, team, stat, hit, game="g1"):
+    """One graded leg, written straight into the archive."""
+    con = db.connect()
+    with db.write_lock:
+        con.execute(
+            "INSERT OR REPLACE INTO graded_legs VALUES"
+            "(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (pid, game, f"mlb:{player}", stat.lower(), MLB, player, team,
+             stat, 0.5, "standard", 1.0 if hit else 0.0, "mlb_statsapi",
+             1 if hit else 0, 0, PITCH, "2026-09-03", 1.0, 1.0))
+        con.commit()
+
+
+class TestRelationship:
+    def test_same_player_beats_same_team(self):
+        a = {"player_id": "p1", "player": "A", "team": "CHC"}
+        b = {"player_id": "p1", "player": "A", "team": "CHC"}
+        assert C.relationship(a, b) == "same_player"
+
+    def test_teammates(self):
+        assert C.relationship({"player": "A", "team": "CHC"},
+                              {"player": "B", "team": "CHC"}) == "same_team"
+
+    def test_opponents(self):
+        assert C.relationship({"player": "A", "team": "CHC"},
+                              {"player": "B", "team": "MIA"}) == "opponent"
+
+
+class TestLift:
+    def test_an_unmeasured_relationship_is_independent(self):
+        """Never invent correlation. Absent evidence means 1.0."""
+        assert C.lift("same_team") == 1.0
+
+    def test_a_measured_lift_is_returned(self):
+        con = db.connect()
+        with db.write_lock:
+            con.execute("INSERT INTO correlations VALUES"
+                        "('same_team','*','*',9999,0.3,0.3,0.11,1.22,0)")
+            con.commit()
+        assert C.lift("same_team") == 1.22
+
+    def test_a_lift_near_one_is_treated_as_independence(self):
+        """1.004 is not a correction, it is false precision -- and applying it
+        invites reading any deviation as signal."""
+        con = db.connect()
+        with db.write_lock:
+            con.execute("INSERT INTO correlations VALUES"
+                        "('opponent','*','*',9999,0.3,0.3,0.09,1.004,0)")
+            con.commit()
+        assert C.lift("opponent") == 1.0
+
+
+class TestStatPairResolution:
+    """Detail only where it replicates."""
+
+    def _store(self, rel, sa, sb, lift, pairs=5000):
+        con = db.connect()
+        lo, hi = sorted((sa, sb))
+        with db.write_lock:
+            con.execute("INSERT OR REPLACE INTO correlations VALUES"
+                        "(?,?,?,?,?,?,?,?,0)",
+                        (rel, lo, hi, pairs, 0.3, 0.3, 0.1, lift))
+            con.execute("INSERT OR REPLACE INTO correlations VALUES"
+                        "(?,'*','*',999999,0.3,0.3,0.1,?,0)", (rel, 1.05))
+            con.commit()
+
+    def test_same_player_uses_the_stat_pair(self):
+        """r = 0.97: a player's hits and total bases are the same event
+        counted twice, which is why it replicates."""
+        self._store("same_player", "Home Runs", "RBIs", 3.5)
+        assert C.lift_for("same_player", "Home Runs", "RBIs") == 3.5
+
+    def test_the_lookup_is_order_free(self):
+        self._store("same_player", "Home Runs", "RBIs", 3.5)
+        assert C.lift_for("same_player", "RBIs", "Home Runs") == 3.5
+
+    def test_same_team_ignores_stat_pair_detail(self):
+        """r = 0.22. 'Hits x Runs = 1.22' looks like structure and does not
+        survive to the next three slates."""
+        self._store("same_team", "Hits", "Runs", 1.44)
+        assert C.lift_for("same_team", "Hits", "Runs") == 1.05
+
+    def test_a_thin_stat_pair_falls_back(self):
+        self._store("same_player", "Hits", "Walks", 9.0, pairs=3)
+        assert C.lift_for("same_player", "Hits", "Walks") == 1.05
+
+    def test_same_team_is_not_in_the_replicating_set(self):
+        assert "same_team" not in C.REPLICATES
+        assert "same_player" in C.REPLICATES
+
+
+class TestJoint:
+    def _lift(self, rel, value):
+        con = db.connect()
+        with db.write_lock:
+            con.execute("INSERT OR REPLACE INTO correlations VALUES"
+                        "(?,'*','*',999999,0.3,0.3,0.1,?,0)", (rel, value))
+            con.commit()
+
+    def test_independent_legs_multiply(self):
+        legs = [{"player": "A", "team": "CHC", "prob": 0.5},
+                {"player": "B", "team": "MIA", "prob": 0.5}]
+        assert C.joint(legs)["joint"] == pytest.approx(0.25)
+
+    def test_correlated_legs_raise_the_joint(self):
+        """Every leg must hit, so positive correlation HELPS an all-must-hit
+        entry: teammates clear together when the team scores."""
+        self._lift("same_team", 1.2)
+        legs = [{"player": "A", "team": "CHC", "prob": 0.5},
+                {"player": "B", "team": "CHC", "prob": 0.5}]
+        j = C.joint(legs)
+        assert j["independent"] == pytest.approx(0.25)
+        assert j["joint"] == pytest.approx(0.30)
+
+    def test_the_boost_is_capped(self):
+        """A pairwise product overstates the true multi-way joint, and the
+        error grows with entry size. A builder that overstates its own joint is
+        talking itself into a bet."""
+        self._lift("same_team", 3.0)
+        legs = [{"player": c, "team": "CHC", "prob": 0.6} for c in "ABC"]
+        assert C.joint(legs)["boost"] == C.MAX_LIFT_BOOST
+
+    def test_it_never_exceeds_certainty(self):
+        self._lift("same_team", 3.0)
+        legs = [{"player": "A", "team": "CHC", "prob": 0.95},
+                {"player": "B", "team": "CHC", "prob": 0.95}]
+        assert C.joint(legs)["joint"] <= 1.0
+
+    def test_correlated_pairs_are_named(self):
+        self._lift("same_team", 1.2)
+        legs = [{"player": "A", "team": "CHC", "prob": 0.5},
+                {"player": "B", "team": "CHC", "prob": 0.5}]
+        pairs = C.joint(legs)["pairs"]
+        assert len(pairs) == 1 and pairs[0]["rel"] == "same_team"
+
+    def test_a_single_leg_has_no_pairs(self):
+        assert C.joint([{"player": "A", "prob": 0.5}])["pairs"] == []
+
+
+class TestSplitHalf:
+    def test_it_reports_per_relationship(self):
+        """The pooled number is a trap: same_player pairs sit near 1.5 in both
+        halves and opponent pairs near 1.0, so the ordering correlates
+        beautifully while saying nothing about any individual pair."""
+        out = C.split_half_r()
+        assert "by_rel" in out or "why" in out
+
+    def test_too_few_dates_refuses(self):
+        _leg("1", "A", "CHC", "Hits", True)
+        out = C.split_half_r()
+        assert out.get("r", None) is None
+
+
+class TestSlipShapes:
+    """The recommendation engine offering both, with the trade visible."""
+
+    def _legs(self):
+        return [
+            {"player": "A", "team": "NYM", "league": MLB, "prob": 0.60,
+             "stat": "Hits", "line": 0.5, "side": "over", "edge": 0.05},
+            {"player": "B", "team": "NYM", "league": MLB, "prob": 0.59,
+             "stat": "Hits", "line": 0.5, "side": "over", "edge": 0.04},
+            {"player": "C", "team": "CHC", "league": MLB, "prob": 0.58,
+             "stat": "Hits", "line": 0.5, "side": "over", "edge": 0.03},
+            {"player": "D", "team": "MIA", "league": MLB, "prob": 0.57,
+             "stat": "Hits", "line": 0.5, "side": "over", "edge": 0.02},
+        ]
+
+    def test_spread_takes_one_leg_per_team(self):
+        picked = ui._pick_spread(self._legs(), 3)
+        assert len({l["team"] for l in picked}) == 3
+
+    def test_stacked_takes_two_from_one_team(self):
+        """Plus one from another, because PrizePicks requires two teams -- a
+        pure stack is not placeable."""
+        picked = ui._pick_stacked(self._legs(), 3)
+        teams = [l["team"] for l in picked]
+        assert teams.count("NYM") == 2
+        assert len(set(teams)) == 2
+
+    def test_both_shapes_are_offered(self):
+        shapes = {s["shape"] for s in ui._best_slips(self._legs(), sizes=(3,))}
+        assert shapes == {"spread", "stacked"}
+
+    def test_stacking_raises_ev_when_correlation_is_measured(self):
+        con = db.connect()
+        with db.write_lock:
+            con.execute("INSERT OR REPLACE INTO correlations VALUES"
+                        "('same_team','*','*',999999,0.3,0.3,0.1,1.2,0)")
+            con.commit()
+        slips = {s["shape"]: s for s in
+                 ui._best_slips(self._legs(), sizes=(3,))}
+        assert slips["stacked"]["ev"] > slips["stacked"]["ev_independent"]
+        assert slips["stacked"]["boost"] > 1.0
+        assert slips["spread"]["boost"] == 1.0
+
+    def test_the_independent_ev_is_kept_alongside(self):
+        """So the reader can see what correlation is worth, rather than being
+        handed one number and asked to trust it."""
+        for s in ui._best_slips(self._legs(), sizes=(3,)):
+            assert "ev_independent" in s and "ev" in s
+
+    def test_results_are_ranked_best_first(self):
+        evs = [s["ev"] for s in ui._best_slips(self._legs(), sizes=(2, 3))]
+        assert evs == sorted(evs, reverse=True)

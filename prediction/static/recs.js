@@ -11,6 +11,13 @@
 // evidence that this board has historically paid -26%. The page shows the
 // second first, on purpose.
 
+// Result text is player names and stat labels from a feed; escaping is not
+// optional just because the feed is usually well behaved.
+function esc(s){
+  return String(s==null?"":s).replace(/[&<>"']/g, c => ({
+    "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"
+  }[c]));
+}
 function card(title, inner, note){
   return `<div class="card"><div class="k" style="margin-bottom:10px">${title}</div>`
        + inner + (note ? `<div class="note">${note}</div>` : "") + `</div>`;
@@ -78,18 +85,58 @@ function render(d){
       : `<div class="empty">nothing clears the bar right now</div>`,
     d.singles_note || "");
 
+  // --- what the archive says about legs moving together ---
+  const c = d.correlations || {};
+  if(c.lifts){
+    const rows = Object.entries(c.lifts).map(([rel, v]) => {
+      const rep = (c.replicates||[]).includes(rel);
+      const n = (c.pairs||{})[rel];
+      return `<tr><td><b>${esc(rel)}</b>
+          <div class="note">${rep
+            ? "stat-pair detail replicates, and is used"
+            : "pooled value only &mdash; per-stat detail did not replicate"}</div></td>
+        <td class="num ${v>1.02?'good':(v<0.98?'bad':'dim')}">${v.toFixed(3)}</td>
+        <td class="num dim">${n?n.toLocaleString():"&mdash;"}</td></tr>`;
+    }).join("");
+    h += card("How legs move together",
+      `<table><thead><tr><th>relationship</th><th class="num">lift</th>
+       <th class="num">pairs</th></tr></thead><tbody>${rows}</tbody></table>`
+      + ((c.top_pairs||[]).length
+         ? `<div class="note" style="margin-top:10px">Strongest measured stat
+            pairs: ` + c.top_pairs.slice(0,4).map(p =>
+              `${esc(p.stat_a)}&times;${esc(p.stat_b)} ${p.lift}`).join(", ")
+            + `</div>`
+         : ""),
+      "Lift is P(both hit) / P(a)P(b). Above 1 they clear together more often "
+      + "than chance, which <b>raises</b> the joint for an all-must-hit entry. "
+      + "Measured from the graded archive, pooled by relationship because "
+      + "player-pair lifts do not replicate here (split-half r = 0.027).");
+  }
+
   const slips = d.slips || [];
   h += card("Best entries available",
     slips.length
-      ? slips.map(s => `<div style="margin-bottom:14px">
-          <b>${s.n_legs}-pick</b> · pays ${s.mult?.toFixed(1)}x ·
-          joint ${pct(s.joint)} ·
+      ? slips.map(s => {
+          const gain = s.ev - s.ev_independent;
+          return `<div style="margin-bottom:14px">
+          <b>${s.n_legs}-pick</b>
+          <span class="pill">${esc(s.shape||"")}</span> ·
+          pays ${s.mult?.toFixed(1)}x · joint ${pct(s.joint)} ·
           EV <span class="${s.ev>0?'good':'bad'}">${sgn(s.ev)}</span>
+          ${Math.abs(gain) > 0.001
+            ? `<span class="note">(${sgn(s.ev_independent)} if the legs were
+               independent, ${gain>0?"+":""}${(gain*100).toFixed(1)}pt from
+               correlation)</span>` : ""}
           <div class="note">${(s.legs||[]).map(l =>
             `${l.player} ${l.side==="under"?"LESS":"MORE"} ${l.line} ${l.stat}`
           ).join(" · ")}</div>
-        </div>`).join("")
-      : `<div class="empty">no entry clears the payout bar</div>`,
+          ${(s.correlated_pairs||[]).length
+            ? `<div class="note dim">correlated: ` + s.correlated_pairs.map(p =>
+                `${esc(p.a)}&times;${esc(p.b)} ${p.rel} ${p.lift}`).join(", ")
+              + `</div>` : ""}
+        </div>`;
+        }).join("")
+      : `<div class="empty">nothing priceable on the board</div>`,
     d.slips_note || "");
 
   root.innerHTML = h;

@@ -49,15 +49,18 @@ class TestLegBar:
 
 
 class TestBestSlips:
-    def test_it_takes_one_leg_per_team(self):
-        """Same-game legs are correlated, so the independent-EV arithmetic
-        quietly stops applying while the number still renders."""
+    def test_the_spread_shape_takes_one_leg_per_team(self):
+        """Correlation used to be AVOIDED here, because the independent-EV
+        arithmetic quietly stops applying to same-team legs. It is now
+        measured instead (shared/correlations.py), so both shapes are offered
+        -- but `spread` is still the one where independence holds, and the
+        archive agrees: opponent lift 0.996."""
         legs = [_leg("A", "CHC", 0.60), _leg("B", "CHC", 0.59),
                 _leg("C", "MIA", 0.58)]
-        slips = ui._best_slips(legs, sizes=(2,))
-        assert len(slips) == 1
-        teams = {l["team"] for l in slips[0]["legs"]}
+        slips = {s["shape"]: s for s in ui._best_slips(legs, sizes=(2,))}
+        teams = {l["team"] for l in slips["spread"]["legs"]}
         assert len(teams) == 2
+        assert slips["spread"]["boost"] == 1.0
 
     def test_it_returns_nothing_when_teams_run_out(self):
         legs = [_leg("A", "CHC", 0.60), _leg("B", "CHC", 0.59)]
