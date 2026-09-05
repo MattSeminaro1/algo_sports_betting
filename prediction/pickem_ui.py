@@ -2598,6 +2598,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         "leg_gap": accountstore.missing_legs(),
                         # How the betting behaved, as opposed to how it did.
                         "behavior": behavior.summary(),
+                        # The account balance after every ledger row -- the
+                        # only bankroll record that is not an inference.
+                        "credit": accountstore.credit_stats(),
+                        "credit_series": accountstore.credit_series(300),
                     },
                     "ranges": [{"key": k, "label": accountstore.RANGE_LABELS[k]}
                                for k in accountstore.RANGES],

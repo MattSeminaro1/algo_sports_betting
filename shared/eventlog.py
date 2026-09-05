@@ -33,6 +33,7 @@ import datetime
 import gzip
 import heapq
 import json
+import time
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 
@@ -184,6 +185,43 @@ def replay(root: Path | None = None, days: Iterable[str] | None = None,
         if end_ts is not None and env.ingest_ts > end_ts:
             break
         yield env
+
+
+def venue_freshness(root: Path | None = None) -> list[dict]:
+    """Seconds since each stream VENUE last wrote, newest first.
+
+    This is what a stream's health actually is. A stream fails by going
+    silent, and it writes no row to `runs` -- it never finishes, so there is
+    nothing to log and a jobs table cannot show it.
+
+    The dashboard measured `quotes` instead and called that "the stream's
+    heartbeat". Wrong on both counts: `quotes` is written by an ON-DEMAND odds
+    fetch from the UI, not by any stream, and the real streams live here. At
+    the time that panel would have read "silent for 17 hours", kalshi_weather
+    and nws had both written 36 seconds earlier.
+
+    Per venue, not pooled, because they fail independently -- parlayapi has
+    been quiet for two days while the other two are live, and a single
+    "stream age" would report whichever was freshest and hide it.
+    """
+    base = root or EVENTS_DIR
+    if not base.exists():
+        return []
+    now = time.time()
+    newest: dict[str, float] = {}
+    sizes: dict[str, int] = {}
+    for p in base.glob("date=*/venue=*/*"):
+        if not p.is_file():
+            continue
+        venue = p.parent.name.split("=", 1)[-1]
+        st = p.stat()
+        if st.st_mtime > newest.get(venue, 0.0):
+            newest[venue] = st.st_mtime
+        sizes[venue] = sizes.get(venue, 0) + st.st_size
+    return sorted(
+        ({"venue": v, "age_s": now - m, "age_h": (now - m) / 3600.0,
+          "bytes": sizes.get(v, 0)} for v, m in newest.items()),
+        key=lambda d: d["age_s"])
 
 
 def stats(root: Path | None = None) -> dict:

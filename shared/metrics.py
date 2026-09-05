@@ -76,11 +76,14 @@ SAMPLES: dict[str, str] = {
         "FROM closing_lines",
     "entries_age_h":
         "SELECT (strftime('%s','now') - MAX(ingest_ts)) / 3600.0 FROM entries",
-    # THE STREAM'S OWN HEARTBEAT. A stream fails by going SILENT, not by
-    # exiting -- it writes no row to `runs`, so it cannot appear beside the
-    # batch jobs and its death is invisible on a jobs table. Book quotes are
-    # what it writes, so their age is what says whether it is alive.
-    "quotes_age_h":
+    # NOT a stream heartbeat, despite an earlier comment here saying so.
+    # `quotes` is written by an ON-DEMAND odds fetch from the UI's scan path
+    # (pickem_ui -> quotestore.upsert), so its age says when someone last
+    # loaded recommendations. Useful, but it sat under a Grafana panel titled
+    # "the stream's heartbeat" reading 17 hours stale while two real streams
+    # were writing every few seconds. The streams are sampled separately
+    # below, from the event log.
+    "odds_fetch_age_h":
         "SELECT (strftime('%s','now') - MAX(ingest_ts)) / 3600.0 FROM quotes",
     # Is the model measurable yet? Every count above says the pipeline is
     # alive; none of them say whether anything it produces is any good. This
@@ -145,6 +148,25 @@ def sample_all(ts: float | None = None) -> dict:
         if row is None or row[0] is None:
             continue
         out[name] = float(row[0])
+
+    # The streams, which are NOT in SQLite. The event log is hive-partitioned
+    # JSONL on disk, so a stream's only health signal cannot be sampled by a
+    # query -- and Grafana reads SQLite, so without this the dashboards can
+    # never show whether a stream is alive. One series per venue because they
+    # fail independently: parlayapi has been quiet for two days while
+    # kalshi_weather and nws write every few seconds, and a single pooled
+    # "stream age" would report the freshest and hide the dead one.
+    try:
+        from shared import eventlog
+
+        live = 0
+        for v in eventlog.venue_freshness():
+            out[f"stream_age_h.{v['venue']}"] = v["age_h"]
+            live += v["age_h"] <= STREAM_LIVE_MAX_H
+        out["streams_live"] = float(live)
+    except Exception:  # noqa: BLE001 -- one bad venue must not cost the sweep
+        pass
+
     if out:
         try:
             with db.write_lock:
@@ -175,6 +197,11 @@ def latest() -> dict:
 # not moved in two days, and saying so anyway produces an alarm that fires on
 # every fresh install -- which is how people learn to ignore alarms.
 MIN_SPAN_FRACTION = 0.8
+
+# A stream quiet for longer than this is not streaming, whatever its process
+# list says. One hour is generous for feeds that normally write every few
+# seconds; it is set to catch a dead feed rather than a slow minute.
+STREAM_LIVE_MAX_H = 1.0
 
 
 def flatlined(name: str, hours: float = 48.0) -> bool:

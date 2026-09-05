@@ -348,6 +348,33 @@ function insights(ins){
        stats was quoted in full. That is three pairs — a lead, not a rule.`);
   }
 
+  // ---- the real bankroll, not an inference from deposit counting ----
+  const cr = ins.credit || {}, crs = ins.credit_series || [];
+  if(cr.n){
+    // Balance, not P&L, so the y-axis floor is a true zero and the
+    // zero-touches are visible as the thing they are.
+    const pts = crs.map(p => p.credit_at_time_cents);
+    h += card("Account balance, every ledger row",
+      spark(crs.map(p => ({cum_cents: p.credit_at_time_cents})))
+      + `<div class="grid" style="margin-top:10px">`
+      + kv("now", money(cr.current_cents))
+      + kv("peak", money(cr.peak_cents))
+      + kv("average", money(Math.round(cr.mean_cents)))
+      + kv("hit $0", `${cr.times_at_zero}×`,
+           cr.share_at_zero > 0.2 ? "warn" : "")
+      + kv("rows", cr.n)
+      + `</div>`,
+      `PrizePicks records the balance on every transaction, so this is the one
+       bankroll figure that is measured rather than inferred — and it
+       reconciles: the balance falls by exactly the stake on every entry.
+       <b>${esc(cr.why||"")}</b>, which is what the ${
+         (ins.behavior&&ins.behavior.funding&&ins.behavior.funding.n)||0}
+       deposits are: the account is not a bankroll being managed, it is topped
+       up to fund the next entry. A fractional-bankroll staking rule needs a
+       balance that survives between bets.`,
+      cr.share_at_zero > 0.2 ? "warn" : "");
+  }
+
   // ---- how the betting behaved, as opposed to how it did ----
   const bh = ins.behavior || {};
   if(bh.funding && bh.funding.n){

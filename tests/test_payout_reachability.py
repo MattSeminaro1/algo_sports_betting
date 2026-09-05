@@ -29,8 +29,24 @@ ROOT_PACKAGES = ("shared", "run", "prediction", "batch_pickem")
 
 
 def importers_of(module_suffix: str) -> set[str]:
-    """Modules whose SOURCE mentions importing the given module."""
+    """Modules whose SOURCE mentions importing the given module.
+
+    Matched on WORD BOUNDARIES. Plain substrings were wrong in a way that took
+    a new module to expose: `import ev` is a substring of `import eventlog`,
+    so adding `from shared import eventlog` anywhere made this report that the
+    flex-aware pricer had become reachable. A guard that fires on an unrelated
+    change is a guard people start ignoring.
+    """
     import pathlib
+    import re
+
+    m = re.escape(module_suffix)
+    pattern = re.compile(
+        rf"(?:^|\s)import\s+{m}\b"          # import ev
+        rf"|from\s+\w+\.{m}\s+import\b"     # from batch_pickem.ev import ...
+        rf"|from\s+\.{m}\s+import\b"        # from .ev import ...
+        rf"|import\s+[\w.]*[,\s]{m}\b",     # from shared import a, ev
+        re.M)
 
     root = pathlib.Path(__file__).resolve().parents[1]
     found = set()
@@ -39,14 +55,26 @@ def importers_of(module_suffix: str) -> set[str]:
             if path.stem == module_suffix:
                 continue
             src = path.read_text(encoding="utf-8", errors="ignore")
-            if (f"import {module_suffix}" in src
-                    or f"from {pkg}.{module_suffix}" in src
-                    or f".{module_suffix} import" in src):
+            if pattern.search(src):
                 found.add(f"{pkg}.{path.stem}")
     return found
 
 
 # ------------------------------------------------------------- reachability
+
+def test_the_matcher_does_not_fire_on_a_longer_name():
+    """`import ev` is a substring of `import eventlog`.
+
+    This exact false positive fired the moment shared/metrics.py gained
+    `from shared import eventlog`, reporting that the dead flex pricer had
+    become reachable. The guard must answer for the module it was asked
+    about.
+    """
+    users = importers_of("ev")
+    assert "shared.metrics" not in users, (
+        "matched `import eventlog` as `import ev`")
+    assert "shared.eventlog" not in users
+
 
 def test_the_optimizer_is_still_unreached():
     """If this fails, someone built the next stage.

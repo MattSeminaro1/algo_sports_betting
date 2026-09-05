@@ -375,6 +375,36 @@ def check_calibration_coverage() -> Check:
               warn_only=True)
 
 
+def check_streams() -> Check:
+    """Is each event-log venue still writing?
+
+    Distinct from check_services, which probes PORTS. A stream can be bound
+    and accepting connections while producing nothing -- listening is not
+    working, and the port check would call that healthy.
+
+    Per venue because they fail independently: parlayapi went quiet for two
+    days while kalshi_weather and nws wrote every few seconds, and a pooled
+    age would have reported the freshest and hidden it.
+    """
+    try:
+        from shared import eventlog, metrics
+        venues = eventlog.venue_freshness()
+    except Exception as e:  # noqa: BLE001
+        return Check("streams", FAIL, f"{type(e).__name__}: {e}", "")
+    if not venues:
+        return Check("streams", WARN, "no event-log partitions yet",
+                     "nothing has streamed; start the collector")
+    quiet = [v for v in venues if v["age_h"] > metrics.STREAM_LIVE_MAX_H]
+    live = len(venues) - len(quiet)
+    detail = f"{live}/{len(venues)} writing within the hour"
+    if quiet:
+        detail += " -- quiet: " + ", ".join(
+            f"{v['venue']} {v['age_h']:.1f}h" for v in quiet)
+    return _c("streams", not quiet, detail,
+              "a quiet venue is a dead feed; restart its collector",
+              warn_only=True)
+
+
 def check_raw_snapshots() -> Check:
     """backfill re-reads these, and a better parser makes them worth MORE
     later -- game_id was only extracted from 2026-09-03. Losing them means the
@@ -604,7 +634,8 @@ CHECKS = (check_python, check_packages, check_locked_versions,
           check_playwright_browser, check_disk, check_timezone,
           check_config, check_private_key, check_chrome, check_browser_profile,
           check_database, check_archive, check_payout_table,
-          check_calibration_coverage, check_raw_snapshots, check_backup,
+          check_calibration_coverage, check_streams, check_raw_snapshots,
+          check_backup,
           check_scheduled_tasks, check_services, check_ui_is_current,
           check_git)
 

@@ -448,8 +448,8 @@
     {
       "id": 11,
       "type": "stat",
-      "title": "Quote age \u2014 the stream's heartbeat",
-      "description": "Hours since the last book quote landed. This is the stream's ONLY health signal in the database. Green under an hour; anything in hours means it is down or disconnected, whatever the process list says.",
+      "title": "Streams live",
+      "description": "Event-log venues that wrote within the hour. THIS is the stream count. An earlier version measured `quotes` and called it the stream heartbeat -- but quotes come from an on-demand odds fetch in the UI, not from any stream, so that panel read 17 hours stale while kalshi_weather and nws were writing every few seconds.",
       "gridPos": {
         "h": 4,
         "w": 6,
@@ -471,8 +471,97 @@
       },
       "fieldConfig": {
         "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              },
+              {
+                "color": "green",
+                "value": 2
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT value AS n FROM metrics WHERE name = 'streams_live' ORDER BY ts DESC LIMIT 1",
+          "queryText": "SELECT value AS n FROM metrics WHERE name = 'streams_live' ORDER BY ts DESC LIMIT 1",
+          "timeColumns": []
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "type": "table",
+      "title": "Each stream, and when it last wrote",
+      "description": "Per venue, because they fail INDEPENDENTLY: parlayapi has been quiet for two days while the other two are live. A single pooled 'stream age' would report the freshest and hide the dead one.",
+      "gridPos": {
+        "h": 4,
+        "w": 12,
+        "x": 6,
+        "y": 15
+      },
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "algo-sqlite"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "cellHeight": "sm"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT REPLACE(name, 'stream_age_h.', '') AS venue, ROUND(value, 3) AS age_h, datetime(ts, 'unixepoch', 'localtime') AS measured FROM metrics WHERE name LIKE 'stream_age_h.%' AND ts = (SELECT MAX(ts) FROM metrics WHERE name LIKE 'stream_age_h.%') ORDER BY age_h",
+          "queryText": "SELECT REPLACE(name, 'stream_age_h.', '') AS venue, ROUND(value, 3) AS age_h, datetime(ts, 'unixepoch', 'localtime') AS measured FROM metrics WHERE name LIKE 'stream_age_h.%' AND ts = (SELECT MAX(ts) FROM metrics WHERE name LIKE 'stream_age_h.%') ORDER BY age_h",
+          "timeColumns": []
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "type": "stat",
+      "title": "Odds fetch age",
+      "description": "Hours since a book quote landed. NOT a stream -- this is the UI's on-demand fetch, so it says when recommendations were last scanned. Kept because a stale one means the recs page is pricing off old books.",
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 18,
+        "y": 15
+      },
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "algo-sqlite"
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "graphMode": "none",
+        "textMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
           "unit": "h",
-          "decimals": 2,
+          "decimals": 1,
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -482,11 +571,11 @@
               },
               {
                 "color": "orange",
-                "value": 1
+                "value": 26
               },
               {
                 "color": "red",
-                "value": 6
+                "value": 48
               }
             ]
           }
@@ -504,7 +593,7 @@
       ]
     },
     {
-      "id": 12,
+      "id": 14,
       "type": "stat",
       "title": "Quotes stored",
       "description": "Total book quotes. Rising means the stream is feeding; flat means it is not, however healthy every batch job looks.",
@@ -553,7 +642,7 @@
       ]
     },
     {
-      "id": 13,
+      "id": 15,
       "type": "stat",
       "title": "Books seen (24h)",
       "description": "Distinct sportsbooks quoting in the last day. A stream that is up but reading one book is degraded, and the quote count alone would not show it.",
@@ -610,7 +699,7 @@
       ]
     },
     {
-      "id": 14,
+      "id": 16,
       "type": "stat",
       "title": "Players quoted (24h)",
       "description": "Breadth of the feed. Falling with a healthy quote count means coverage narrowed rather than the stream stopping.",
@@ -659,10 +748,10 @@
       ]
     },
     {
-      "id": 15,
+      "id": 17,
       "type": "timeseries",
-      "title": "Stream silence over time",
-      "description": "quotes_age_h should sit near zero and sawtooth. A rising line is the stream going quiet -- the failure mode a jobs table structurally cannot show, because a dead stream writes nothing at all.",
+      "title": "Stream silence, per venue",
+      "description": "Each venue should hug zero and sawtooth. A rising line is that feed going quiet -- the failure a jobs table structurally cannot show, because a dead stream writes nothing at all. One line per venue: pooled, the freshest feed hides every dead one behind it.",
       "gridPos": {
         "h": 9,
         "w": 12,
@@ -689,8 +778,8 @@
         {
           "refId": "A",
           "queryType": "time series",
-          "rawQueryText": "SELECT ts * 1000 AS time, value FROM metrics WHERE name = 'quotes_age_h' AND ts * 1000 >= $__from AND ts * 1000 <= $__to ORDER BY ts",
-          "queryText": "SELECT ts * 1000 AS time, value FROM metrics WHERE name = 'quotes_age_h' AND ts * 1000 >= $__from AND ts * 1000 <= $__to ORDER BY ts",
+          "rawQueryText": "SELECT ts * 1000 AS time, REPLACE(name, 'stream_age_h.', '') AS venue, value FROM metrics WHERE name LIKE 'stream_age_h.%' AND ts * 1000 >= $__from AND ts * 1000 <= $__to ORDER BY ts",
+          "queryText": "SELECT ts * 1000 AS time, REPLACE(name, 'stream_age_h.', '') AS venue, value FROM metrics WHERE name LIKE 'stream_age_h.%' AND ts * 1000 >= $__from AND ts * 1000 <= $__to ORDER BY ts",
           "timeColumns": [
             "time"
           ]
@@ -698,7 +787,7 @@
       ]
     },
     {
-      "id": 16,
+      "id": 18,
       "type": "table",
       "title": "Freshest quote per book",
       "description": "Which feeds are actually live. A book missing here is not being read, even while the stream reports itself up.",
@@ -730,7 +819,7 @@
       ]
     },
     {
-      "id": 17,
+      "id": 19,
       "type": "row",
       "title": "THE ARCHIVE \u2014 is it growing, and is it sound",
       "description": "Neither batch nor stream: the state both of them produce.",
@@ -744,7 +833,7 @@
       "panels": []
     },
     {
-      "id": 18,
+      "id": 20,
       "type": "stat",
       "title": "Graded legs",
       "description": "The number this project exists to produce. It went silently to zero for two days while every job reported ok -- a chart of it would have shown the cliff on day one.",
@@ -797,7 +886,7 @@
       ]
     },
     {
-      "id": 19,
+      "id": 21,
       "type": "stat",
       "title": "Database",
       "description": "Archive size on disk, in MB. It should climb steadily. A step down means a prune ran; a flat line means nothing is being written.",
@@ -847,7 +936,7 @@
       ]
     },
     {
-      "id": 20,
+      "id": 22,
       "type": "stat",
       "title": "Identity conflicts",
       "description": "Names the resolver refused to guess at. Each one is a board row that cannot be graded until it is settled by hand.",
@@ -900,7 +989,7 @@
       ]
     },
     {
-      "id": 21,
+      "id": 23,
       "type": "timeseries",
       "title": "Data freshness (hours)",
       "description": "Every age series together. Batch ages sawtooth on their cadence; the stream's should hug zero.",
@@ -939,7 +1028,7 @@
       ]
     },
     {
-      "id": 22,
+      "id": 24,
       "type": "table",
       "title": "Recent failures",
       "description": "The failure text itself, so a red count above becomes a cause without opening a log. Empty is the good state and is what it shows most days.",
@@ -971,7 +1060,7 @@
       ]
     },
     {
-      "id": 23,
+      "id": 25,
       "type": "table",
       "title": "Coverage per slate",
       "description": "Legs, games and players captured per slate date. Thin recent rows mean the scrape is missing the board rather than the board being small.",

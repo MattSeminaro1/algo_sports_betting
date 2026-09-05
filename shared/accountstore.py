@@ -137,7 +137,37 @@ CREATE TABLE IF NOT EXISTS transactions(
     created_at   TEXT,
     ts           REAL,      -- epoch, so range filters never parse a string
     raw          TEXT,
-    ingest_ts    REAL NOT NULL
+    ingest_ts    REAL NOT NULL,
+    -- THE ACCOUNT BALANCE AT THIS ROW, as PrizePicks recorded it. Present on
+    -- every payload and read by nothing until now.
+    --
+    -- This is the only true bankroll record there is. Everything else infers
+    -- one: behavior.funding() counts deposits and concludes "no persistent
+    -- bankroll", which is right but coarse. These 147 points show the actual
+    -- shape -- deposit, bet to zero, deposit again -- and they RECONCILE: the
+    -- balance falls by exactly the stake on every entry_placed.
+    credit_at_time_cents INTEGER,
+    -- Promo balance at the same instant. Zero on all 147 rows so far, which
+    -- is what proves a gifted entry is NOT free money -- see wager_is_gift.
+    promo_at_time_cents  INTEGER,
+    -- PrizePicks' own finer type: entry_placed, entry_won, entry_refunded,
+    -- entry_unsettled, cashout, deposit, withdrawal. `kind` collapses these
+    -- into money-direction buckets, which loses the distinction between a
+    -- refund and an unsettle.
+    txn_type     TEXT,
+    -- The wager's is_gift flag, carried up so it can be counted.
+    --
+    -- IT DOES NOT MEAN THE STAKE WAS FREE. The obvious reading -- a comped
+    -- entry, so its winnings are not really the bettor's performance -- is
+    -- wrong, and acting on it would have moved reported ROI from +22.1% to
+    -- +4.4% on a mistake. Checked against the balance walk: a gifted entry
+    -- placed on 2026-08-04 dropped credit by exactly its $10 stake, and the
+    -- promo balance is 0 on every row. The money was the bettor's. Whatever
+    -- the flag marks, it is not a funding source, so it MUST NOT be used to
+    -- adjust ROI without new evidence.
+    wager_is_gift INTEGER,
+    -- Promotion attached to the wager, when there is one (18 rows so far).
+    promotion_id TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_txn_ts ON transactions(ts);
 CREATE INDEX IF NOT EXISTS ix_txn_kind ON transactions(kind);
@@ -182,6 +212,12 @@ db.register(_SCHEMA)
 db.ensure_column("entries", "created_ts", "REAL")
 db.ensure_column("entries", "payout_ladder", "TEXT")
 db.ensure_column("entries", "source", "TEXT")
+for _col, _type in (("credit_at_time_cents", "INTEGER"),
+                    ("promo_at_time_cents", "INTEGER"),
+                    ("txn_type", "TEXT"),
+                    ("wager_is_gift", "INTEGER"),
+                    ("promotion_id", "TEXT")):
+    db.ensure_column("transactions", _col, _type)
 for _col, _type in (("pick_protection", "INTEGER"),
                     ("is_perfect_lineup", "INTEGER"),
                     ("promo_tag", "INTEGER"),
@@ -420,6 +456,95 @@ def backfill_from_raw() -> int:
     return len(vals)
 
 
+def backfill_transaction_fields() -> int:
+    """Fill the ledger columns from payloads already on disk.
+
+    Like backfill_from_raw for entries: no session, no network, nothing that
+    can be rate limited. Every field here was in `raw` the whole time.
+    """
+    con = db.connect()
+    rows = con.execute(
+        """SELECT txn_id, raw FROM transactions
+           WHERE raw IS NOT NULL AND txn_type IS NULL""").fetchall()
+    vals = []
+    for r in rows:
+        try:
+            d = json.loads(r["raw"])
+        except (ValueError, TypeError):
+            continue
+        a = d.get("attributes") or {}
+        obj = ((a.get("object") or {}).get("data") or {})
+        oa = obj.get("attributes") or {}
+        promo = ((obj.get("relationships") or {}).get("promotion") or {})
+        vals.append((
+            _int(a.get("credit_at_time_cents")),
+            _int(a.get("promo_at_time_cents")),
+            a.get("transaction_type"),
+            _flag(oa.get("is_gift")) if obj.get("type") == "new_wager" else None,
+            ((promo.get("data") or {}).get("id")),
+            r["txn_id"]))
+    if not vals:
+        return 0
+    with db.write_lock:
+        con.executemany(
+            """UPDATE transactions SET
+                 credit_at_time_cents = COALESCE(?, credit_at_time_cents),
+                 promo_at_time_cents  = COALESCE(?, promo_at_time_cents),
+                 txn_type             = COALESCE(?, txn_type),
+                 wager_is_gift        = COALESCE(?, wager_is_gift),
+                 promotion_id         = COALESCE(?, promotion_id)
+               WHERE txn_id = ?""", vals)
+        con.commit()
+    return len(vals)
+
+
+def credit_series(limit: int = 500) -> list[dict]:
+    """The account balance after each LEDGER row, oldest first.
+
+    Named `credit_` and not `balance_` because balance_series() already exists
+    further down this file and reads `account_snapshots` -- a different source
+    (periodic polls of the balance) at a different grain (whenever the poller
+    ran). Defining a second `balance_series` silently shadowed it: the later
+    definition won, and this one returned snapshot columns under ledger names.
+
+    The only bankroll record that is not an inference. behavior.funding()
+    counts deposits and concludes there is no persistent bankroll, which is
+    correct and coarse; this shows the shape -- deposit, bet down to zero,
+    deposit again -- and the zero-touches are the part worth seeing.
+
+    Reconciles: on every entry_placed the balance falls by exactly the stake,
+    which is what established that a gifted entry costs real money.
+    """
+    rows = db.connect().execute(
+        """SELECT created_at, ts, txn_type, kind, amount_cents,
+                  credit_at_time_cents, promo_at_time_cents, wager_is_gift
+           FROM transactions
+           WHERE credit_at_time_cents IS NOT NULL AND ts IS NOT NULL
+           ORDER BY ts DESC LIMIT ?""", (limit,)).fetchall()
+    return [dict(r) for r in reversed(rows)]
+
+
+def credit_stats() -> dict:
+    """What the credit series says, in numbers a page can lead with."""
+    pts = credit_series(limit=100000)
+    if not pts:
+        return {"n": 0}
+    bal = [p["credit_at_time_cents"] for p in pts]
+    zero = sum(1 for b in bal if b == 0)
+    return {
+        "n": len(pts), "current_cents": bal[-1],
+        "peak_cents": max(bal), "trough_cents": min(bal),
+        "mean_cents": sum(bal) / len(bal),
+        "times_at_zero": zero,
+        "share_at_zero": zero / len(bal),
+        "first": pts[0]["created_at"], "last": pts[-1]["created_at"],
+        # The number that says why there are 31 deposits: the account is not a
+        # bankroll being managed, it is topped up to fund the next entry.
+        "why": (f"balance hit exactly $0 on {zero} of {len(pts)} "
+                f"transactions ({zero / len(pts):.0%})"),
+    }
+
+
 def missing_legs() -> list[dict]:
     """Entries whose legs are named in `leg_ids` but absent from entry_legs.
 
@@ -648,8 +773,16 @@ def record_transactions(rows, now: float | None = None) -> int:
         return 0
     con = db.connect()
     with db.write_lock:
+        # Columns NAMED, not positional. `INSERT INTO transactions VALUES(...)`
+        # broke the moment the table gained the credit/txn_type columns, which
+        # is a schema change failing eighteen tests that have nothing to do
+        # with it. The new fields are filled by backfill_transaction_fields
+        # from `raw`, so this insert deliberately does not carry them.
         con.executemany(
-            """INSERT INTO transactions VALUES(?,?,?,?,?,?,?,?,?)
+            """INSERT INTO transactions(
+                 txn_id, kind, amount_cents, status, method, created_at, ts,
+                 raw, ingest_ts)
+               VALUES(?,?,?,?,?,?,?,?,?)
                ON CONFLICT(txn_id) DO UPDATE SET
                  kind=excluded.kind, amount_cents=excluded.amount_cents,
                  status=excluded.status, created_at=excluded.created_at,
