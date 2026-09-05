@@ -5,6 +5,9 @@
   2. FAIR-LINE CORRELATION PICKS -- for props with no sharp reference, assume
      PrizePicks priced each leg at 50% and rank same-team pairs purely by
      measured correlation lift (joint = 0.25 x lift). MLB only (needs logs).
+     Priced off payouts.POWER_MULT, like the other two sections: TOP PLAYS
+     ranks all three against each other, so a section with a payout table of
+     its own makes that ordering meaningless.
   3. PROMO / GOBLIN LINEUPS -- if flash-sale lines exist, build the highest-EV
      lineups around them. Goblin legs use payout-ratio-implied probabilities
      (2-pick w/ goblin pays 2x, 3-pick w/ one goblin pays 3.5x).
@@ -687,10 +690,17 @@ def section_fair_line_correlation(date: str, top: int = 10) -> str:
 def _format_fair_pairs_mlb(pairs, top, book_legs) -> str:
     flash = _flash_info()
 
+    # Both numbers DERIVED from the priced table rather than typed. They read
+    # "the standard 5x" and "Breakeven joint = 0.200" -- a statement about what
+    # PrizePicks pays that contradicted payouts.py, in the part of the report a
+    # reader trusts precisely because they are not re-deriving the EV.
+    mult = entry_multiplier(3, 0)
     lines = ["--- MLB (PA-adjusted, confirmed starters) ---",
              "    Same-team pairs need a 3rd leg from another team (2+ team rule);",
-             "    entries below are complete 3-picks at the standard 5x. Breakeven",
-             "    joint = 0.200; only play if the app displays >= the breakeven mult.\n"]
+             f"    entries below are complete 3-picks at the standard {mult:g}x. "
+             f"Breakeven",
+             f"    joint = {1.0 / mult:.3f}; only play if the app displays >= the "
+             f"breakeven mult.\n"]
     if not pairs:
         lines.append("  no qualifying pairs (need pooled lift > 1.05 for the "
                      "stat combo, on 25+ shared games for the pair)")
@@ -703,7 +713,7 @@ def _format_fair_pairs_mlb(pairs, top, book_legs) -> str:
             j3 = joint * best_third.prob
             src = "MODEL" if getattr(best_third, "source", "book") == "model" else ""
             completions.append((
-                j3 * 5.0 - 1.0, j3,
+                j3 * mult - 1.0, j3,
                 f"{src}{' ' if src else ''}{best_third.side.upper()} "
                 f"{best_third.player} ({best_third.team}) "
                 f"{best_third.stat} {best_third.line} p={best_third.prob:.3f}",
@@ -715,7 +725,7 @@ def _format_fair_pairs_mlb(pairs, top, book_legs) -> str:
         if flash and flash["team"] != a.team:
             j3 = joint * flash["prob"]
             completions.append((
-                j3 * 5.0 - 1.0, j3,
+                j3 * mult - 1.0, j3,
                 f"flash {flash['player']} {flash['stat']} -> {flash['line']} p={flash['prob']:.2f}",
                 True, flash["app"], flash["player"], flash["player"]))
         completions.sort(reverse=True, key=lambda c: c[0])
@@ -734,7 +744,7 @@ def _format_fair_pairs_mlb(pairs, top, book_legs) -> str:
             lines.append("      (no legal 3rd-team leg available to complete)")
         for ev, j3, desc, _weak, _app, _pl, _fp in completions:
             lines.append(f"      + {desc}\n"
-                         f"        => P(all 3)={j3:.3f}  EV@5x={ev:+.1%}  "
+                         f"        => P(all 3)={j3:.3f}  EV@{mult:g}x={ev:+.1%}  "
                          f"breakeven {1/j3:.2f}x")
         # structured play: best completion of this pair (+EV or not)
         if completions:
@@ -804,9 +814,11 @@ def section_provider_correlation(date: str) -> str:
                         _provider_desc_to_app(p.b_desc, dnp)]
             if p.kind == "opponents":
                 # tennis: opponents in one match -> a legal 2-pick on its own
-                ev2 = 3.0 * joint - 1.0
+                mult2 = entry_multiplier(2, 0)
+                ev2 = mult2 * joint - 1.0
                 lines.append(f"  lift {p.lift:.2f}x ({p.n} matches)  pair joint={joint:.3f}"
-                             f"{pair_note}  EV@3x={ev2:+.1%}  breakeven {1 / joint:.2f}x")
+                             f"{pair_note}  EV@{mult2:g}x={ev2:+.1%}  "
+                             f"breakeven {1 / joint:.2f}x")
                 lines.append(f"      {p.a_desc}")
                 lines.append(f"      {p.b_desc}")
                 if p.note:
@@ -817,9 +829,10 @@ def section_provider_correlation(date: str) -> str:
                     confidence="MED" if p.n >= 40 else "LOW", note=p.note))
                 continue
             # same-team pair -> complete with the best real 3rd-team edge leg
-            fair_ev = 5.0 * (joint * 0.5) - 1.0
+            mult3 = entry_multiplier(3, 0)
+            fair_ev = mult3 * (joint * 0.5) - 1.0
             lines.append(f"  lift {p.lift:.2f}x ({p.n} games)  pair joint={joint:.3f}"
-                         f"{pair_note}  (fair-third EV@5x {fair_ev:+.1%})")
+                         f"{pair_note}  (fair-third EV@{mult3:g}x {fair_ev:+.1%})")
             lines.append(f"      {p.a_desc}")
             lines.append(f"      {p.b_desc}")
             if p.note:
@@ -829,7 +842,7 @@ def section_provider_correlation(date: str) -> str:
             if done:
                 ev, j3, app = done
                 lines.append(f"      + {app}\n"
-                             f"        => P(all 3)={j3:.3f}  EV@5x={ev:+.1%}  "
+                             f"        => P(all 3)={j3:.3f}  EV@{mult3:g}x={ev:+.1%}  "
                              f"breakeven {1 / j3:.2f}x")
             else:
                 lines.append("      (no legal 3rd-team leg available to complete)")
@@ -1033,13 +1046,24 @@ def _third_is_weak(t) -> bool:
 
 
 def _complete_pair(section, pair_joint, sample_n, pair_app_legs, pair_players,
-                   pair_team, book_legs, flash, mult: float = 5.0):
+                   pair_team, book_legs, flash, mult: float | None = None):
     """Complete a same-team correlated pair with the best 3rd-team leg (a book
     edge leg or a flash), append the resulting 3-pick Play if +EV, and return
     (ev, j3, completion_app_leg) for the report -- or None if no legal 3rd.
 
     This is what the MLB fair-line section does; providers now use it too so a
-    strong WNBA/Dota pair isn't under-rated by assuming a coin-flip third."""
+    strong WNBA/Dota pair isn't under-rated by assuming a coin-flip third.
+
+    `mult` defaults to the PRICED TABLE, not to a literal. It was 5.0 -- a
+    number that appears nowhere in payouts.py, left from before POWER_MULT[3]
+    was corrected to 6.0 against a captured wager, and still visible in the
+    stale half of the IMPLIED_GOBLIN_PROB derivation ("fair 8x, pays 5x").
+    Sections 1 and 3 read the table, so the report was ranking Section 2's
+    entries against theirs on EVs computed from different payouts -- one unit
+    of joint apart, which is 17 to 25 points on a real 3-pick. Whether 6.0 is
+    the right number is payouts.py's question to answer once; it must not be
+    answered differently in three places."""
+    mult = entry_multiplier(3, 0) if mult is None else mult
     completions = []  # (ev, j3, app_leg, weak, comp_player, flash_player)
     third = next((t for t in book_legs
                   if _eligible_third(t, pair_team, pair_players)), None)
