@@ -155,7 +155,7 @@ class TestScheduledTasks:
         # checks that the DAILY JOBS are registered, and a service being down
         # is a different question with a different answer.
         services = {"algo - bridge", "algo - ui", "algo - agent daemon",
-                    "algo - explore"}
+                    "algo - explore", "algo - dashboards"}
         assert declared - services == set(doctor.EXPECTED_TASKS)
 
     def test_no_task_name_contains_a_colon(self):

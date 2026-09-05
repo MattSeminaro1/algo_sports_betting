@@ -811,11 +811,27 @@ def explore_url() -> str:
     URL with /explore appended -- same host, same certificate, already
     authenticated by Tailscale.
     """
+    return _proxied("/explore/board/graded_legs", 8790)
+
+
+def dashboards_url() -> str:
+    """Grafana, published at /grafana on the same hostname."""
+    return _proxied("/grafana/d/algo-pipeline", 3000)
+
+
+def _proxied(path: str, local_port: int) -> str:
+    """A link that works from wherever the UI was opened.
+
+    Off-box everything is one hostname and one certificate, with tailscale
+    serve routing by path. On the box there is no proxy in front of anything,
+    so the same service is a port on localhost. Getting this wrong ships a
+    button that opens a connection error -- which the first Datasette link did,
+    by pointing at <tailnet-host>:8790 where nothing was listening.
+    """
     base = (getattr(AUTH, "base_url", None) or "").rstrip("/") if AUTH else ""
     if base:
-        return f"{base}/explore/board/graded_legs"
-    # Opened directly on the box: the proxy is not in the path at all.
-    return "http://127.0.0.1:8790/explore/board/graded_legs"
+        return f"{base}{path}"
+    return f"http://127.0.0.1:{local_port}{path}"
 
 
 def _health() -> dict:
@@ -900,6 +916,7 @@ def _health() -> dict:
         "generated_at": time.time(),
         "host": __import__("socket").gethostname(),
         "explore_url": explore_url(),
+        "dashboards_url": dashboards_url(),
         "jobs": jobs,
         "streams": streams,
         "account": account,

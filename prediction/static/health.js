@@ -172,13 +172,16 @@ function render(d){
         <div class="note">refused rather than guessed</div></div>
     </div>
     <div class="qrow" style="margin-top:14px">
-      <a class="qbtn go" href="${esc(d.explore_url||'#')}" target="_blank"
+      <a class="qbtn go" href="${esc(d.dashboards_url||'#')}" target="_blank"
+         rel="noopener">Trends in Grafana &rarr;</a>
+      <a class="qbtn" href="${esc(d.explore_url||'#')}" target="_blank"
          rel="noopener">Explore in Datasette &rarr;</a>
     </div>`,
-    `host ${esc(d.host||"?")} &middot; Datasette is a separate service on 8790. `
-    + `It binds to localhost and ships no login of its own, so from a phone it `
-    + `needs <code>tailscale serve --bg --https=8443 http://127.0.0.1:8790</code> `
-    + `once. Not running? <code>Start-ScheduledTask -TaskName 'algo - explore'</code>`);
+    `host ${esc(d.host||"?")}. This page is a SNAPSHOT; Grafana is the same `
+    + `data over time, which is what shows a number that quietly stopped `
+    + `moving. Both are separate services published on this hostname at `
+    + `<code>/grafana</code> and <code>/explore</code>. Not running? `
+    + `<code>Start-ScheduledTask -TaskName 'algo - dashboards'</code>`);
 
   root.innerHTML = h;
 

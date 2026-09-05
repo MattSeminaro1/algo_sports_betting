@@ -111,11 +111,34 @@ Runs as a service (`algo - explore`). Point-and-click: facet by tier, league or
 date, filter without writing SQL, export CSV, and permalink any query. All the
 canned analyses above are there too, under **Queries**.
 
-To reach it from your phone (Datasette has no login of its own):
+### Trends — Grafana
 
 ```powershell
-tailscale serve --bg --https=8443 http://127.0.0.1:8790
+python -m run.dashboards          # http://127.0.0.1:3000
 ```
+
+Runs as a service (`algo - dashboards`). **`/health` shows you now; Grafana
+shows you the shape.** Archive growth, freshness sawtooths, job-duration drift,
+tier rates. This is where a number that quietly stopped moving becomes obvious.
+
+### Reaching both from your phone
+
+All three are published on one hostname, one certificate:
+
+```
+https://<your-box>.ts.net/           the UI
+https://<your-box>.ts.net/explore    Datasette
+https://<your-box>.ts.net/grafana    Grafana
+```
+
+Set up once each:
+
+```powershell
+python -m run.explore --setup-tailscale
+python -m run.dashboards --setup-tailscale
+```
+
+The **Health** page links to both, using whatever hostname you reached it on.
 
 ---
 

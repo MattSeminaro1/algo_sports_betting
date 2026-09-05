@@ -107,10 +107,43 @@ phone the way the rest of this box is reached:
 tailscale serve --bg --https=8443 http://127.0.0.1:8790
 ```
 
-`/health` did *not* move to a tool. Nothing off the shelf answers "did my
-Windows scheduled task run, and was it killed mid-flight", and Grafana would
-mean a SQLite datasource plugin plus another service to babysit on a box with
-one job.
+### Trends — Grafana
+
+```powershell
+python -m run.dashboards --install        # portable build + SQLite plugin
+python -m run.dashboards                  # http://127.0.0.1:3000
+python -m run.dashboards --setup-tailscale
+```
+
+Runs as `algo - dashboards`. `/health` is a **snapshot**; Grafana is the same
+data **over time**, which is what shows a number that quietly stopped moving.
+
+Reads `board.db` directly via `frser-sqlite-datasource` — no exporter, no
+scrape endpoint, no second database. Prometheus answers "dozens of services,
+millions of series"; here there is one box, one file and sixteen numbers.
+
+Dashboards are provisioned from [`deploy/grafana/`](../deploy/grafana), so they
+live in git, survive a reinstall and travel in the migration bundle. A
+dashboard clicked together in the UI exists only in Grafana's own database,
+which is in neither.
+
+Panels: archive growth, freshness with the watchdog's threshold drawn on it,
+job-duration drift, tier hit rates, coverage per slate, recent failures.
+
+**Two traps, both hit while wiring this up:**
+
+- `root_url` must be the **external** URL. Left as `%(protocol)s://%(domain)s`
+  it resolves to `http://localhost`, correct on the box and a redirect loop
+  through the proxy. It is read from `ui_base_url` in `config.local.json`.
+- `serve_from_sub_path` must be **`false`**, which is the opposite of what the
+  name suggests. `tailscale serve --set-path` *strips* the prefix, so Grafana
+  receives `/`; with it true, Grafana redirects `/` → `/grafana/`, Tailscale
+  strips again, and you get `/grafana/ → /grafana/` forever.
+
+### What did not move to a tool
+
+`/health` stays hand-written. Nothing off the shelf answers "did my Windows
+scheduled task run, and was it killed mid-flight."
 
 ---
 

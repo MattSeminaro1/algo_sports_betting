@@ -51,7 +51,14 @@ $Tasks = @(
   #   tailscale serve --bg --https=8443 http://127.0.0.1:8790
   @{ Name = "algo - explore"
      Args = "-m run.explore"
-     Desc = "Datasette on 8790: browse, facet, query and export the archive" }
+     Desc = "Datasette on 8790: browse, facet, query and export the archive" },
+  # Grafana on 3000, reading board.db directly through
+  # frser-sqlite-datasource. Portable build in .tools/ -- no admin, no Windows
+  # service. Dashboards are provisioned from deploy/grafana/, so they live in
+  # git rather than only in Grafana's own database.
+  @{ Name = "algo - dashboards"
+     Args = "-m run.dashboards"
+     Desc = "Grafana on 3000: trends, freshness, job drift, tier rates" }
 )
 
 # Scheduled one-shot jobs, as opposed to the long-running services above.
