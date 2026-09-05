@@ -683,6 +683,14 @@ def _correlation_block() -> dict:
             "lifts": s["lifts"], "pairs": s["pairs"],
             "tier": s["tier"], "by_tier": s["by_tier"], "note": s["note"],
             "replicates": sorted(correlations.REPLICATES),
+            # Which (relationship, tier) pairs are actually LICENSED to use
+            # stat-pair detail, with the r that earned it. The pooled r=0.971
+            # is a demon result, so this is the table that says the standard
+            # tier has not earned it.
+            "replication": [
+                {**r, "licensed": correlations.replicates(r["rel"], r["tier"])}
+                for r in correlations.replication_table()],
+            "min_r": correlations.MIN_REPLICATION_R,
             # Stat-pair rows for the tier the builder actually bets. Pooled
             # rows would rank demon pairs, whose 21% base rate lets lift reach
             # values a standard pair cannot -- the ordering would be by tier,

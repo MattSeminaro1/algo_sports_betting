@@ -39,6 +39,38 @@ function evBand(b){
   </div>`;
 }
 
+// Which (relationship, tier) combinations have EARNED the right to use
+// stat-pair detail, and the split-half r that earned it. Shown because the
+// interesting rows are the refusals: pooled r=0.971 licenses same_player, but
+// split per tier that is a demon result and the standard tier -- the one the
+// builder bets -- has no testable pairs at all.
+function repTable(c){
+  const rows = c.replication || [];
+  if(!rows.length) return "";
+  const seen = rows.filter(r => r.n_pairs > 0 || r.r != null);
+  if(!seen.length) return "";
+  return `<div class="k" style="margin:16px 0 6px">Is stat-pair detail
+      allowed here?</div>
+    <table class="mini"><tr><th>relationship</th><th>tier</th>
+      <th class="num">split-half r</th><th class="num">pairs</th>
+      <th>detail</th></tr>`
+    + seen.map(r => `<tr>
+        <td>${esc(r.rel)}</td>
+        <td>${r.tier === "*" ? "<i>all pooled</i>" : esc(r.tier)}</td>
+        <td class="num ${r.r != null && r.r >= (c.min_r||0.7)
+                         ? "good" : "dim"}">${
+          r.r == null ? "cannot test" : r.r.toFixed(3)}</td>
+        <td class="num dim">${r.n_pairs}</td>
+        <td class="${r.licensed ? "good" : "dim"}">${
+          r.licensed ? "used" : "refused &mdash; coarse lift instead"}</td>
+      </tr>`).join("")
+    + `</table>
+    <div class="note">A licence earned in one tier does not extend to another.
+      Stat-pair detail is used only where THAT tier's own split-half clears
+      ${(c.min_r||0.7).toFixed(2)} on enough pairs to mean something; anywhere
+      else the coarser relationship lift is used instead.</div>`;
+}
+
 function card(title, inner, note){
   return `<div class="card"><div class="k" style="margin-bottom:10px">${title}</div>`
        + inner + (note ? `<div class="note">${note}</div>` : "") + `</div>`;
@@ -160,7 +192,8 @@ function render(d){
               `${esc(p.stat_a)}&times;${esc(p.stat_b)} ${p.lift}`).join(", ")
             + `</div>`
          : "")
-      + tierTable,
+      + tierTable
+      + repTable(c),
       "Lift is P(both hit) / P(a)P(b). Above 1 they clear together more often "
       + "than chance, which <b>raises</b> the joint for an all-must-hit entry. "
       + "Measured from the graded archive, pooled by relationship because "

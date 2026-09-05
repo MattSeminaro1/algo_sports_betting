@@ -93,6 +93,13 @@ class TestStatPairResolution:
                 " pairs, p_a, p_b, p_both, lift, measured_ts)"
                 " VALUES(?,?,'*','*',999999,0.3,0.3,0.1,?,0)",
                 (rel, tier, 1.05))
+            # Stat-pair detail is now gated on THIS TIER having passed its own
+            # split-half test, so these fixtures grant that licence. The
+            # refusal path -- a tier that has not earned it -- is covered in
+            # test_replication_licence.py.
+            con.execute(
+                "INSERT OR REPLACE INTO correlation_replication "
+                "VALUES(?,?,0.95,50,0)", (rel, tier))
             con.commit()
 
     def test_same_player_uses_the_stat_pair(self):

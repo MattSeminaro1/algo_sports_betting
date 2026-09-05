@@ -224,6 +224,10 @@ def refresh(by_stat: bool = False) -> int:
                  for r in rows])
             con.commit()
         stored += len(rows)
+    # The licence has to be re-measured whenever the lifts are, or a stale
+    # `usable` could authorise detail the current archive no longer supports.
+    if by_stat:
+        refresh_replication()
     return stored
 
 
@@ -231,8 +235,62 @@ def refresh(by_stat: bool = False) -> int:
 # therefore be used at that resolution. Measured, not assumed -- see
 # split_half_r(), which recomputes it. same_team sits at r = 0.221 and is
 # deliberately absent: its pooled 1.064 is real, its per-stat detail is noise.
+#
+# THIS SET IS NECESSARY BUT NOT SUFFICIENT. The r = 0.971 behind it was measured
+# on the pooled archive, which is two thirds demons -- and split per tier it is
+# a demon result:
+#
+#     pooled     r = +0.971   (65 stat pairs in both halves)
+#     demon      r = +0.977   (55)
+#     goblin     cannot test  (2 pairs)
+#     standard   cannot test  (0 pairs)
+#
+# So for the tier the engine actually bets, stat-pair detail is UNTESTED, not
+# licensed. Using it there on the strength of a demon measurement is the same
+# category error as using a demon lift on a standard bet. `replicates()` gates
+# on the tier's OWN result, and an untestable tier returns False -- refuse
+# rather than guess, as everywhere else in this codebase.
 REPLICATES = {"same_player"}
 MIN_REPLICATION_R = 0.7
+
+# Below this a split-half correlation is being computed on too few points to
+# mean anything, whatever it comes out at.
+MIN_REPLICATION_PAIRS = 6
+
+_REPLICATION_SCHEMA = """
+CREATE TABLE IF NOT EXISTS correlation_replication(
+    rel         TEXT NOT NULL,
+    tier        TEXT NOT NULL,
+    r           REAL,              -- NULL when there was nothing to correlate
+    n_pairs     INTEGER NOT NULL,  -- stat pairs present in BOTH halves
+    measured_ts REAL NOT NULL,
+    PRIMARY KEY(rel, tier)
+) WITHOUT ROWID;
+"""
+
+db.register(_REPLICATION_SCHEMA)
+
+
+def replicates(rel: str, tier: str = ALL_TIERS) -> bool:
+    """May stat-pair detail be used for this relationship, in this tier?
+
+    Three conditions, all required:
+      - the relationship is one whose detail has ever replicated anywhere
+      - THIS TIER has its own measurement, on enough pairs to mean something
+      - that measurement clears MIN_REPLICATION_R
+
+    An unmeasured or untestable tier is False. That is the point: the default
+    must be the coarser, safer number, and a licence earned on one population
+    must not silently extend to another.
+    """
+    if rel not in REPLICATES:
+        return False
+    r = db.connect().execute(
+        "SELECT r, n_pairs FROM correlation_replication WHERE rel=? AND tier=?",
+        (rel, tier)).fetchone()
+    return bool(r and r["r"] is not None
+                and r["n_pairs"] >= MIN_REPLICATION_PAIRS
+                and r["r"] >= MIN_REPLICATION_R)
 
 
 def lift(rel: str, default: float = 1.0, tier: str = ALL_TIERS) -> float:
@@ -270,8 +328,13 @@ def lift_for(rel: str, stat_a: str | None, stat_b: str | None,
     Specificity is bounded by evidence in BOTH directions -- a stat-pair row
     for the right tier is preferred, but a thin one is not, and the tier's
     pooled row beats a stat-pair row measured on a different base rate.
+
+    The licence to go to stat-pair resolution is checked for THIS TIER, not
+    globally: replication was demonstrated among demons and is untested among
+    standards, and a licence earned on one population does not extend to
+    another.
     """
-    if rel in REPLICATES and stat_a and stat_b:
+    if replicates(rel, tier) and stat_a and stat_b:
         # Stored sorted, so one lookup rather than trying both orders.
         lo, hi = sorted((stat_a, stat_b))
         r = db.connect().execute(
@@ -283,13 +346,18 @@ def lift_for(rel: str, stat_a: str | None, stat_b: str | None,
     return lift(rel, tier=tier)
 
 
-def split_half_r() -> dict:
+def split_half_r(tier: str = ALL_TIERS) -> dict:
     """Does per-stat-pair lift replicate across halves of the archive?
 
     Games sorted by date and cut in two; the same stat pairs measured in each
     half and correlated. This is the test that produced r = 0.027 for
     pair-specific lifts, and re-running it is how that finding stays honest
     rather than becoming folklore.
+
+    `tier` restricts both legs. Run per tier because the pooled r = 0.971 that
+    licenses stat-pair detail is, split out, a demon result -- there are ZERO
+    standard-tier same_player stat pairs with enough data to test, so for the
+    tier the engine bets the licence is untested rather than earned.
     """
     from shared import outcomestore  # noqa: F401
 
@@ -297,15 +365,18 @@ def split_half_r() -> dict:
     dates = [r[0] for r in con.execute(
         "SELECT DISTINCT game_date FROM graded_legs ORDER BY game_date")]
     if len(dates) < 4:
-        return {"r": None, "n": 0,
+        return {"r": None, "n": 0, "tier": tier,
                 "why": f"needs 4+ slate dates to split; have {len(dates)}"}
     cut = dates[len(dates) // 2]
+    tier_clause = ("" if tier == ALL_TIERS
+                   else f" AND a.tier = '{tier}' AND b.tier = '{tier}'")
 
     def half(op: str) -> dict:
         out = {}
         sql = _pairs_sql(
             True,
-            f"WHERE a.game_date {op} '{cut}' AND b.game_date {op} '{cut}'")
+            f"WHERE a.game_date {op} '{cut}' AND b.game_date {op} '{cut}'"
+            + tier_clause)
         for r in con.execute(sql):
             denom = (r["p_a"] or 0) * (r["p_b"] or 0)
             if r["pairs"] >= MIN_PAIRS and denom:
@@ -313,7 +384,7 @@ def split_half_r() -> dict:
         return out
 
     a, b = half("<"), half(">=")
-    out: dict = {"cut": cut, "by_rel": {}}
+    out: dict = {"cut": cut, "tier": tier, "by_rel": {}}
 
     # PER RELATIONSHIP, because the pooled number is a trap: same_player pairs
     # sit near 1.5 in both halves and opponent pairs near 1.0, so the ordering
@@ -322,10 +393,11 @@ def split_half_r() -> dict:
     for rel in ("same_player", "same_team", "opponent"):
         keys = sorted(k for k in (set(a) & set(b)) if k[0] == rel)
         r = (_pearson([a[k] for k in keys], [b[k] for k in keys])
-             if len(keys) >= 10 else None)
+             if len(keys) >= MIN_REPLICATION_PAIRS else None)
         out["by_rel"][rel] = {
             "r": r, "n": len(keys),
-            "usable": bool(r is not None and r >= MIN_REPLICATION_R),
+            "usable": bool(r is not None and len(keys) >= MIN_REPLICATION_PAIRS
+                           and r >= MIN_REPLICATION_R),
         }
 
     keys = sorted(set(a) & set(b))
@@ -335,6 +407,38 @@ def split_half_r() -> dict:
     out["note"] = ("pooled_r is inflated by between-relationship variance; "
                    "read by_rel")
     return out
+
+
+def refresh_replication(tiers=(ALL_TIERS, *TIERS)) -> int:
+    """Re-run the split-half test per tier and STORE it.
+
+    Stored rather than recomputed on demand because `lift_for` consults it on
+    every pair of every candidate slip, and because a licence to use finer
+    detail should be a recorded measurement with a date on it -- not something
+    a hot path re-derives and could quietly re-derive differently.
+    """
+    now = time.time()
+    rows = []
+    for t in tiers:
+        res = split_half_r(tier=t)
+        for rel, d in (res.get("by_rel") or {}).items():
+            rows.append((rel, t, d["r"], d["n"], now))
+    if not rows:
+        return 0
+    con = db.connect()
+    with db.write_lock:
+        con.executemany(
+            "INSERT OR REPLACE INTO correlation_replication "
+            "VALUES(?,?,?,?,?)", rows)
+        con.commit()
+    return len(rows)
+
+
+def replication_table() -> list[dict]:
+    """Every stored replication result, for the page and the doctor."""
+    return [dict(r) for r in db.connect().execute(
+        "SELECT rel, tier, r, n_pairs, measured_ts FROM correlation_replication "
+        "ORDER BY rel, tier")]
 
 
 def _pearson(x, y) -> float | None:
