@@ -31,12 +31,24 @@ STALE_JOB_H = 30.0
 
 
 def _tiers(legs) -> dict:
+    """{tier: [overs, DECIDED legs]}.
+
+    A pushed leg produced no decision -- it voids and re-prices the entry a
+    size down -- so it cannot reach the numerator and must not sit in the
+    denominator either. Leaving it there biases every tier's rate downward by
+    the push rate, and this figure is what the morning push leads with.
+    Matches v_tier_sides and shared/boardedge.py, both of which have carried
+    `is_push = 0` all along.
+    """
     out: dict = {}
     for leg in legs:
         t = leg["tier"] or "standard"
         b = out.setdefault(t, [0, 0])
+        r = outcome(leg["value"], leg["line"], "over")
+        if r == "push":
+            continue
         b[1] += 1
-        if outcome(leg["value"], leg["line"], "over") == "win":
+        if r == "win":
             b[0] += 1
     return out
 

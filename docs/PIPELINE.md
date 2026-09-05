@@ -119,13 +119,18 @@ TEXT, so without it the comparison is silently false for every row.)*
 `python -m run.measure`
 
 ```
-standard   49.7% over   n= 1,478   z= -0.2 vs 50%
-goblin     65.9% over   n= 5,365   z=-12.0 vs 73%   <<<
-demon      19.4% over   n=24,678   (no null)
+standard   50.2% over   n= 1,807   (19 push)   z= +0.2 vs 50%
+goblin     65.5% over   n= 6,642   z=-14.1 vs 73%   <<<
+demon      19.0% over   n=30,399   (no null)
 ```
 
 - **standard** is compared to 50% — a standard line is meant to be a coin flip
   and the payout assumes it.
+- **`n` counts DECIDED legs.** A push is neither a win nor a loss — the leg
+  voids and the entry re-prices one size down — so it is reported beside the
+  rate and excluded from it. Leaving it in the denominator can only ever lower
+  the number, which is how this line read 49.7% while `boardedge` and every
+  `is_push = 0` view read 50.2% off the same archive.
 - **goblin** is compared to `IMPLIED_GOBLIN_PROB` (0.732), which was *derived*
   from house-edge algebra and never observed. Treat a deviation as "either
   goblins are overpriced or that constant is wrong" — the EV table below the

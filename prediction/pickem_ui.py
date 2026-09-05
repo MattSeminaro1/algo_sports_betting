@@ -633,8 +633,18 @@ def _measured_block() -> dict:
             key = (leg["tier"] or "standard",
                    (leg["wager_sides"] if has_sides else None) or "unknown")
             b = tiers.setdefault(key, [0, 0])
+            # DECIDED legs only. A push voids the leg and re-prices the entry
+            # a size down, so it can never reach the numerator -- counting it
+            # in the denominator drags every rate down by the push rate. It
+            # also put this block at odds with v_tier_sides, which carries
+            # `is_push = 0` and is what Datasette and Grafana render from the
+            # same archive: the page and the dashboard disagreed about the
+            # standard tier's over rate by half a point.
+            r = outcome(leg["value"], leg["line"], "over")
+            if r == "push":
+                continue
             b[1] += 1
-            if outcome(leg["value"], leg["line"], "over") == "win":
+            if r == "win":
                 b[0] += 1
         # Standard tier across every side: they agree to within a point
         # (49.9% both-sides, 53.7% over-only), so pooling them is safe here in

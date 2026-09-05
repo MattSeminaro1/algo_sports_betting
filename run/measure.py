@@ -60,7 +60,21 @@ def _z(hits: int, n: int, p0: float) -> float:
 
 
 def _tally(legs, key) -> dict:
-    """{key: {'over': hits, 'push': n, 'n': n}} over graded legs."""
+    """{key: {'over': hits, 'push': pushed, 'n': DECIDED legs}} per bucket.
+
+    `n` counts legs that produced a decision. A push is neither a win nor a
+    loss -- the leg voids and the entry re-prices one size down -- so leaving
+    it in the denominator while it can never reach the numerator biases every
+    rate downward by exactly the push rate, and drags the z against a 50% null
+    negative with it.
+
+    This is also the convention every other surface already uses: v_stat_edge,
+    v_tier_sides and v_coverage_by_date all carry `is_push = 0`, and so does
+    every query in shared/boardedge.py. Counted here rather than filtered so
+    `push` can still be printed -- excluded from the arithmetic is not the
+    same as hidden, and a bucket that pushed a third of the time is telling
+    you something about the line.
+    """
     out: dict = collections.defaultdict(
         lambda: {"over": 0, "push": 0, "n": 0})
     for leg in legs:
@@ -69,11 +83,12 @@ def _tally(legs, key) -> dict:
             continue
         r = outcome(leg["value"], leg["line"], "over")
         b = out[k]
+        if r == "push":
+            b["push"] += 1
+            continue
         b["n"] += 1
         if r == "win":
             b["over"] += 1
-        elif r == "push":
-            b["push"] += 1
     return dict(out)
 
 
@@ -113,6 +128,17 @@ def _book_section(min_n: int) -> list[str]:
     from shared import linestore
 
     rows = linestore.graded_lines()
+    # A leg that landed exactly on the book's line produced no decision, and
+    # the book's own probability is already conditional on one being reached --
+    # a half-point line cannot push, which is why books post them. Comparing a
+    # push-inclusive rate against that number understates the leg by exactly
+    # the push probability, in the buckets and in the Brier score alike. See
+    # pushes.LegProbs.conditional_win, which states the same thing from the
+    # other direction.
+    decided = [r for r in rows
+               if outcome(r["value"], r["book_line"], "over") != "push"]
+    n_pushed = len(rows) - len(decided)
+    rows = decided
     L: list[str] = []
     if not rows:
         s = linestore.stats()
@@ -135,7 +161,8 @@ def _book_section(min_n: int) -> list[str]:
     # correlation, so the report has no excuse for ignoring it.
     n_games = len({r["game_id"] for r in rows})
     L.append(f"== BOOK CALIBRATION ==  ({len(rows):,} closing lines across "
-             f"{n_games} game(s))")
+             f"{n_games} game(s))"
+             + (f"  [{n_pushed:,} pushed, excluded]" if n_pushed else ""))
     trust = n_games >= MIN_GAMES_FOR_CALIBRATION
     if not trust:
         L.append(f"  ** {n_games} game(s) is not a sample. Legs within one game "
@@ -178,15 +205,25 @@ def _book_section(min_n: int) -> list[str]:
     if disagree:
         # PrizePicks above the book's line makes the UNDER the value side, and
         # vice versa. Grade the side the disagreement points at.
-        hits = 0
+        #
+        # Graded against the PP line here, not the book's, so the push filter
+        # has to be recomputed: these are precisely the rows where the two
+        # lines differ, and a whole-number PP line is the case that pushes.
+        hits = decided_n = pushed_n = 0
         for r in disagree:
             side = "under" if r["pp_line"] > r["book_line"] else "over"
-            if outcome(r["value"], r["pp_line"], side) == "win":
+            res = outcome(r["value"], r["pp_line"], side)
+            if res == "push":
+                pushed_n += 1
+                continue
+            decided_n += 1
+            if res == "win":
                 hits += 1
-        rate = hits / len(disagree)
+        rate = (hits / decided_n) if decided_n else 0.0
         dg = len({r["game_id"] for r in disagree})
         L.append(f"  taking the side the book implies: {rate:.1%} "
-                 f"(n={len(disagree):,} legs across {dg} game(s))")
+                 f"(n={decided_n:,} decided legs across {dg} game(s))"
+                 + (f", {pushed_n:,} pushed" if pushed_n else ""))
         L.append("  Note this is a per-leg rate, not EV: most of these are")
         L.append("  demon/goblin rungs whose multiplier is not in the feed.")
     else:
