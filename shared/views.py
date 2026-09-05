@@ -145,6 +145,31 @@ SELECT game_date,
 FROM v_graded_legs
 GROUP BY game_date;
 
+-- Is any standard-tier stat NOT a coin flip?
+--
+-- The cheapest edge search available: no book, no closing line, so it runs on
+-- the whole archive rather than the handful of games where a book quote
+-- survives. A standard line is meant to be a 50/50, so a stat landing
+-- consistently away from it is a soft line or a grading bug.
+--
+-- `z` counts GAMES, not legs. Legs inside one game share a pitcher, a park and
+-- a game script; using legs would shrink the standard error by a factor of
+-- five and turn a single afternoon into a finding.
+--
+-- As of writing it finds nothing -- every stat within one standard error of a
+-- coin flip. That is a result, and the column to watch as slates accumulate.
+CREATE VIEW IF NOT EXISTS v_stat_edge AS
+SELECT tier,
+       stat_key,
+       COUNT(*)                      AS legs,
+       COUNT(DISTINCT game_id)       AS games,
+       ROUND(AVG(over_hit), 4)       AS over_rate,
+       ROUND((AVG(over_hit) - 0.5)
+             / SQRT(0.25 / COUNT(DISTINCT game_id)), 3) AS z
+FROM graded_legs
+WHERE is_push = 0 AND stat_key IS NOT NULL
+GROUP BY tier, stat_key;
+
 -- Hit rate by tier AND by which sides the board allowed.
 --
 -- Splitting on wager_sides is not a refinement, it is the difference between a
@@ -234,6 +259,7 @@ VIEWS = {
     "v_runs": "every job execution: duration, status, metrics",
     "v_job_health": "per job over 14d: runs, failures, orphans, timing",
     "v_tier_sides": "hit rate by tier AND takeable side -- demons are two populations",
+    "v_stat_edge": "is any stat NOT a coin flip? z counts GAMES, not legs",
     "v_calibration": "book probability vs what happened -- READ THE games COLUMN",
     "v_edge_test": "does disagreeing with the line pay? read `excess`, not hit rate",
 }

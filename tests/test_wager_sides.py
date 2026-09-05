@@ -141,6 +141,41 @@ def test_a_both_sides_line_reports_the_better_side(graded):
     assert r["best_side_rate"] == 0.7     # the under was takeable and landed
 
 
+def test_the_accessor_actually_returns_the_side(graded):
+    """Adding the column is half the job; selecting it is the other half.
+
+    GRADED_LEGS_SQL named its columns explicitly, so for two iterations every
+    consumer of graded_legs() saw `tier` and no side -- the blended number the
+    split exists to replace, served from a table that had the answer in it.
+    """
+    graded("p1", "demon", "over", False)
+    row = outcomestore.graded_legs(limit=5)[0]
+    assert "wager_sides" in row.keys()
+    assert row["wager_sides"] == "over"
+
+
+def test_the_measured_block_splits_by_side(graded):
+    """The page that consumes it, end to end.
+
+    sqlite3.Row has no .get(), so the first attempt at this raised and the
+    block silently served its error fallback with an empty tier list.
+    """
+    from prediction import pickem_ui as ui
+
+    # Past the block's own 50-leg floor, which is there so a three-leg bucket
+    # never reaches the page as if it meant something.
+    for i in range(60):
+        graded(f"o{i}", "demon", "over", False, game=f"mlb:2026-09-03:g{i}")
+        graded(f"b{i}", "demon", "under_or_over", True,
+               game=f"mlb:2026-09-03:g{i}")
+    ui._measured_cache = (None, 0.0)
+    block = ui._measured_block()
+
+    assert "error" not in block, block.get("error")
+    sides = {t["sides"] for t in block["tiers"]}
+    assert sides == {"over", "under_or_over"}
+
+
 def test_legs_with_no_captured_side_are_their_own_bucket(graded):
     """Not folded into either -- an unknown side is not evidence about a side."""
     graded("u1", "demon", None, True)

@@ -345,7 +345,11 @@ def disagreements(tolerance: float = 0.0) -> list[dict]:
 GRADED_LEGS_SQL = """
 SELECT projection_id, player, player_id, league, stat, stat_key,
        line, tier, value, outcome_source AS source, commence_time,
-       board_seen_ts AS updated, game_id, game_date, over_hit, is_push
+       board_seen_ts AS updated, game_id, game_date, over_hit, is_push,
+       -- Without this every consumer sees `tier` and no side, which is the
+       -- blended number: demons read 19.4%, an average of an over-only
+       -- population at 9.1% and a both-sides one at 27.7% describing neither.
+       wager_sides
 FROM graded_legs
 """
 

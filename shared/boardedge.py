@@ -1,0 +1,139 @@
+"""Is any part of the standard board not a coin flip, and how far off is it?
+
+Two questions that belong together, because either alone misleads.
+
+WHERE, IF ANYWHERE, DOES THE BOARD DEVIATE
+A standard-tier line is meant to be a 50/50. A stat type whose over lands
+consistently away from 50% is either a soft line or a grading bug. This needs
+no book and no closing line, so it works on the whole archive rather than the
+handful of games where a book quote survives -- it is the cheapest edge search
+available and the one that can run every night.
+
+Today it finds nothing. Every stat sits within one standard error of a coin
+flip (largest |z| = 0.94, on hits). That is a RESULT, not an absence of one:
+it says the per-stat edge people look for first is not there at this sample
+size, and the number to watch is whether that survives more slates.
+
+HOW MUCH EDGE WOULD BE NEEDED ANYWAY
+The other half. Even a stat that deviated would have to clear the payout, and
+`required_edge` says by how much: at the multipliers this account was actually
+quoted, a 3-pick needs about 56.7% per leg where the board delivers 50.3%.
+Six and a half points. Printing the deviation without the bar it has to clear
+is how a 2-point wobble starts looking like a strategy.
+
+WHY z IS COMPUTED ON GAMES
+Legs inside one game share a pitcher, a park and a game script, so they are
+not independent draws. Using legs would divide the standard error by a factor
+of five and manufacture significance out of a single afternoon -- the exact
+error that produced this project's earlier 14-to-36 point "calibration gap".
+"""
+
+from __future__ import annotations
+
+from shared import db, outcomestore  # noqa: F401 -- registers graded_legs
+
+# Below this many games a z-score is arithmetic on noise. Deviations are still
+# reported -- hiding a bucket implies the split was exhaustive -- but never
+# flagged.
+MIN_GAMES = 20
+
+# |z| beyond this, on enough games, is worth a second look. Two, not three:
+# this is a screen for where to look next, not a decision to bet.
+FLAG_Z = 2.0
+
+
+def _z(rate: float | None, games: int) -> float | None:
+    """Deviation from a coin flip, in standard errors, counting GAMES."""
+    if rate is None or not games:
+        return None
+    return (rate - 0.5) / ((0.25 / games) ** 0.5)
+
+
+def by(dimension: str, tier: str = "standard") -> list[dict]:
+    """Standard-tier hit rate per stat or league, with a games-based z."""
+    col = {"stat": "stat_key", "league": "league"}.get(dimension)
+    if not col:
+        return []
+    rows = []
+    for r in db.connect().execute(
+            f"""SELECT {col} AS bucket, COUNT(*) AS legs,
+                       COUNT(DISTINCT game_id) AS games,
+                       ROUND(AVG(over_hit), 4) AS over_rate
+                FROM graded_legs
+                WHERE tier = ? AND is_push = 0 AND {col} IS NOT NULL
+                GROUP BY bucket ORDER BY legs DESC""", (tier,)):
+        d = dict(r)
+        d["z"] = _z(d["over_rate"], d["games"])
+        d["thin"] = d["games"] < MIN_GAMES
+        d["flagged"] = bool(d["z"] is not None and not d["thin"]
+                            and abs(d["z"]) >= FLAG_Z)
+        rows.append(d)
+    return rows
+
+
+def required_edge(size: int = 3, tier: str = "standard") -> dict | None:
+    """Per-leg hit rate needed to break even, at the quotes actually offered.
+
+    Not at the priced multiplier alone. payoutaudit measured that the quote
+    varies and cannot be predicted before placing, so the honest bar is the one
+    at the worse end of that spread -- which is where a marginal entry actually
+    lands about a quarter of the time.
+    """
+    from shared import payoutaudit
+
+    d = payoutaudit.quote_distribution(size).get(size)
+    if not d or not d.get("priced"):
+        return None
+
+    con = db.connect()
+    row = con.execute(
+        "SELECT COUNT(*) legs, COUNT(DISTINCT game_id) games, "
+        "AVG(over_hit) rate FROM graded_legs "
+        "WHERE tier = ? AND is_push = 0", (tier,)).fetchone()
+    actual = row["rate"]
+
+    def per_leg(mult):
+        return (1.0 / mult) ** (1.0 / size) if mult else None
+
+    out = {"size": size, "tier": tier, "actual": actual,
+           "legs": row["legs"], "games": row["games"], "quotes": d["n"]}
+    for key in ("priced", "median", "p25", "p10"):
+        m = d.get(key)
+        out[key] = {"mult": m, "per_leg": per_leg(m)}
+        if actual is not None and out[key]["per_leg"] is not None:
+            out[key]["gap"] = out[key]["per_leg"] - actual
+    return out
+
+
+def summary(tier: str = "standard") -> dict:
+    """Everything, with a verdict that says plainly when nothing was found."""
+    stats = by("stat", tier)
+    leagues = by("league", tier)
+    flagged = [s for s in stats if s["flagged"]]
+    testable = [s for s in stats if not s["thin"]]
+
+    if not stats:
+        verdict = "nothing graded at this tier yet"
+    elif not testable:
+        verdict = (f"no stat has {MIN_GAMES}+ games yet -- "
+                   f"{len(stats)} reported, none testable")
+    elif flagged:
+        verdict = (f"{len(flagged)} stat(s) deviate beyond {FLAG_Z} SE: "
+                   + ", ".join(f"{s['bucket']} ({s['z']:+.1f})"
+                               for s in flagged))
+    else:
+        worst = max(testable, key=lambda s: abs(s["z"] or 0))
+        verdict = (f"no stat deviates from a coin flip "
+                   f"({len(testable)} testable, largest |z| = "
+                   f"{abs(worst['z']):.2f} on {worst['bucket']})")
+
+    return {
+        "tier": tier, "verdict": verdict, "by_stat": stats,
+        "by_league": leagues, "flagged": len(flagged),
+        "testable": len(testable),
+        "required": {n: required_edge(n, tier) for n in (2, 3)},
+        "min_games": MIN_GAMES, "flag_z": FLAG_Z,
+        "note": ("z counts GAMES, not legs -- legs inside one game share a "
+                 "pitcher and a park, and treating them as independent draws "
+                 "is how one afternoon becomes a finding"),
+    }

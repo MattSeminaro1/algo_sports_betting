@@ -71,6 +71,47 @@ function repTable(c){
       else the coarser relationship lift is used instead.</div>`;
 }
 
+// The cheapest edge search there is -- no book needed -- shown beside the bar
+// it would have to clear. Either alone misleads: a deviation without the bar
+// looks like a strategy, and the bar without the search looks arbitrary.
+function edgeSearch(e){
+  if(!e || e.error || !e.verdict) return "";
+  const pc = v => v==null ? "—" : (v*100).toFixed(1) + "%";
+  const rows = (e.top||[]).map(r => `<tr>
+      <td>${esc(r.bucket)}</td>
+      <td class="num dim">${r.games}</td>
+      <td class="num">${pc(r.over_rate)}</td>
+      <td class="num ${r.flagged ? "warn" : "dim"}">${
+        r.z==null ? "—" : (r.z>0?"+":"") + r.z.toFixed(2)}</td>
+    </tr>`).join("");
+
+  // The bar, at the quote actually offered rather than the priced one.
+  const bars = Object.entries(e.required||{}).filter(([, v]) => v).map(
+    ([n, v]) => {
+      const p = v.p25 || v.priced;
+      return `<tr><td>${n}-pick</td>
+        <td class="num dim">${p.mult ? p.mult.toFixed(2)+"x" : "—"}</td>
+        <td class="num">${pc(p.per_leg)}</td>
+        <td class="num">${pc(v.actual)}</td>
+        <td class="num bad">${p.gap==null ? "—" : "+"+(p.gap*100).toFixed(1)+"pt"}</td>
+      </tr>`;
+    }).join("");
+
+  return `<div class="k" style="margin:16px 0 6px">Is any stat not a coin
+      flip?</div>
+    <div class="note" style="margin-bottom:6px">${esc(e.verdict)}</div>`
+    + (rows ? `<table class="mini"><tr><th>stat</th><th class="num">games</th>
+        <th class="num">over</th><th class="num">z</th></tr>${rows}</table>` : "")
+    + (bars ? `<div class="k" style="margin:14px 0 6px">And the bar it would
+        have to clear</div>
+        <table class="mini"><tr><th>entry</th><th class="num">quote</th>
+          <th class="num">need / leg</th><th class="num">board gives</th>
+          <th class="num">shortfall</th></tr>${bars}</table>` : "")
+    + `<div class="note">${esc(e.note||"")}. The bar uses the 25th-percentile
+        quote, not the priced multiplier — that is where a marginal entry
+        actually lands about a quarter of the time.</div>`;
+}
+
 function card(title, inner, note){
   return `<div class="card"><div class="k" style="margin-bottom:10px">${title}</div>`
        + inner + (note ? `<div class="note">${note}</div>` : "") + `</div>`;
@@ -127,7 +168,8 @@ function render(d){
        <div style="height:10px"></div>
        <table><thead><tr><th>entry</th><th class="num">breakeven</th>
        <th class="num">pays</th><th class="num">EV</th></tr></thead>
-       <tbody>${evs}</tbody></table>`,
+       <tbody>${evs}</tbody></table>`
+      + edgeSearch(m.edge),
       `${m.legs.toLocaleString()} graded legs over ${m.dates} slate date(s). `
       + `EV uses the MEASURED standard rate, so it holds regardless of what the `
       + `payout table implies. A leg needs ${pct(m.leg_bar)} for a 3-pick to break even. `

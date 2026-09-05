@@ -596,6 +596,20 @@ def _measured_block() -> dict:
     seconds. Recomputing a 30k-row tally each poll would be pure waste.
     """
     global _measured_cache
+
+    def _board_edge():
+        try:
+            from shared import boardedge
+            s = boardedge.summary()
+            return {"verdict": s["verdict"], "flagged": s["flagged"],
+                    "testable": s["testable"], "note": s["note"],
+                    "required": s["required"],
+                    # Only the rows worth reading: testable, worst first.
+                    "top": sorted((r for r in s["by_stat"] if not r["thin"]),
+                                  key=lambda r: -abs(r["z"] or 0))[:6]}
+        except Exception as e:  # noqa: BLE001 -- context must not break a page
+            return {"error": f"{type(e).__name__}: {e}"}
+
     block, at = _measured_cache
     if block is not None and (time.time() - at) < MEASURED_TTL_S:
         return block
@@ -611,9 +625,13 @@ def _measured_block() -> dict:
         # 19.4% -- an average of an over-only population at 9.1% and a
         # both-sides one at 27.7%, describing neither.
         tiers: dict[tuple, list[int]] = {}
+        # sqlite3.Row supports indexing but NOT .get(), and indexing a column
+        # it does not have raises. So the presence check happens once, against
+        # the row's own keys, rather than per row with a method Row lacks.
+        has_sides = bool(legs) and "wager_sides" in legs[0].keys()
         for leg in legs:
             key = (leg["tier"] or "standard",
-                   leg.get("wager_sides") or "unknown")
+                   (leg["wager_sides"] if has_sides else None) or "unknown")
             b = tiers.setdefault(key, [0, 0])
             b[1] += 1
             if outcome(leg["value"], leg["line"], "over") == "win":
@@ -652,6 +670,11 @@ def _measured_block() -> dict:
                       if b[1] >= 50],
             "ev": ev,
             "leg_bar": _leg_bar(3),
+            # The cheapest edge search there is, beside the bar it would have
+            # to clear. Either alone misleads: a deviation without the bar
+            # looks like a strategy, and the bar without the search looks
+            # arbitrary.
+            "edge": _board_edge(),
         }
     except Exception as e:  # noqa: BLE001 -- context must never break the page
         block = {"legs": 0, "dates": 0, "tiers": [], "ev": [],
