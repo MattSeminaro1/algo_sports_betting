@@ -144,6 +144,55 @@ SELECT game_date,
        ROUND(AVG(over_hit), 4)         AS over_rate
 FROM v_graded_legs
 GROUP BY game_date;
+
+-- Predicted probability against what happened, in 10-point bands.
+--
+-- `games` is the column that decides whether any row here means anything, and
+-- it sits beside `legs` on purpose: legs inside one game share a pitcher, a
+-- park and a game script, so 400 legs from 4 games is nearer four observations
+-- than four hundred. A 16-point gap off four games has been reported by this
+-- project before and it was weather.
+--
+-- line_match=1 only: a devigged probability is a probability AT ITS OWN LINE.
+CREATE VIEW IF NOT EXISTS v_calibration AS
+SELECT CAST(fair_prob_over * 10 AS INT) / 10.0 AS band,
+       COUNT(*)                        AS legs,
+       COUNT(DISTINCT game_id)         AS games,
+       ROUND(AVG(fair_prob_over), 4)   AS predicted,
+       ROUND(AVG(over_hit), 4)         AS observed,
+       ROUND(AVG(over_hit) - AVG(fair_prob_over), 4) AS gap
+FROM v_closing_lines
+WHERE line_match = 1 AND fair_prob_over IS NOT NULL AND value IS NOT NULL
+GROUP BY band;
+
+-- The edge thesis: when the consensus disagrees with the PrizePicks line, does
+-- its side land more often than IT ITSELF PREDICTED?
+--
+-- Read `excess`, not `book_side_hit`. The latter rises with disagreement by
+-- construction -- a book 20 points off 0.5 is calling a near-certainty -- so
+-- its gradient is arithmetic, not evidence. `excess` is what is left after the
+-- book's own forecast is subtracted, and edge lives only there.
+CREATE VIEW IF NOT EXISTS v_edge_test AS
+SELECT CASE
+         WHEN ABS(fair_prob_over - 0.5) < 0.02 THEN 'under 2%'
+         WHEN ABS(fair_prob_over - 0.5) < 0.05 THEN '2-5%'
+         WHEN ABS(fair_prob_over - 0.5) < 0.10 THEN '5-10%'
+         WHEN ABS(fair_prob_over - 0.5) < 0.20 THEN '10-20%'
+         ELSE                                       'over 20%'
+       END                             AS disagreement,
+       COUNT(*)                        AS legs,
+       COUNT(DISTINCT game_id)         AS games,
+       ROUND(AVG(CASE WHEN fair_prob_over > 0.5 THEN over_hit
+                      ELSE 1 - over_hit END), 4)   AS book_side_hit,
+       ROUND(AVG(CASE WHEN fair_prob_over > 0.5 THEN fair_prob_over
+                      ELSE 1 - fair_prob_over END), 4) AS book_said,
+       ROUND(AVG(CASE WHEN fair_prob_over > 0.5 THEN over_hit
+                      ELSE 1 - over_hit END)
+             - AVG(CASE WHEN fair_prob_over > 0.5 THEN fair_prob_over
+                        ELSE 1 - fair_prob_over END), 4) AS excess
+FROM v_closing_lines
+WHERE line_match = 1 AND fair_prob_over IS NOT NULL AND value IS NOT NULL
+GROUP BY disagreement;
 """
 
 db.register(_VIEWS)
@@ -158,4 +207,6 @@ VIEWS = {
     "v_coverage_by_date": "legs, games and over-rate per slate date",
     "v_runs": "every job execution: duration, status, metrics",
     "v_job_health": "per job over 14d: runs, failures, orphans, timing",
+    "v_calibration": "book probability vs what happened -- READ THE games COLUMN",
+    "v_edge_test": "does disagreeing with the line pay? read `excess`, not hit rate",
 }

@@ -76,6 +76,24 @@ SAMPLES: dict[str, str] = {
         "FROM closing_lines",
     "entries_age_h":
         "SELECT (strftime('%s','now') - MAX(ingest_ts)) / 3600.0 FROM entries",
+    # Is the model measurable yet? Every count above says the pipeline is
+    # alive; none of them say whether anything it produces is any good. This
+    # is the sample size behind that question, and it is the one number worth
+    # watching fill: below MIN_GAMES every calibration figure is descriptive,
+    # and a flat line here means the two halves of the join are not meeting.
+    "calibration_games":
+        "SELECT COUNT(DISTINCT game_id) FROM v_closing_lines "
+        "WHERE line_match = 1 AND fair_prob_over IS NOT NULL "
+        "AND value IS NOT NULL",
+    "calibration_legs":
+        "SELECT COUNT(*) FROM v_closing_lines "
+        "WHERE line_match = 1 AND fair_prob_over IS NOT NULL "
+        "AND value IS NOT NULL",
+    # Standard tier should be a coin flip. Drift away from 0.5 is either an
+    # edge or a grading bug, and both are worth seeing on a chart.
+    "standard_over_rate":
+        "SELECT AVG(over_hit) FROM graded_legs "
+        "WHERE tier = 'standard' AND is_push = 0",
     # Health of the machine itself.
     "db_mb": "SELECT page_count * page_size / 1048576.0 FROM "
              "pragma_page_count(), pragma_page_size()",
@@ -146,18 +164,46 @@ def latest() -> dict:
         "(SELECT MAX(ts) FROM metrics WHERE name = m.name)")}
 
 
+# A series must actually SPAN most of the window before its flatness means
+# anything. Three samples taken within four hours cannot show that a number has
+# not moved in two days, and saying so anyway produces an alarm that fires on
+# every fresh install -- which is how people learn to ignore alarms.
+MIN_SPAN_FRACTION = 0.8
+
+
 def flatlined(name: str, hours: float = 48.0) -> bool:
     """Has this stopped moving?
 
     The specific failure worth alerting on: every job exits 0 and the number
     quietly stops changing. A count that has not moved in two days is either a
     dead pipeline or a metric that should never have been sampled.
+
+    Returns False when the history does not cover the window. That is not the
+    same as "it is fine" -- it is "this cannot be known yet", and `flat_status`
+    reports the difference for anything that needs to tell them apart.
     """
+    return flat_status(name, hours)["flat"]
+
+
+def flat_status(name: str, hours: float = 48.0) -> dict:
+    """flatlined(), with the reason -- including 'not enough history'."""
     pts = series(name, hours)
     if len(pts) < 3:
-        return False
+        return {"flat": False, "known": False, "samples": len(pts),
+                "span_h": 0.0, "why": f"only {len(pts)} sample(s)"}
+    span_h = (pts[-1][0] - pts[0][0]) / 3600.0
+    if span_h < hours * MIN_SPAN_FRACTION:
+        return {"flat": False, "known": False, "samples": len(pts),
+                "span_h": span_h,
+                "why": (f"history covers {span_h:.1f}h of the {hours:.0f}h "
+                        f"window -- too short to call it stalled")}
     vals = [v for _ts, v in pts]
-    return max(vals) == min(vals)
+    flat = max(vals) == min(vals)
+    return {"flat": flat, "known": True, "samples": len(pts),
+            "span_h": span_h,
+            "why": (f"unchanged at {vals[-1]:g} across {len(pts)} samples "
+                    f"over {span_h:.1f}h" if flat
+                    else f"moved {min(vals):g} to {max(vals):g}")}
 
 
 def prune(keep_days: float = 400.0) -> int:

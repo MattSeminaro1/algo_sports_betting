@@ -1,0 +1,365 @@
+{
+  "uid": "algo-model",
+  "title": "algo model quality",
+  "tags": [
+    "algo",
+    "model"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "refresh": "5m",
+  "time": {
+    "from": "now-30d",
+    "to": "now"
+  },
+  "description": "Is anything this produces any good? Every other dashboard says the pipeline is ALIVE -- rows arriving, jobs exiting 0. None of them say whether the numbers are right. The top-left panel is the sample size that decides whether the rest of this page means anything, and it is counted in GAMES because legs inside a game are not independent.",
+  "panels": [
+    {
+      "id": 14,
+      "type": "stat",
+      "title": "Calibration sample",
+      "description": "GAMES with both a closing line and a settled result. Legs are not the sample: legs inside one game share a pitcher, a park and a game script. This project once reported a 16-point calibration gap off 112 legs that were all ONE game. Below 30 games, read nothing here as a measurement.",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 0,
+        "y": 0
+      },
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "algo-sqlite"
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "graphMode": "none",
+        "textMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              },
+              {
+                "color": "green",
+                "value": 30
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT COUNT(DISTINCT game_id) AS games FROM v_closing_lines WHERE line_match = 1 AND fair_prob_over IS NOT NULL AND value IS NOT NULL",
+          "queryText": "SELECT COUNT(DISTINCT game_id) AS games FROM v_closing_lines WHERE line_match = 1 AND fair_prob_over IS NOT NULL AND value IS NOT NULL",
+          "timeColumns": []
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "type": "stat",
+      "title": "Standard tier over-rate",
+      "description": "Should be a coin flip. Drift away from 50% is either an edge or a grading bug, and it is worth knowing which before it is worth betting on.",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 4,
+        "y": 0
+      },
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "algo-sqlite"
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "graphMode": "none",
+        "textMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "decimals": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT AVG(over_hit) AS r FROM graded_legs WHERE tier='standard' AND is_push=0",
+          "queryText": "SELECT AVG(over_hit) AS r FROM graded_legs WHERE tier='standard' AND is_push=0",
+          "timeColumns": []
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "type": "stat",
+      "title": "Line-matched legs",
+      "description": "Legs where the book's line equals the PrizePicks line. A devigged probability is a probability AT ITS OWN LINE, so everything else is not a disagreement -- it is a different question.",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 8,
+        "y": 0
+      },
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "algo-sqlite"
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "graphMode": "none",
+        "textMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT COUNT(*) AS n FROM v_closing_lines WHERE line_match = 1 AND fair_prob_over IS NOT NULL AND value IS NOT NULL",
+          "queryText": "SELECT COUNT(*) AS n FROM v_closing_lines WHERE line_match = 1 AND fair_prob_over IS NOT NULL AND value IS NOT NULL",
+          "timeColumns": []
+        }
+      ]
+    },
+    {
+      "id": 17,
+      "type": "stat",
+      "title": "Graded legs",
+      "description": "The archive the whole thing rests on.",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 12,
+        "y": 0
+      },
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "algo-sqlite"
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "graphMode": "none",
+        "textMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT COUNT(*) AS n FROM graded_legs",
+          "queryText": "SELECT COUNT(*) AS n FROM graded_legs",
+          "timeColumns": []
+        }
+      ]
+    },
+    {
+      "id": 18,
+      "type": "timeseries",
+      "title": "Is the model measurable yet?",
+      "description": "calibration_games is the one to watch fill -- it grows by roughly a slate a day, because closing lines freeze at first pitch and results land after. A FLAT line here means the two halves of the join stopped meeting, which every other panel would still report as healthy.",
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 4
+      },
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "algo-sqlite"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "showPoints": "auto",
+            "spanNulls": true
+          }
+        }
+      },
+      "overrides": [],
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "time series",
+          "rawQueryText": "SELECT ts * 1000 AS time, name, value FROM metrics WHERE name IN ('calibration_games','calibration_legs') AND ts * 1000 >= $__from AND ts * 1000 <= $__to ORDER BY ts",
+          "queryText": "SELECT ts * 1000 AS time, name, value FROM metrics WHERE name IN ('calibration_games','calibration_legs') AND ts * 1000 >= $__from AND ts * 1000 <= $__to ORDER BY ts",
+          "timeColumns": [
+            "time"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 19,
+      "type": "timeseries",
+      "title": "Standard tier over-rate over time",
+      "description": "A coin flip that stops being one is the earliest sign that either the board changed or the grader broke.",
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 4
+      },
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "algo-sqlite"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "showPoints": "auto",
+            "spanNulls": true
+          }
+        }
+      },
+      "overrides": [],
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "time series",
+          "rawQueryText": "SELECT ts * 1000 AS time, value FROM metrics WHERE name = 'standard_over_rate' AND ts * 1000 >= $__from AND ts * 1000 <= $__to ORDER BY ts",
+          "queryText": "SELECT ts * 1000 AS time, value FROM metrics WHERE name = 'standard_over_rate' AND ts * 1000 >= $__from AND ts * 1000 <= $__to ORDER BY ts",
+          "timeColumns": [
+            "time"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 20,
+      "type": "table",
+      "title": "Calibration: what the books said vs what happened",
+      "description": "Read the games column FIRST. `gap` is observed minus predicted, so negative means the books were high on overs. A dramatic gap on a handful of games is an afternoon's weather, not a finding.",
+      "gridPos": {
+        "h": 10,
+        "w": 12,
+        "x": 0,
+        "y": 13
+      },
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "algo-sqlite"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "cellHeight": "sm"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT band, legs, games, predicted, observed, gap FROM v_calibration ORDER BY band",
+          "queryText": "SELECT band, legs, games, predicted, observed, gap FROM v_calibration ORDER BY band",
+          "timeColumns": []
+        }
+      ]
+    },
+    {
+      "id": 21,
+      "type": "table",
+      "title": "Does disagreeing with the line pay?",
+      "description": "Read `excess`, NOT book_side_hit. The latter rises with disagreement by construction -- a book 20 points off 0.5 is calling a near-certainty -- so its gradient is arithmetic. `excess` is what survives subtracting the book's own forecast, and edge lives only there.",
+      "gridPos": {
+        "h": 10,
+        "w": 12,
+        "x": 12,
+        "y": 13
+      },
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "algo-sqlite"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "cellHeight": "sm"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT disagreement, legs, games, book_said, book_side_hit, excess FROM v_edge_test",
+          "queryText": "SELECT disagreement, legs, games, book_said, book_side_hit, excess FROM v_edge_test",
+          "timeColumns": []
+        }
+      ]
+    }
+  ]
+}

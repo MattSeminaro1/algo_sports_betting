@@ -196,7 +196,8 @@ def main() -> int:
 
     print(f"  grafana:  {h}")
     for uid, what in (("algo-pipeline", "is the pipeline working"),
-                      ("algo-betting", "what the placed entries did")):
+                      ("algo-betting", "what the placed entries did"),
+                      ("algo-model", "is any of it any good")):
         print(f"  local:    http://127.0.0.1:{a.port}{BASE_PATH}/d/{uid}"
               f"   ({what})")
     print(f"  provisioning: {PROVISIONING}")

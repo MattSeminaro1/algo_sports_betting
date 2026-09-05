@@ -334,6 +334,31 @@ def check_payout_table() -> Check:
               warn_only=True)
 
 
+def check_calibration_coverage() -> Check:
+    """Can the model be measured yet, and if not, is it because of a break?
+
+    Distinct from check_archive, which asks whether data arrived. This asks
+    whether the two halves that have to MEET -- a book's closing number and the
+    result it was predicting -- actually do. They can each look healthy while
+    joining to nothing, and every calibration figure downstream then reports
+    confidently on an empty set.
+    """
+    try:
+        from shared import calibration
+        cov = calibration.coverage()
+    except Exception as e:  # noqa: BLE001
+        return Check("calibration", FAIL, f"{type(e).__name__}: {e}", "")
+    detail = (f"{cov['legs']:,} line-matched legs across {cov['games']} game(s)"
+              + ("" if cov["trusted"]
+                 else f" -- {cov['games_needed']} short of "
+                      f"{cov['min_games']}, descriptive only"))
+    # Not a failure: a young archive is the normal state here and the overlap
+    # grows about a slate a day. Zero IS worth a warning, because zero is what
+    # a broken join looks like from every other angle.
+    return _c("calibration", cov["legs"] > 0, detail, cov["why"],
+              warn_only=True)
+
+
 def check_raw_snapshots() -> Check:
     """backfill re-reads these, and a better parser makes them worth MORE
     later -- game_id was only extracted from 2026-09-03. Losing them means the
@@ -471,7 +496,7 @@ CHECKS = (check_python, check_packages, check_locked_versions,
           check_playwright_browser, check_disk, check_timezone,
           check_config, check_private_key, check_chrome, check_browser_profile,
           check_database, check_archive, check_payout_table,
-          check_raw_snapshots, check_backup,
+          check_calibration_coverage, check_raw_snapshots, check_backup,
           check_scheduled_tasks, check_ui_is_current, check_git)
 
 

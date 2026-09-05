@@ -72,19 +72,29 @@ class TestSampleAll:
 class TestFlatline:
     """The failure no other check can see."""
 
-    def _flat(self, name, n=5):
+    # Samples are spaced across the FULL window on purpose. A flatline claim
+    # is a claim about a span of time, and five points an hour apart cannot
+    # support one about two days -- the detector used to say otherwise and so
+    # fired on every fresh install.
+    def _flat(self, name, n=50, step_h=1.0):
         now = time.time()
         for i in range(n):
-            metrics.record(name, 100.0, ts=now - i * 3600)
+            metrics.record(name, 100.0, ts=now - i * step_h * 3600)
 
-    def _rising(self, name, n=5):
+    def _rising(self, name, n=50, step_h=1.0):
         now = time.time()
         for i in range(n):
-            metrics.record(name, 100.0 + i, ts=now - i * 3600)
+            metrics.record(name, 100.0 + i, ts=now - i * step_h * 3600)
 
     def test_a_flat_count_is_detected(self):
         self._flat("graded_legs")
         assert metrics.flatlined("graded_legs", hours=48) is True
+
+    def test_a_short_history_is_not_yet_a_flatline(self):
+        """Six samples over six hours say nothing about the last two days."""
+        self._flat("graded_legs", n=6)
+        assert metrics.flatlined("graded_legs", hours=48) is False
+        assert metrics.flat_status("graded_legs", hours=48)["known"] is False
 
     def test_a_growing_count_is_not(self):
         self._rising("graded_legs")
@@ -111,11 +121,20 @@ class TestWatchdog:
         files are being written; failure checks miss it because nothing
         failed."""
         now = time.time()
-        for i in range(6):
+        # Spread over the whole 48h window: a stall is a claim about a span,
+        # and six hourly samples cannot make it.
+        for i in range(50):
             metrics.record("graded_legs", 31521.0, ts=now - i * 3600)
         r = watchdog.check_flatlined()
         assert r and r["issue"] == "metrics_flatlined"
         assert "graded_legs" in r["title"]
+
+    def test_a_freshly_installed_box_is_quiet(self):
+        """The false alarm this guards: hours of history, not days."""
+        now = time.time()
+        for i in range(6):
+            metrics.record("graded_legs", 31521.0, ts=now - i * 3600)
+        assert watchdog.check_flatlined() is None
 
     def test_growth_is_quiet(self):
         now = time.time()
