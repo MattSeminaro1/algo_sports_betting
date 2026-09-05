@@ -54,7 +54,8 @@ _VIEWS = """
 -- The lookahead clause now lives in outcomestore._MATERIALISE_SQL, applied
 -- once when a leg is captured, rather than re-evaluated against a table whose
 -- contents have since been deleted.
-CREATE VIEW IF NOT EXISTS v_graded_legs AS
+DROP VIEW IF EXISTS v_graded_legs;
+CREATE VIEW v_graded_legs AS
 SELECT projection_id, league, player, player_id, team, stat, stat_key,
        line, tier, value, outcome_source, over_hit, is_push,
        game_id, commence_time, game_date, board_seen_ts
@@ -62,7 +63,8 @@ FROM graded_legs;
 
 -- The book's closing number beside the result. line_match=1 rows are the only
 -- ones where fair_prob_over is a probability AT the line offered.
-CREATE VIEW IF NOT EXISTS v_closing_lines AS
+DROP VIEW IF EXISTS v_closing_lines;
+CREATE VIEW v_closing_lines AS
 SELECT
     c.game_id,
     date(g.commence_time)                        AS game_date,
@@ -86,11 +88,13 @@ LEFT JOIN games   g ON g.game_id = c.game_id
 LEFT JOIN players p ON p.player_id = c.player_id;
 
 -- Readable identity, so a query never has to join three tables to print a name.
-CREATE VIEW IF NOT EXISTS v_players AS
+DROP VIEW IF EXISTS v_players;
+CREATE VIEW v_players AS
 SELECT p.player_id, p.name, p.league, t.name AS team, t.abbr_key AS team_abbr
 FROM players p LEFT JOIN teams t ON t.team_id = p.team_id;
 
-CREATE VIEW IF NOT EXISTS v_games AS
+DROP VIEW IF EXISTS v_games;
+CREATE VIEW v_games AS
 SELECT g.game_id, g.league, g.commence_time, date(g.commence_time) AS game_date,
        g.status, a.name AS away_team, h.name AS home_team,
        COALESCE(a.name,'?') || ' @ ' || COALESCE(h.name,'?') AS matchup
@@ -100,7 +104,8 @@ LEFT JOIN teams a ON a.team_id = g.away_team_id;
 
 -- The board as it stands, for games that have not started. What is bettable
 -- right now, rather than what has been graded.
-CREATE VIEW IF NOT EXISTS v_board_open AS
+DROP VIEW IF EXISTS v_board_open;
+CREATE VIEW v_board_open AS
 SELECT b.projection_id, b.league, b.player, b.player_id, b.team, b.stat,
        b.line, b.tier, b.status, b.start_time, b.game_id, b.updated
 FROM board b
@@ -109,7 +114,8 @@ WHERE b.start_time > strftime('%Y-%m-%dT%H:%M:%SZ', 'now');
 -- Job executions, readable. A 'running' row older than an hour is a job that
 -- was killed mid-flight -- reboot, closed lid, OOM -- and nothing else in the
 -- system notices those, because the job never got far enough to complain.
-CREATE VIEW IF NOT EXISTS v_runs AS
+DROP VIEW IF EXISTS v_runs;
+CREATE VIEW v_runs AS
 SELECT run_id, job, host, status,
        datetime(started_ts, 'unixepoch', 'localtime') AS started,
        ROUND(duration_s, 2)                           AS seconds,
@@ -121,7 +127,8 @@ FROM runs;
 -- Per job over the last fortnight: does it run, does it fail, is it slowing
 -- down. p50 and max rather than a mean, because one retrying scrape drags an
 -- average somewhere no individual run has ever been.
-CREATE VIEW IF NOT EXISTS v_job_health AS
+DROP VIEW IF EXISTS v_job_health;
+CREATE VIEW v_job_health AS
 SELECT job,
        COUNT(*)                                        AS runs,
        SUM(status = 'failed')                          AS failures,
@@ -135,7 +142,8 @@ WHERE started_ts >= strftime('%s','now') - 14*86400
 GROUP BY job;
 
 -- One row per slate date: how much was collected and how much was gradeable.
-CREATE VIEW IF NOT EXISTS v_coverage_by_date AS
+DROP VIEW IF EXISTS v_coverage_by_date;
+CREATE VIEW v_coverage_by_date AS
 SELECT game_date,
        COUNT(*)                        AS graded_legs,
        COUNT(DISTINCT game_id)         AS games,
@@ -158,7 +166,8 @@ GROUP BY game_date;
 --
 -- As of writing it finds nothing -- every stat within one standard error of a
 -- coin flip. That is a result, and the column to watch as slates accumulate.
-CREATE VIEW IF NOT EXISTS v_stat_edge AS
+DROP VIEW IF EXISTS v_stat_edge;
+CREATE VIEW v_stat_edge AS
 SELECT tier,
        stat_key,
        COUNT(*)                      AS legs,
@@ -182,7 +191,8 @@ GROUP BY tier, stat_key;
 -- `best_side_rate` is the over rate for a forced over, and the better of the
 -- two sides where both were allowed. It is NOT an achievable return: which
 -- side carries the demon payout is not in this data.
-CREATE VIEW IF NOT EXISTS v_tier_sides AS
+DROP VIEW IF EXISTS v_tier_sides;
+CREATE VIEW v_tier_sides AS
 SELECT tier,
        COALESCE(wager_sides, '(unknown)')  AS sides,
        CASE WHEN wager_sides = 'over' THEN 1 ELSE 0 END AS forced,
@@ -205,8 +215,14 @@ GROUP BY tier, sides;
 -- project before and it was weather.
 --
 -- line_match=1 only: a devigged probability is a probability AT ITS OWN LINE.
-CREATE VIEW IF NOT EXISTS v_calibration AS
-SELECT CAST(fair_prob_over * 10 AS INT) / 10.0 AS band,
+-- Grouped by TIER as well as band. Pooled, this sample is 72% demon while the
+-- engine prices standard legs -- so a single calibration curve over it answers
+-- a question about lines nothing bets. Filter pp_tier='standard' to get the
+-- one that decides whether the pricing works.
+DROP VIEW IF EXISTS v_calibration;
+CREATE VIEW v_calibration AS
+SELECT COALESCE(pp_tier, '(null)')     AS pp_tier,
+       CAST(fair_prob_over * 10 AS INT) / 10.0 AS band,
        COUNT(*)                        AS legs,
        COUNT(DISTINCT game_id)         AS games,
        ROUND(AVG(fair_prob_over), 4)   AS predicted,
@@ -214,7 +230,7 @@ SELECT CAST(fair_prob_over * 10 AS INT) / 10.0 AS band,
        ROUND(AVG(over_hit) - AVG(fair_prob_over), 4) AS gap
 FROM v_closing_lines
 WHERE line_match = 1 AND fair_prob_over IS NOT NULL AND value IS NOT NULL
-GROUP BY band;
+GROUP BY pp_tier, band;
 
 -- The edge thesis: when the consensus disagrees with the PrizePicks line, does
 -- its side land more often than IT ITSELF PREDICTED?
@@ -223,8 +239,10 @@ GROUP BY band;
 -- construction -- a book 20 points off 0.5 is calling a near-certainty -- so
 -- its gradient is arithmetic, not evidence. `excess` is what is left after the
 -- book's own forecast is subtracted, and edge lives only there.
-CREATE VIEW IF NOT EXISTS v_edge_test AS
-SELECT CASE
+DROP VIEW IF EXISTS v_edge_test;
+CREATE VIEW v_edge_test AS
+SELECT COALESCE(pp_tier, '(null)') AS pp_tier,
+       CASE
          WHEN ABS(fair_prob_over - 0.5) < 0.02 THEN 'under 2%'
          WHEN ABS(fair_prob_over - 0.5) < 0.05 THEN '2-5%'
          WHEN ABS(fair_prob_over - 0.5) < 0.10 THEN '5-10%'
@@ -243,7 +261,7 @@ SELECT CASE
                         ELSE 1 - fair_prob_over END), 4) AS excess
 FROM v_closing_lines
 WHERE line_match = 1 AND fair_prob_over IS NOT NULL AND value IS NOT NULL
-GROUP BY disagreement;
+GROUP BY pp_tier, disagreement;
 """
 
 db.register(_VIEWS)

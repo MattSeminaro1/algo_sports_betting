@@ -41,15 +41,42 @@ from shared import db, views  # noqa: F401
 # counts as enough evidence.
 MIN_GAMES = 30
 
-# The join every function here reads. Restricted to line-matched rows with a
-# probability and a settled value.
-_BASE = """
-FROM v_closing_lines
-WHERE line_match = 1 AND fair_prob_over IS NOT NULL AND value IS NOT NULL
-"""
+# WHICH TIER'S LINES, because pooling them answers a different question than
+# the one the engine needs.
+#
+# The recommendation engine prices STANDARD legs off book probabilities, so
+# "is the book right about the lines I bet" has to be measured on standard
+# lines. Pooled, the sample is 72% demon:
+#
+#     demon      303 legs   book 0.262   actual 0.205
+#     goblin      93        book 0.588   actual 0.495
+#     standard    24        book 0.505   actual 0.250
+#
+# A headline gap computed over that is a demon result wearing a general label
+# -- the fourth time this archive has produced one. It is also not merely a
+# mixture: line_match selects a peculiar subset per tier. A demon line that
+# happens to equal the book's line is a demon PrizePicks chose not to make
+# hard, which is not a random demon.
+ALL_TIERS = "*"
+TIERS = ("standard", "demon", "goblin")
 
 
-def coverage() -> dict:
+def _base(tier: str = ALL_TIERS) -> str:
+    """The join every function here reads, scoped to one tier."""
+    clause = "" if tier == ALL_TIERS else f" AND pp_tier = '{tier}'"
+    return f"""
+    FROM v_closing_lines
+    WHERE line_match = 1 AND fair_prob_over IS NOT NULL
+      AND value IS NOT NULL{clause}
+    """
+
+
+# Kept for the pooled case, which `coverage` still reports so the shortfall in
+# any one tier can be read against the total.
+_BASE = _base()
+
+
+def coverage(tier: str = ALL_TIERS) -> dict:
     """How much comparable data exists, and -- when little -- why.
 
     The 'why' is the point. Closing lines are frozen at first pitch and results
@@ -62,7 +89,7 @@ def coverage() -> dict:
     r = con.execute(f"""
         SELECT COUNT(*) legs, COUNT(DISTINCT game_id) games,
                MIN(game_date) first, MAX(game_date) last
-        {_BASE}""").fetchone()
+        {_base(tier)}""").fetchone()
     allrows = con.execute("""
         SELECT COUNT(*) legs, COUNT(DISTINCT game_id) games,
                SUM(line_match) matched
@@ -122,7 +149,7 @@ def _why(games: int, cl, gl) -> str:
         f"two are keyed differently and nothing downstream can be measured.")
 
 
-def buckets(width: float = 0.1) -> list[dict]:
+def buckets(width: float = 0.1, tier: str = ALL_TIERS) -> list[dict]:
     """Predicted probability against observed rate, in bands.
 
     `n` is games. `legs` is shown beside it precisely so the gap between the
@@ -136,11 +163,11 @@ def buckets(width: float = 0.1) -> list[dict]:
                ROUND(AVG(fair_prob_over), 4) AS predicted,
                ROUND(AVG(over_hit), 4)       AS observed,
                ROUND(AVG(over_hit) - AVG(fair_prob_over), 4) AS gap
-        {_BASE}
+        {_base(tier)}
         GROUP BY band ORDER BY band""", (step, step))]
 
 
-def edge_test() -> list[dict]:
+def edge_test(tier: str = ALL_TIERS) -> list[dict]:
     """When the books disagree with the line, does their side land?
 
     The thesis in one table. `book_side_hit` is the rate at which the side the
@@ -180,11 +207,11 @@ def edge_test() -> list[dict]:
                               ELSE 1 - over_hit END)
                      - AVG(CASE WHEN fair_prob_over > 0.5 THEN fair_prob_over
                                 ELSE 1 - fair_prob_over END), 4) AS excess
-        {_BASE}
+        {_base(tier)}
         GROUP BY disagreement ORDER BY sort_key""")]
 
 
-def by(dimension: str) -> list[dict]:
+def by(dimension: str, tier: str = ALL_TIERS) -> list[dict]:
     """Calibration split by league or stat. Games, again, not legs."""
     col = {"league": "league", "stat": "stat_key"}.get(dimension)
     if not col:
@@ -200,32 +227,63 @@ def by(dimension: str) -> list[dict]:
                ROUND(AVG(fair_prob_over), 4) AS predicted,
                ROUND(AVG(over_hit), 4)       AS observed,
                ROUND(AVG(over_hit) - AVG(fair_prob_over), 4) AS gap
-        {_BASE}
+        {_base(tier)}
         GROUP BY bucket ORDER BY legs DESC""")]
 
 
-def summary() -> dict:
+def by_tier() -> list[dict]:
+    """Sample size and gap per tier, so the mixture is visible at a glance.
+
+    The row that matters is standard: it is what the engine prices off book
+    probabilities, and it is 6% of the pooled sample.
+    """
+    rows = []
+    for t in TIERS:
+        cov = coverage(t)
+        bs = buckets(tier=t)
+        legs = sum(b["legs"] for b in bs)
+        rows.append({
+            "tier": t, "legs": cov["legs"], "games": cov["games"],
+            "trusted": cov["trusted"],
+            "gap": (sum(b["gap"] * b["legs"] for b in bs) / legs
+                    if legs else None),
+        })
+    return rows
+
+
+def summary(tier: str = "standard") -> dict:
     """Everything, with a verdict that refuses to overclaim.
 
     The `trusted` flag is the contract: a consumer that renders `gap` without
     checking it will eventually publish a 20-point calibration error measured
     on a single afternoon.
+
+    Defaults to STANDARD, not pooled. The engine prices standard legs off book
+    probabilities, so that is the population whose calibration decides whether
+    the pricing works; pooled, the sample is 72% demon and the answer would be
+    about lines nothing bets.
     """
-    cov = coverage()
+    cov = coverage(tier)
     out = {
         **cov,
-        "buckets": buckets(),
-        "edge": edge_test(),
-        "by_league": by("league"),
-        "by_stat": by("stat"),
+        "tier": tier,
+        "buckets": buckets(tier=tier),
+        "edge": edge_test(tier=tier),
+        "by_league": by("league", tier=tier),
+        "by_stat": by("stat", tier=tier),
+        # Every tier beside it, because the SPREAD is what shows that a pooled
+        # figure would have been a demon figure.
+        "by_tier": by_tier(),
     }
+    # ALL_TIERS is "*", which is a fine key and terrible prose.
+    label = "pooled" if tier == ALL_TIERS else tier
     if not cov["legs"]:
-        out["verdict"] = "nothing to compare yet"
+        out["verdict"] = f"nothing to compare yet at {label} tier"
         return out
     if not cov["trusted"]:
         out["verdict"] = (
-            f"descriptive only -- {cov['games']} game(s), needs "
-            f"{MIN_GAMES}")
+            f"descriptive only -- {cov['legs']} {label} leg(s) across "
+            f"{cov['games']} game(s), needs {MIN_GAMES}")
         return out
 
     # Weighted by legs within the trusted set: the games gate has already been

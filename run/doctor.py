@@ -347,13 +347,18 @@ def check_calibration_coverage() -> Check:
     """
     try:
         from shared import calibration
-        cov = calibration.coverage()
+        cov = calibration.coverage()                       # pooled
+        std = calibration.coverage("standard")             # what gets bet
     except Exception as e:  # noqa: BLE001
         return Check("calibration", FAIL, f"{type(e).__name__}: {e}", "")
+    # Both, because the pooled number is the reassuring one and the standard
+    # number is the true one: the sample is ~72% demon, and the engine prices
+    # standard legs.
     detail = (f"{cov['legs']:,} line-matched legs across {cov['games']} game(s)"
-              + ("" if cov["trusted"]
-                 else f" -- {cov['games_needed']} short of "
-                      f"{cov['min_games']}, descriptive only"))
+              f" | standard only: {std['legs']:,} legs / {std['games']} game(s)"
+              + ("" if std["trusted"]
+                 else f" -- {std['games_needed']} short of "
+                      f"{std['min_games']}, descriptive only"))
     # Not a failure: a young archive is the normal state here and the overlap
     # grows about a slate a day. Zero IS worth a warning, because zero is what
     # a broken join looks like from every other angle.

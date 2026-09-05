@@ -365,7 +365,7 @@
       "id": 26,
       "type": "table",
       "title": "Calibration: what the books said vs what happened",
-      "description": "Read the games column FIRST. `gap` is observed minus predicted, so negative means the books were high on overs. A dramatic gap on a handful of games is an afternoon's weather, not a finding.",
+      "description": "Read the games column FIRST. `gap` is observed minus predicted, so negative means the books were high on overs. A dramatic gap on a handful of games is an afternoon's weather, not a finding. And READ THE pp_tier COLUMN: the engine prices STANDARD legs, while the pooled sample is 72% demon -- one curve over all of it answers a question about lines nothing bets.",
       "gridPos": {
         "h": 10,
         "w": 12,
@@ -387,8 +387,8 @@
         {
           "refId": "A",
           "queryType": "table",
-          "rawQueryText": "SELECT band, legs, games, predicted, observed, gap FROM v_calibration ORDER BY band",
-          "queryText": "SELECT band, legs, games, predicted, observed, gap FROM v_calibration ORDER BY band",
+          "rawQueryText": "SELECT pp_tier, band, legs, games, predicted, observed, gap FROM v_calibration ORDER BY pp_tier, band",
+          "queryText": "SELECT pp_tier, band, legs, games, predicted, observed, gap FROM v_calibration ORDER BY pp_tier, band",
           "timeColumns": []
         }
       ]
@@ -419,8 +419,8 @@
         {
           "refId": "A",
           "queryType": "table",
-          "rawQueryText": "SELECT disagreement, legs, games, book_said, book_side_hit, excess FROM v_edge_test",
-          "queryText": "SELECT disagreement, legs, games, book_said, book_side_hit, excess FROM v_edge_test",
+          "rawQueryText": "SELECT pp_tier, disagreement, legs, games, book_said, book_side_hit, excess FROM v_edge_test ORDER BY pp_tier, disagreement",
+          "queryText": "SELECT pp_tier, disagreement, legs, games, book_said, book_side_hit, excess FROM v_edge_test ORDER BY pp_tier, disagreement",
           "timeColumns": []
         }
       ]

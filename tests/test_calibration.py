@@ -153,7 +153,10 @@ def test_excess_catches_a_book_that_is_beatable(lines):
 def test_coverage_explains_an_empty_join_rather_than_shrugging():
     cov = calibration.coverage()
     assert cov["legs"] == 0 and cov["trusted"] is False
-    assert calibration.summary()["verdict"] == "nothing to compare yet"
+    # The verdict names the tier it is about: summary() defaults to standard,
+    # because pooled is 72% demon and answers a question nothing bets on.
+    assert calibration.summary()["verdict"] == (
+        "nothing to compare yet at standard tier")
     assert cov["why"]
 
 
