@@ -51,16 +51,32 @@ def _age_h(p: Path) -> float | None:
 
 
 def check_settlement() -> dict | None:
-    age = _age_h(DATA / "settled_legs.jsonl")
-    if age is None:
+    """Ask the ARCHIVE when it last graded, not a file's mtime.
+
+    This watched data/settled_legs.jsonl, which the SQLite migration
+    superseded and nothing writes any more. So it reported "Settlement 4.2 days
+    stale" every run while settlement was in fact 7.8 hours old -- a permanent
+    false alarm in the layer whose whole job is to be believed. The same
+    mistake check_outcomes was already fixed for, left behind in its sibling.
+
+    graded_ts, not outcomes.ingest_ts: an outcome arriving is not the same as a
+    leg being graded against it, and the second is what makes a hit rate.
+    """
+    from shared import db, outcomestore  # noqa: F401 -- registers graded_legs
+
+    row = db.connect().execute(
+        "SELECT MAX(graded_ts) AS ts, COUNT(*) AS n FROM graded_legs"
+    ).fetchone()
+    if not row or not row["n"] or row["ts"] is None:
         return {"issue": "settlement_missing", "action": "settle",
                 "title": "Settlement has never run",
-                "body": "data/settled_legs.jsonl does not exist. Nothing is "
-                        "measuring whether the picks land."}
+                "body": "graded_legs is empty. Nothing is measuring whether "
+                        "the picks land."}
+    age = (time.time() - row["ts"]) / 3600.0
     if age > SETTLE_MAX_H:
         return {"issue": "settlement_stale", "action": "settle",
                 "title": f"Settlement {age/24:.1f} days stale",
-                "body": (f"settled_legs.jsonl last written {age:.0f}h ago "
+                "body": (f"graded_legs last grew {age:.0f}h ago "
                          f"(limit {SETTLE_MAX_H:.0f}h). Without it there is no "
                          f"measured hit rate, so every EV number is unchecked.")}
     return None

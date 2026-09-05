@@ -23,7 +23,9 @@ that will simply never run, which is worse than broken because it looks fine.
 from __future__ import annotations
 
 import argparse
+import csv
 import datetime
+import io
 import json
 import os
 import shutil
@@ -364,8 +366,14 @@ def check_raw_snapshots() -> Check:
     later -- game_id was only extracted from 2026-09-03. Losing them means the
     archive can never be rebuilt or improved."""
     d = ROOT / "data" / "raw"
-    n = len(list(d.glob("pp_board_*.json"))) if d.exists() else 0
-    return _c("raw snapshots", n > 0, f"{n} board payloads",
+    # `.json*`, not `.json`. Snapshots are gzipped as they age, so the plain
+    # glob counted 7 of 58 -- and run.backfill had the identical bug, which is
+    # what made it silently replay a fraction of the history. A check that
+    # under-reports the thing it is reassuring you about is worse than none.
+    files = sorted(d.glob("pp_board_*.json*")) if d.exists() else []
+    gz = sum(1 for p in files if p.suffix == ".gz")
+    detail = f"{len(files)} board payloads ({gz} compressed)"
+    return _c("raw snapshots", bool(files), detail,
               "restore data/raw -- backfill cannot rebuild history without it",
               warn_only=True)
 
@@ -378,20 +386,106 @@ EXPECTED_TASKS = ["algo - coverage audit 8AM CT", "algo - account batch",
                   "algo - digest", "algo - backup", "algo - sample metrics"]
 
 
+# Windows task result codes that are NOT failures.
+#   0        succeeded
+#   267009   0x41301  currently running
+#   267011   0x41303  has not run yet
+#   267014   0x41306  terminated by the user
+_TASK_OK = {0, 267009, 267011, 267014}
+
+# Jobs that exit non-zero BY DESIGN when they have something to say. The
+# watchdog returns 1 when it finds problems, which is a report, not a crash --
+# flagging it as a failed task would mean the doctor cries wolf every time the
+# watchdog does its job.
+_NONZERO_IS_A_REPORT = {"algo - watchdog"}
+
+
 def check_scheduled_tasks() -> Check:
     """An unregistered task is the worst failure mode here: nothing errors,
     nothing runs, and the install looks healthy right up until you notice the
-    archive stopped growing a fortnight ago."""
+    archive stopped growing a fortnight ago.
+
+    The second-worst is a task that IS registered and fails every run. This
+    check only compared names for weeks, so `schtasks` reporting 15/15
+    registered read as healthy while three tasks were sitting on a non-zero
+    last result. Registration is necessary and says nothing about whether
+    anything worked.
+    """
     try:
-        out = subprocess.run(["schtasks", "/query", "/fo", "csv"],
-                             capture_output=True, text=True, timeout=30).stdout
+        out = subprocess.run(["schtasks", "/query", "/fo", "csv", "/v"],
+                             capture_output=True, text=True, timeout=60).stdout
     except Exception as e:  # noqa: BLE001
         return Check("scheduled tasks", WARN, f"could not query: {e}", "")
+
     missing = [t for t in EXPECTED_TASKS if t not in out]
-    return _c("scheduled tasks", not missing,
-              f"{len(EXPECTED_TASKS) - len(missing)}/{len(EXPECTED_TASKS)} registered"
-              + ("" if not missing else f" -- missing: {', '.join(missing)}"),
-              r"run .\install_tasks.ps1 from an elevated PowerShell",
+    failing = []
+    try:
+        rows = list(csv.DictReader(io.StringIO(out)))
+    except Exception:  # noqa: BLE001 -- a parse fault must not hide `missing`
+        rows = []
+    for row in rows:
+        name = (row.get("TaskName") or "").lstrip("\\")
+        if name not in EXPECTED_TASKS or name in _NONZERO_IS_A_REPORT:
+            continue
+        try:
+            rc = int(row.get("Last Result") or 0)
+        except (TypeError, ValueError):
+            continue
+        if rc not in _TASK_OK:
+            failing.append(f"{name} (rc={rc})")
+
+    ok = len(EXPECTED_TASKS) - len(missing)
+    detail = f"{ok}/{len(EXPECTED_TASKS)} registered"
+    if missing:
+        detail += f" -- missing: {', '.join(missing)}"
+    if failing:
+        detail += f" -- last run FAILED: {', '.join(sorted(set(failing)))}"
+    return _c("scheduled tasks", not missing and not failing, detail,
+              r"missing: run .\install_tasks.ps1 from an elevated PowerShell. "
+              r"failing: run the job by hand to see the error",
+              warn_only=True)
+
+
+# The long-running pieces, and the port each listens on. These are NOT
+# scheduled jobs and their task "Last Result" is misleading: a service already
+# up records rc=1 when the scheduler tries to start a SECOND copy and the bind
+# fails, which looks like a crash and is the opposite. What matters for a
+# service is whether something is listening, so that is what gets checked.
+SERVICES = {
+    "bridge": (8788, "captures placed entries WITH their legs -- the only path "
+                     "that fills entry_legs"),
+    "ui": (8789, "the pages"),
+    "datasette (explore)": (8790, "ad-hoc SQL over the archive"),
+    "grafana (dashboards)": (3000, "the dashboards"),
+}
+
+
+def check_services() -> Check:
+    """Is each long-running piece actually accepting connections?
+
+    A TCP connect, not a task state. The bridge in particular is worth knowing
+    about: it is the only path that captures an entry's legs, so while it is
+    down `entry_legs` silently stops growing and nothing else notices -- the
+    ledger sweep keeps working and keeps recording entries with no legs.
+    """
+    import socket
+
+    down = []
+    for name, (port, _why) in SERVICES.items():
+        s = socket.socket()
+        s.settimeout(1.5)
+        try:
+            s.connect(("127.0.0.1", port))
+        except OSError:
+            down.append(f"{name}:{port}")
+        finally:
+            s.close()
+    up = len(SERVICES) - len(down)
+    return _c("services", not down,
+              f"{up}/{len(SERVICES)} listening"
+              + ("" if not down else f" -- DOWN: {', '.join(down)}"),
+              "start it from Task Scheduler, or run the module by hand to see "
+              "why it exits",
               warn_only=True)
 
 
@@ -497,7 +591,8 @@ CHECKS = (check_python, check_packages, check_locked_versions,
           check_config, check_private_key, check_chrome, check_browser_profile,
           check_database, check_archive, check_payout_table,
           check_calibration_coverage, check_raw_snapshots, check_backup,
-          check_scheduled_tasks, check_ui_is_current, check_git)
+          check_scheduled_tasks, check_services, check_ui_is_current,
+          check_git)
 
 
 def run_all() -> list[Check]:
