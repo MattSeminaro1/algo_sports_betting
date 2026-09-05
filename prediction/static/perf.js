@@ -30,10 +30,23 @@ function kv(k, v, cls){
 
 const signClass = c => c>0 ? "good" : (c<0 ? "bad" : "");
 
-function chips(ranges, active){
-  return `<nav class="chips">` + (ranges||[]).map(r =>
+function chips(ranges, active, months){
+  const tabs = (ranges||[]).map(r =>
     `<a href="#" data-range="${r.key}" class="${r.key===active?'on':''}"
-        >${r.label}</a>`).join("") + `</nav>`;
+        >${r.label}</a>`).join("");
+
+  // The month list comes from the DATA, so it shows exactly what the ledger
+  // holds. An empty list means only trailing windows are offered, which is
+  // honest: there is nothing to pick between.
+  const opts = (months||[]).map(m =>
+    `<option value="${m.key}"${m.key===active?" selected":""}
+      >${esc(m.label)} · ${m.transactions} txn${
+        m.entries ? `, ${m.entries} entries` : ""}</option>`).join("");
+  const sel = opts
+    ? `<select id="monthpick" class="qbtn" style="margin-left:6px">
+         <option value="">by month…</option>${opts}</select>`
+    : "";
+  return `<nav class="chips">${tabs}${sel}</nav>`;
 }
 
 const STATUS_CLS = {hit:"good", missed:"bad", live:"warn", push:"dim",
@@ -417,7 +430,7 @@ function render(d){
   // so clicking 7d/30d/90d moved nothing in the visible part of the page and
   // the control looked broken. It was not -- it just governed nothing you
   // could see without scrolling past 22,000 characters.
-  let h = chips(d.ranges, d.range);
+  let h = chips(d.ranges, d.range, d.months);
 
   // ---- deposits and withdrawals ----
   if(d.transactions_available){
@@ -541,6 +554,14 @@ function render(d){
       tick();
     };
   });
+  const mp = document.getElementById("monthpick");
+  if(mp) mp.onchange = () => {
+    // The blank option is the label, not a range. Selecting it falls back to
+    // the last trailing window rather than fetching "".
+    RANGE = mp.value || "30d";
+    remember("perfRange", RANGE);
+    tick();
+  };
 
   const st = d.stats || {};
   sub.textContent = st.snapshot_age_s == null

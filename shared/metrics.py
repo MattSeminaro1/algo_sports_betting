@@ -76,6 +76,12 @@ SAMPLES: dict[str, str] = {
         "FROM closing_lines",
     "entries_age_h":
         "SELECT (strftime('%s','now') - MAX(ingest_ts)) / 3600.0 FROM entries",
+    # THE STREAM'S OWN HEARTBEAT. A stream fails by going SILENT, not by
+    # exiting -- it writes no row to `runs`, so it cannot appear beside the
+    # batch jobs and its death is invisible on a jobs table. Book quotes are
+    # what it writes, so their age is what says whether it is alive.
+    "quotes_age_h":
+        "SELECT (strftime('%s','now') - MAX(ingest_ts)) / 3600.0 FROM quotes",
     # Is the model measurable yet? Every count above says the pipeline is
     # alive; none of them say whether anything it produces is any good. This
     # is the sample size behind that question, and it is the one number worth

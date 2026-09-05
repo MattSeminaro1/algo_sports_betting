@@ -67,6 +67,47 @@ RUNNING, OK, FAILED = "running", "ok", "failed"
 # lives in the log file; this is the headline.
 MAX_ERROR_CHARS = 400
 
+# WHAT KIND OF THING EACH JOB IS, because they fail in ways that look nothing
+# alike and a single "last run" column cannot express both:
+#
+#   batch    runs once on a schedule. ABSENCE is the failure -- a batch that
+#            has not run today is broken even though nothing errored.
+#   stream   holds a connection and should always be live. Its failure is
+#            SILENCE, measured in seconds since the last event, and its "last
+#            run" is meaningless because it never stops.
+#   service  a long-running process. Its failure is not listening on a port;
+#            see doctor.check_services.
+#
+# Defined HERE rather than in the UI because Grafana and Datasette read SQLite
+# directly and cannot call Python. shared/views.py builds a CASE expression
+# from this dict, so the dashboards and the page classify jobs from one source
+# instead of two that drift.
+JOB_KIND = {
+    "sync_games": "batch", "settle_outcomes": "batch",
+    "snapshot_lines": "batch", "compact_events": "batch",
+    "digest": "batch", "backup": "batch", "account_batch": "batch",
+    "coverage_audit": "batch", "backfill": "batch", "watchdog": "batch",
+    "sample_metrics": "batch",
+    "stream": "stream", "collect": "stream",
+}
+
+DEFAULT_KIND = "batch"
+
+
+def kind_case_sql(col: str = "job") -> str:
+    """`JOB_KIND` as a SQL CASE, so a view can carry the classification.
+
+    Job names are dict keys defined in this file, not user input, but they are
+    quote-escaped anyway: a name with an apostrophe would otherwise end the
+    string literal and produce a syntax error at schema-registration time,
+    which fails the whole database rather than one view.
+    """
+    whens = "\n".join(
+        f"            WHEN '{job.replace(chr(39), chr(39) * 2)}' "
+        f"THEN '{kind}'"
+        for job, kind in sorted(JOB_KIND.items()))
+    return f"CASE {col}\n{whens}\n            ELSE '{DEFAULT_KIND}' END"
+
 
 def _host() -> str:
     try:

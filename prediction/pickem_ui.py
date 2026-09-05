@@ -984,13 +984,11 @@ _health_cache: tuple = (None, 0.0)
 # Judging a stream by "did it run today" says yes forever after one start, and
 # judging a batch by "is the process alive" says no always. Same list, opposite
 # meanings.
-JOB_KIND = {
-    "sync_games": "batch", "settle_outcomes": "batch",
-    "snapshot_lines": "batch", "compact_events": "batch",
-    "digest": "batch", "backup": "batch", "account_batch": "batch",
-    "coverage_audit": "batch", "backfill": "batch", "watchdog": "batch",
-    "stream": "stream", "collect": "stream",
-}
+# Moved to shared.runlog so Grafana and Datasette can classify jobs too --
+# they read SQLite directly and cannot call Python, so shared/views.py builds
+# a CASE from the same dict. Two copies would drift, and the drift would show
+# up as a job reading "batch" on one screen and "stream" on another.
+from shared.runlog import JOB_KIND  # noqa: E402,F401
 
 # A venue in the event log that has gone quiet for longer than this is not
 # streaming, whatever its process says.
@@ -2593,6 +2591,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     },
                     "ranges": [{"key": k, "label": accountstore.RANGE_LABELS[k]}
                                for k in accountstore.RANGES],
+                    # Derived from the data, so the dropdown offers exactly
+                    # the months that exist and grows when an older one is
+                    # fetched. A hardcoded twelve would offer ten that return
+                    # nothing, which reads as a broken filter.
+                    "months": accountstore.months(),
                     "transactions": accountstore.transactions(rng),
                     "coverage": accountstore.ledger_coverage(),
                     "account": accountstore.pnl().get("account"),

@@ -59,6 +59,13 @@ def test_dashboard_uids_are_unique():
 @pytest.mark.parametrize("path", DASHBOARDS, ids=lambda p: p.stem)
 def test_every_panel_points_at_the_provisioned_datasource(path):
     for panel in load(path)["panels"]:
+        # A `row` is a section header, not a query. It has no datasource
+        # because it has nothing to fetch -- demanding one would force a
+        # meaningless field onto every divider.
+        if panel.get("type") == "row":
+            assert "targets" not in panel or not panel["targets"], (
+                f"{panel['title']} is a row but carries a query")
+            continue
         assert panel["datasource"]["uid"] == DS_UID, panel["title"]
 
 

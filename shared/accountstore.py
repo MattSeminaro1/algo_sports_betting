@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import re
 import time
 
 from shared import db
@@ -667,6 +668,11 @@ RANGE_LABELS = {"7d": "last 7 days", "30d": "last 30 days",
                 "1y": "last 12 months", "all": "all time"}
 
 
+# A specific calendar month, "YYYY-MM". Unlike the trailing windows these have
+# an UPPER bound too, which is why range_bounds exists alongside range_start.
+_MONTH_KEY = re.compile(r"^(\d{4})-(\d{2})$")
+
+
 def range_start(rng: str, now: float | None = None) -> float | None:
     """Epoch cutoff for a named range. None means no lower bound.
 
@@ -675,27 +681,110 @@ def range_start(rng: str, now: float | None = None) -> float | None:
     is the one calendar boundary, and is local -- a year that started at 00:00
     UTC would begin on 31 December for anyone west of Greenwich.
     """
+    return range_bounds(rng, now)[0]
+
+
+def range_bounds(rng: str,
+                 now: float | None = None) -> tuple[float | None, float | None]:
+    """(start, end) epochs for a range. None on either side means unbounded.
+
+    Every window except a named month is open-ended at the top, because a
+    trailing window ends at now by definition. A month is the one range that
+    can be entirely in the past, so it needs a ceiling -- without one,
+    "2026-08" would silently mean "August onwards".
+    """
     now = time.time() if now is None else now
+
+    m = _MONTH_KEY.match(rng or "")
+    if m:
+        y, mo = int(m.group(1)), int(m.group(2))
+        if not 1 <= mo <= 12:
+            return None, None
+        # NAIVE datetimes, converted by .timestamp(), which applies the local
+        # offset in force ON THAT DATE. Stamping a fixed tzinfo taken from
+        # today would apply today's offset to every month, so a month on the
+        # far side of a daylight-saving change would start and end an hour
+        # out -- and the month boundary is exactly where a misplaced hour
+        # moves a transaction into the wrong bucket.
+        start = datetime.datetime(y, mo, 1)
+        end = (datetime.datetime(y + 1, 1, 1) if mo == 12
+               else datetime.datetime(y, mo + 1, 1))
+        return start.timestamp(), end.timestamp()
+
     if rng == "all":
-        return None
+        return None, None
     if rng == "ytd":
         d = datetime.datetime.fromtimestamp(now).astimezone()
         return d.replace(month=1, day=1, hour=0, minute=0, second=0,
-                         microsecond=0).timestamp()
+                         microsecond=0).timestamp(), None
     days = {"7d": 7, "30d": 30, "90d": 90, "1y": 365}.get(rng)
     if days is None:
-        return None
-    return now - days * 86400.0
+        return None, None
+    return now - days * 86400.0, None
+
+
+def months() -> list[dict]:
+    """Every calendar month the account has data for, newest first.
+
+    Derived from the data rather than listed, so the dropdown shows exactly
+    what exists and grows on its own when an older month is fetched. Listing
+    twelve months of 2026 up front would offer eleven that return nothing,
+    which reads as the filter being broken rather than the ledger being short.
+    """
+    con = db.connect()
+    seen: dict[str, dict] = {}
+    for table, col in (("transactions", "created_at"),
+                       ("entries", "created_at")):
+        for r in con.execute(
+                f"""SELECT strftime('%Y-%m', {col}) AS m, COUNT(*) AS n
+                    FROM {table} WHERE {col} IS NOT NULL
+                    GROUP BY m"""):
+            if not r["m"]:
+                continue
+            d = seen.setdefault(r["m"], {"key": r["m"], "transactions": 0,
+                                         "entries": 0})
+            d["transactions" if table == "transactions" else "entries"] = r["n"]
+    out = []
+    for key in sorted(seen, reverse=True):
+        d = seen[key]
+        y, mo = key.split("-")
+        d["label"] = (datetime.date(int(y), int(mo), 1).strftime("%B %Y"))
+        out.append(d)
+    return out
+
+
+def is_valid_range(rng: str) -> bool:
+    """A named window, or a month the data actually has."""
+    return rng in RANGES or rng in {m["key"] for m in months()}
+
+
+def _month_label(rng: str) -> str:
+    m = _MONTH_KEY.match(rng or "")
+    if not m:
+        return rng
+    return datetime.date(int(m.group(1)), int(m.group(2)), 1).strftime("%B %Y")
 
 
 def performance(rng: str = "30d", now: float | None = None) -> dict:
     """Deposits, withdrawals and entry results over one window."""
     now = time.time() if now is None else now
-    rng = rng if rng in RANGES else "30d"
-    start = range_start(rng, now)
+    rng = rng if is_valid_range(rng) else "30d"
+    start, end = range_bounds(rng, now)
     con = db.connect()
-    where, args = ("", []) if start is None else (" WHERE ts >= ?", [start])
 
+    def window(col):
+        """Both bounds. A month is the only range with a ceiling, and omitting
+        it would make '2026-08' mean 'August onwards'."""
+        parts, args = [], []
+        if start is not None:
+            parts.append(f"{col} >= ?")
+            args.append(start)
+        if end is not None:
+            parts.append(f"{col} < ?")
+            args.append(end)
+        return (" WHERE " + " AND ".join(parts)) if parts else "", args
+
+    where, args = window("ts")
     t = con.execute(
         f"""SELECT kind, COUNT(*) n, SUM(amount_cents) cents
             FROM transactions{where} GROUP BY kind""", args).fetchall()
@@ -709,8 +798,7 @@ def performance(rng: str = "30d", now: float | None = None) -> dict:
     staked_txn = by_kind.get("stake", {}).get("cents", 0)
     returned_txn = by_kind.get("return", {}).get("cents", 0)
 
-    ewhere, eargs = (("", []) if start is None
-                     else (" WHERE created_ts >= ?", [start]))
+    ewhere, eargs = window("created_ts")
     e = con.execute(
         f"""SELECT COUNT(*) n, SUM(settled) n_settled,
                    SUM(amount_bet_cents) staked,
@@ -723,8 +811,8 @@ def performance(rng: str = "30d", now: float | None = None) -> dict:
 
     have_txns = con.execute("SELECT COUNT(*) n FROM transactions").fetchone()["n"]
     return {
-        "range": rng, "label": RANGE_LABELS[rng],
-        "start": start, "now": now,
+        "range": rng, "label": RANGE_LABELS.get(rng) or _month_label(rng),
+        "start": start, "end": end, "now": now,
         "deposits_cents": dep, "withdrawals_cents": wdr,
         # Money that has gone in and not come back out. Positive means the
         # account is still holding more than it has returned to you.
@@ -806,11 +894,16 @@ def transactions(rng: str = "30d", limit: int = 200,
     nothing on two thirds of its lines reads as broken data rather than as
     rows it has no column for. Pass kinds=None for the whole ledger.
     """
-    start = range_start(rng)
+    start, end = range_bounds(rng)
     where, args = [], []
     if start is not None:
         where.append("ts >= ?")
         args.append(start)
+    # A month has a ceiling; without it the table would show every row from
+    # the 1st onwards while the summary above it showed only that month.
+    if end is not None:
+        where.append("ts < ?")
+        args.append(end)
     if kinds:
         where.append(f"kind IN ({','.join('?' * len(kinds))})")
         args.extend(kinds)

@@ -122,7 +122,7 @@ WHERE b.start_time > strftime('%Y-%m-%dT%H:%M:%SZ', 'now');
 -- system notices those, because the job never got far enough to complain.
 DROP VIEW IF EXISTS v_runs;
 CREATE VIEW v_runs AS
-SELECT run_id, job, host, status,
+SELECT run_id, job, __KIND_CASE__ AS kind, host, status,
        datetime(started_ts, 'unixepoch', 'localtime') AS started,
        ROUND(duration_s, 2)                           AS seconds,
        error,
@@ -136,6 +136,7 @@ FROM runs;
 DROP VIEW IF EXISTS v_job_health;
 CREATE VIEW v_job_health AS
 SELECT job,
+       __KIND_CASE__                                   AS kind,
        COUNT(*)                                        AS runs,
        SUM(status = 'failed')                          AS failures,
        SUM(status = 'running')                         AS orphans,
@@ -282,6 +283,12 @@ FROM v_closing_lines
 WHERE line_match = 1 AND fair_prob_over IS NOT NULL AND value IS NOT NULL
 GROUP BY pp_tier, disagreement;
 """
+
+# The job classification is a Python dict (runlog.JOB_KIND) and the views need
+# it as SQL. Substituting here keeps ONE source: a job cannot read "batch" in
+# Grafana and "stream" on the page, because both are generated from the same
+# mapping. See runlog.kind_case_sql.
+_VIEWS = _VIEWS.replace("__KIND_CASE__", runlog.kind_case_sql("job"))
 
 db.register(_VIEWS)
 

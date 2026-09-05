@@ -11,18 +11,32 @@
     "from": "now-14d",
     "to": "now"
   },
-  "description": "Is it growing, is it fresh, is it running. The order matters: a job can run, exit 0 and write nothing, so growth is the only proof the pipeline works.",
+  "description": "Split by HOW EACH KIND FAILS, because they fail in ways that look nothing alike. A batch job fails by not running -- absence, visible as age. A stream fails by going silent -- it writes no row to `runs` at all, so a jobs table structurally cannot show it, and its health is the age of the quotes it writes. One list could only ever describe one of them.",
   "panels": [
     {
       "id": 1,
+      "type": "row",
+      "title": "BATCH \u2014 runs on a schedule. ABSENCE is the failure",
+      "description": "A batch job that has not run today is broken even though nothing errored and every process exited 0. So the column that matters is AGE, not status. `kind` comes from runlog.JOB_KIND via shared/views.py, so this and the /health page classify jobs from one source.",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "id": 2,
       "type": "stat",
-      "title": "Graded legs",
-      "description": "The number this project exists to produce. It went silently to zero for two days while every job reported ok \u2014 a chart of it would have shown the cliff on day one.",
+      "title": "Batch jobs late (>26h)",
+      "description": "Daily jobs that have not run in over a day. Zero is the healthy value; anything else names itself in the table below.",
       "gridPos": {
         "h": 4,
         "w": 4,
         "x": 0,
-        "y": 0
+        "y": 1
       },
       "datasource": {
         "type": "frser-sqlite-datasource",
@@ -34,7 +48,724 @@
             "lastNotNull"
           ]
         },
-        "graphMode": "area"
+        "graphMode": "none",
+        "textMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT COUNT(*) AS n FROM v_job_health WHERE kind = 'batch' AND age_h > 26",
+          "queryText": "SELECT COUNT(*) AS n FROM v_job_health WHERE kind = 'batch' AND age_h > 26",
+          "timeColumns": []
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Failed runs (24h)",
+      "description": "Jobs that ran and reported a failure. Read it beside 'Killed mid-run': a job that dies without writing an end row never lands here, so zero failures alone is not proof the night went well.",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 4,
+        "y": 1
+      },
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "algo-sqlite"
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "graphMode": "none",
+        "textMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT COUNT(*) AS failed FROM runs WHERE status='failed' AND started_ts > strftime('%s','now') - 86400",
+          "queryText": "SELECT COUNT(*) AS failed FROM runs WHERE status='failed' AND started_ts > strftime('%s','now') - 86400",
+          "timeColumns": []
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Killed mid-run",
+      "description": "Rows still marked 'running' hours later -- a reboot, a closed lid, an OOM. The job never got far enough to complain, so nothing else notices.",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 8,
+        "y": 1
+      },
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "algo-sqlite"
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "graphMode": "none",
+        "textMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT COUNT(*) AS orphans FROM runs WHERE status='running' AND started_ts < strftime('%s','now') - 10800",
+          "queryText": "SELECT COUNT(*) AS orphans FROM runs WHERE status='running' AND started_ts < strftime('%s','now') - 10800",
+          "timeColumns": []
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Board age",
+      "description": "Hours since the board was last scraped. The 5PM batch writes this.",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 12,
+        "y": 1
+      },
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "algo-sqlite"
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "graphMode": "none",
+        "textMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "h",
+          "decimals": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 26
+              },
+              {
+                "color": "red",
+                "value": 48
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT (strftime('%s','now') - MAX(updated)) / 3600.0 AS h FROM board",
+          "queryText": "SELECT (strftime('%s','now') - MAX(updated)) / 3600.0 AS h FROM board",
+          "timeColumns": []
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "Settlement age",
+      "description": "Hours since a leg was last graded. settle_outcomes runs daily at 10:20.",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 16,
+        "y": 1
+      },
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "algo-sqlite"
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "graphMode": "none",
+        "textMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "h",
+          "decimals": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 26
+              },
+              {
+                "color": "red",
+                "value": 48
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT (strftime('%s','now') - MAX(graded_ts)) / 3600.0 AS h FROM graded_legs",
+          "queryText": "SELECT (strftime('%s','now') - MAX(graded_ts)) / 3600.0 AS h FROM graded_legs",
+          "timeColumns": []
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "stat",
+      "title": "Ledger age",
+      "description": "Hours since an account row was ingested. Needs a signed-in session; when this climbs, run: python -m prediction.pp_account --login",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 20,
+        "y": 1
+      },
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "algo-sqlite"
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "graphMode": "none",
+        "textMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "h",
+          "decimals": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 26
+              },
+              {
+                "color": "red",
+                "value": 48
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT (strftime('%s','now') - MAX(ingest_ts)) / 3600.0 AS h FROM entries",
+          "queryText": "SELECT (strftime('%s','now') - MAX(ingest_ts)) / 3600.0 AS h FROM entries",
+          "timeColumns": []
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "table",
+      "title": "Batch jobs \u2014 when did each last run?",
+      "description": "AGE is the health column for a batch job. `runs` and `failures` describe the last 14 days; a job with 0 failures and an age of 40h is still broken.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 5
+      },
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "algo-sqlite"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "cellHeight": "sm"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT job, runs, failures, orphans, mean_s, max_s, last_run, age_h FROM v_job_health WHERE kind = 'batch' ORDER BY age_h DESC",
+          "queryText": "SELECT job, runs, failures, orphans, mean_s, max_s, last_run, age_h FROM v_job_health WHERE kind = 'batch' ORDER BY age_h DESC",
+          "timeColumns": []
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Archive growth",
+      "description": "These should only ever rise. A flat line is a pipeline that stopped, and it is the failure nothing else catches -- every job still exits 0.",
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 5
+      },
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "algo-sqlite"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": true
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "time series",
+          "rawQueryText": "SELECT ts * 1000 AS time, name, value FROM metrics WHERE name IN ('graded_legs','outcomes','closing_lines','board_rows','quotes') AND ts * 1000 >= $__from AND ts * 1000 <= $__to ORDER BY ts",
+          "queryText": "SELECT ts * 1000 AS time, name, value FROM metrics WHERE name IN ('graded_legs','outcomes','closing_lines','board_rows','quotes') AND ts * 1000 >= $__from AND ts * 1000 <= $__to ORDER BY ts",
+          "timeColumns": [
+            "time"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "row",
+      "title": "STREAM \u2014 always on. SILENCE is the failure",
+      "description": "A stream writes NO row to `runs`, which is why it can never appear in the jobs table above -- there is nothing to list. It does not finish, so 'last run' is meaningless. What says it is alive is the age of what it WRITES: book quotes. Judged in hours here, but a healthy stream is quiet for minutes, not hours.",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 14
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "id": 11,
+      "type": "stat",
+      "title": "Quote age \u2014 the stream's heartbeat",
+      "description": "Hours since the last book quote landed. This is the stream's ONLY health signal in the database. Green under an hour; anything in hours means it is down or disconnected, whatever the process list says.",
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 0,
+        "y": 15
+      },
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "algo-sqlite"
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "graphMode": "none",
+        "textMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "h",
+          "decimals": 2,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              },
+              {
+                "color": "red",
+                "value": 6
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT (strftime('%s','now') - MAX(ingest_ts)) / 3600.0 AS h FROM quotes",
+          "queryText": "SELECT (strftime('%s','now') - MAX(ingest_ts)) / 3600.0 AS h FROM quotes",
+          "timeColumns": []
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "type": "stat",
+      "title": "Quotes stored",
+      "description": "Total book quotes. Rising means the stream is feeding; flat means it is not, however healthy every batch job looks.",
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 6,
+        "y": 15
+      },
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "algo-sqlite"
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "graphMode": "none",
+        "textMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT COUNT(*) AS n FROM quotes",
+          "queryText": "SELECT COUNT(*) AS n FROM quotes",
+          "timeColumns": []
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "type": "stat",
+      "title": "Books seen (24h)",
+      "description": "Distinct sportsbooks quoting in the last day. A stream that is up but reading one book is degraded, and the quote count alone would not show it.",
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 12,
+        "y": 15
+      },
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "algo-sqlite"
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "graphMode": "none",
+        "textMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              },
+              {
+                "color": "green",
+                "value": 3
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT COUNT(DISTINCT book) AS n FROM quotes WHERE ingest_ts > strftime('%s','now') - 86400",
+          "queryText": "SELECT COUNT(DISTINCT book) AS n FROM quotes WHERE ingest_ts > strftime('%s','now') - 86400",
+          "timeColumns": []
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "type": "stat",
+      "title": "Players quoted (24h)",
+      "description": "Breadth of the feed. Falling with a healthy quote count means coverage narrowed rather than the stream stopping.",
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 18,
+        "y": 15
+      },
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "algo-sqlite"
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "graphMode": "none",
+        "textMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT COUNT(DISTINCT player_key) AS n FROM quotes WHERE ingest_ts > strftime('%s','now') - 86400",
+          "queryText": "SELECT COUNT(DISTINCT player_key) AS n FROM quotes WHERE ingest_ts > strftime('%s','now') - 86400",
+          "timeColumns": []
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "type": "timeseries",
+      "title": "Stream silence over time",
+      "description": "quotes_age_h should sit near zero and sawtooth. A rising line is the stream going quiet -- the failure mode a jobs table structurally cannot show, because a dead stream writes nothing at all.",
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 19
+      },
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "algo-sqlite"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "h",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": true
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "time series",
+          "rawQueryText": "SELECT ts * 1000 AS time, value FROM metrics WHERE name = 'quotes_age_h' AND ts * 1000 >= $__from AND ts * 1000 <= $__to ORDER BY ts",
+          "queryText": "SELECT ts * 1000 AS time, value FROM metrics WHERE name = 'quotes_age_h' AND ts * 1000 >= $__from AND ts * 1000 <= $__to ORDER BY ts",
+          "timeColumns": [
+            "time"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "type": "table",
+      "title": "Freshest quote per book",
+      "description": "Which feeds are actually live. A book missing here is not being read, even while the stream reports itself up.",
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 19
+      },
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "algo-sqlite"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "cellHeight": "sm"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT book, COUNT(*) AS quotes, ROUND((strftime('%s','now') - MAX(ingest_ts)) / 3600.0, 2) AS age_h FROM quotes GROUP BY book ORDER BY age_h",
+          "queryText": "SELECT book, COUNT(*) AS quotes, ROUND((strftime('%s','now') - MAX(ingest_ts)) / 3600.0, 2) AS age_h FROM quotes GROUP BY book ORDER BY age_h",
+          "timeColumns": []
+        }
+      ]
+    },
+    {
+      "id": 17,
+      "type": "row",
+      "title": "THE ARCHIVE \u2014 is it growing, and is it sound",
+      "description": "Neither batch nor stream: the state both of them produce.",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 28
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "id": 18,
+      "type": "stat",
+      "title": "Graded legs",
+      "description": "The number this project exists to produce. It went silently to zero for two days while every job reported ok -- a chart of it would have shown the cliff on day one.",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 0,
+        "y": 29
+      },
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "algo-sqlite"
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "graphMode": "none",
+        "textMode": "auto"
       },
       "fieldConfig": {
         "defaults": {
@@ -66,14 +797,15 @@
       ]
     },
     {
-      "id": 2,
+      "id": 19,
       "type": "stat",
-      "title": "Failed runs (24h)",
+      "title": "Database",
+      "description": "Archive size on disk, in MB. It should climb steadily. A step down means a prune ran; a flat line means nothing is being written.",
       "gridPos": {
         "h": 4,
         "w": 4,
         "x": 4,
-        "y": 0
+        "y": 29
       },
       "datasource": {
         "type": "frser-sqlite-datasource",
@@ -84,20 +816,20 @@
           "calcs": [
             "lastNotNull"
           ]
-        }
+        },
+        "graphMode": "none",
+        "textMode": "auto"
       },
       "fieldConfig": {
         "defaults": {
+          "unit": "decmbytes",
+          "decimals": 1,
           "thresholds": {
             "mode": "absolute",
             "steps": [
               {
-                "color": "green",
+                "color": "text",
                 "value": null
-              },
-              {
-                "color": "red",
-                "value": 1
               }
             ]
           }
@@ -108,23 +840,22 @@
         {
           "refId": "A",
           "queryType": "table",
-          "rawQueryText": "SELECT COUNT(*) AS failed FROM runs WHERE status='failed' AND started_ts > strftime('%s','now') - 86400",
-          "queryText": "SELECT COUNT(*) AS failed FROM runs WHERE status='failed' AND started_ts > strftime('%s','now') - 86400",
+          "rawQueryText": "SELECT page_count * page_size / 1048576.0 AS mb FROM pragma_page_count(), pragma_page_size()",
+          "queryText": "SELECT page_count * page_size / 1048576.0 AS mb FROM pragma_page_count(), pragma_page_size()",
           "timeColumns": []
         }
-      ],
-      "description": "Jobs that ran and reported a failure. Read it beside 'Killed mid-run': a job that dies without writing an end row never lands here, so zero failures alone is not proof the night went well."
+      ]
     },
     {
-      "id": 3,
+      "id": 20,
       "type": "stat",
-      "title": "Killed mid-run",
-      "description": "Started and never reported an end \u2014 a reboot, a closed lid, an OOM. Nothing else in the system can see these: the job never got far enough to fail.",
+      "title": "Identity conflicts",
+      "description": "Names the resolver refused to guess at. Each one is a board row that cannot be graded until it is settled by hand.",
       "gridPos": {
         "h": 4,
         "w": 4,
         "x": 8,
-        "y": 0
+        "y": 29
       },
       "datasource": {
         "type": "frser-sqlite-datasource",
@@ -135,10 +866,13 @@
           "calcs": [
             "lastNotNull"
           ]
-        }
+        },
+        "graphMode": "none",
+        "textMode": "auto"
       },
       "fieldConfig": {
         "defaults": {
+          "unit": "short",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -159,56 +893,6 @@
         {
           "refId": "A",
           "queryType": "table",
-          "rawQueryText": "SELECT COUNT(*) AS orphans FROM runs WHERE status='running' AND started_ts < strftime('%s','now') - 10800",
-          "queryText": "SELECT COUNT(*) AS orphans FROM runs WHERE status='running' AND started_ts < strftime('%s','now') - 10800",
-          "timeColumns": []
-        }
-      ]
-    },
-    {
-      "id": 4,
-      "type": "stat",
-      "title": "Identity conflicts",
-      "description": "Names the resolver refused to place rather than guess. Each is a board row that will never be graded \u2014 not urgent, but a coverage gap.",
-      "gridPos": {
-        "h": 4,
-        "w": 4,
-        "x": 12,
-        "y": 0
-      },
-      "datasource": {
-        "type": "frser-sqlite-datasource",
-        "uid": "algo-sqlite"
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ]
-        }
-      },
-      "fieldConfig": {
-        "defaults": {
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "yellow",
-                "value": 1
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "queryType": "table",
           "rawQueryText": "SELECT COUNT(*) AS conflicts FROM identity_conflicts",
           "queryText": "SELECT COUNT(*) AS conflicts FROM identity_conflicts",
           "timeColumns": []
@@ -216,117 +900,28 @@
       ]
     },
     {
-      "id": 5,
-      "type": "stat",
-      "title": "Database",
+      "id": 21,
+      "type": "timeseries",
+      "title": "Data freshness (hours)",
+      "description": "Every age series together. Batch ages sawtooth on their cadence; the stream's should hug zero.",
       "gridPos": {
-        "h": 4,
-        "w": 4,
-        "x": 16,
-        "y": 0
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 29
       },
       "datasource": {
         "type": "frser-sqlite-datasource",
         "uid": "algo-sqlite"
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ]
-        },
-        "graphMode": "area"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "decmbytes"
-        },
-        "overrides": []
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "queryType": "table",
-          "rawQueryText": "SELECT value AS mb FROM metrics WHERE name='db_mb' ORDER BY ts DESC LIMIT 1",
-          "queryText": "SELECT value AS mb FROM metrics WHERE name='db_mb' ORDER BY ts DESC LIMIT 1",
-          "timeColumns": []
-        }
-      ],
-      "description": "Archive size on disk, in MB. It should climb steadily. A step down means a prune ran, and a flat line means nothing is being written -- the same signal as Archive growth, in the units the disk cares about."
-    },
-    {
-      "id": 6,
-      "type": "stat",
-      "title": "Ledger age",
-      "description": "Entries come only from the account batch, which needs a signed-in Chrome profile. Balance snapshots do NOT \u2014 the live bridge writes those \u2014 so a fresh balance says nothing about this.",
-      "gridPos": {
-        "h": 4,
-        "w": 4,
-        "x": 20,
-        "y": 0
-      },
-      "datasource": {
-        "type": "frser-sqlite-datasource",
-        "uid": "algo-sqlite"
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ]
-        }
       },
       "fieldConfig": {
         "defaults": {
           "unit": "h",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "red",
-                "value": 30
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "queryType": "table",
-          "rawQueryText": "SELECT (strftime('%s','now') - MAX(ingest_ts)) / 3600.0 AS hours FROM entries",
-          "queryText": "SELECT (strftime('%s','now') - MAX(ingest_ts)) / 3600.0 AS hours FROM entries",
-          "timeColumns": []
-        }
-      ]
-    },
-    {
-      "id": 10,
-      "type": "timeseries",
-      "title": "Archive growth",
-      "description": "These should only ever rise. A flat line is a pipeline that stopped, and it is the failure mode nothing else catches \u2014 every job still exits 0.",
-      "gridPos": {
-        "h": 9,
-        "w": 12,
-        "x": 0,
-        "y": 4
-      },
-      "datasource": {
-        "type": "frser-sqlite-datasource",
-        "uid": "algo-sqlite"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
           "custom": {
             "lineWidth": 2,
             "fillOpacity": 8,
-            "showPoints": "never"
+            "showPoints": "never",
+            "spanNulls": true
           }
         },
         "overrides": []
@@ -335,8 +930,8 @@
         {
           "refId": "A",
           "queryType": "time series",
-          "rawQueryText": "SELECT ts * 1000 AS time, name, value FROM metrics WHERE name IN ('graded_legs','outcomes','closing_lines','board_rows','quotes') AND ts * 1000 >= $__from AND ts * 1000 <= $__to ORDER BY ts",
-          "queryText": "SELECT ts * 1000 AS time, name, value FROM metrics WHERE name IN ('graded_legs','outcomes','closing_lines','board_rows','quotes') AND ts * 1000 >= $__from AND ts * 1000 <= $__to ORDER BY ts",
+          "rawQueryText": "SELECT ts * 1000 AS time, name, value FROM metrics WHERE name LIKE '%_age_h' AND ts * 1000 >= $__from AND ts * 1000 <= $__to ORDER BY ts",
+          "queryText": "SELECT ts * 1000 AS time, name, value FROM metrics WHERE name LIKE '%_age_h' AND ts * 1000 >= $__from AND ts * 1000 <= $__to ORDER BY ts",
           "timeColumns": [
             "time"
           ]
@@ -344,191 +939,15 @@
       ]
     },
     {
-      "id": 11,
-      "type": "timeseries",
-      "title": "Data freshness (hours)",
-      "description": "A sawtooth is healthy: each job run resets its age to zero. A line that climbs and never resets is a job that stopped. The red band is where the watchdog fires.",
-      "gridPos": {
-        "h": 9,
-        "w": 12,
-        "x": 12,
-        "y": 4
-      },
-      "datasource": {
-        "type": "frser-sqlite-datasource",
-        "uid": "algo-sqlite"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "h",
-          "custom": {
-            "lineWidth": 2,
-            "fillOpacity": 5,
-            "showPoints": "never"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "red",
-                "value": 30
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "queryType": "time series",
-          "rawQueryText": "SELECT ts * 1000 AS time, name, value FROM metrics WHERE name IN ('board_age_h','outcomes_age_h','closing_age_h','entries_age_h') AND ts * 1000 >= $__from AND ts * 1000 <= $__to ORDER BY ts",
-          "queryText": "SELECT ts * 1000 AS time, name, value FROM metrics WHERE name IN ('board_age_h','outcomes_age_h','closing_age_h','entries_age_h') AND ts * 1000 >= $__from AND ts * 1000 <= $__to ORDER BY ts",
-          "timeColumns": [
-            "time"
-          ]
-        }
-      ]
-    },
-    {
-      "id": 20,
-      "type": "timeseries",
-      "title": "Job duration",
-      "description": "Drift is the early warning. A scrape creeping from 6 to 20 minutes is a DataDome problem well before it becomes a 403.",
-      "gridPos": {
-        "h": 9,
-        "w": 12,
-        "x": 0,
-        "y": 13
-      },
-      "datasource": {
-        "type": "frser-sqlite-datasource",
-        "uid": "algo-sqlite"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "s",
-          "custom": {
-            "lineWidth": 1,
-            "fillOpacity": 0,
-            "showPoints": "always",
-            "pointSize": 5
-          }
-        },
-        "overrides": []
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "queryType": "time series",
-          "rawQueryText": "SELECT started_ts * 1000 AS time, job, duration_s AS value FROM runs WHERE duration_s IS NOT NULL AND started_ts * 1000 >= $__from AND started_ts * 1000 <= $__to ORDER BY started_ts",
-          "queryText": "SELECT started_ts * 1000 AS time, job, duration_s AS value FROM runs WHERE duration_s IS NOT NULL AND started_ts * 1000 >= $__from AND started_ts * 1000 <= $__to ORDER BY started_ts",
-          "timeColumns": [
-            "time"
-          ]
-        }
-      ]
-    },
-    {
-      "id": 21,
-      "type": "table",
-      "title": "Jobs (14 days)",
-      "description": "Batch jobs only. Streams fail by going silent, not by failing to start, so they are judged from the event data instead \u2014 see /health.",
-      "gridPos": {
-        "h": 9,
-        "w": 12,
-        "x": 12,
-        "y": 13
-      },
-      "datasource": {
-        "type": "frser-sqlite-datasource",
-        "uid": "algo-sqlite"
-      },
-      "fieldConfig": {
-        "defaults": {},
-        "overrides": []
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "queryType": "table",
-          "rawQueryText": "SELECT job, COUNT(*) AS runs, SUM(status='failed') AS failures, SUM(status='running') AS orphans, ROUND(AVG(duration_s),2) AS mean_s, ROUND(MAX(duration_s),2) AS max_s, ROUND((strftime('%s','now') - MAX(started_ts))/3600.0,1) AS age_h FROM runs WHERE started_ts >= strftime('%s','now') - 14*86400 GROUP BY job ORDER BY age_h",
-          "queryText": "SELECT job, COUNT(*) AS runs, SUM(status='failed') AS failures, SUM(status='running') AS orphans, ROUND(AVG(duration_s),2) AS mean_s, ROUND(MAX(duration_s),2) AS max_s, ROUND((strftime('%s','now') - MAX(started_ts))/3600.0,1) AS age_h FROM runs WHERE started_ts >= strftime('%s','now') - 14*86400 GROUP BY job ORDER BY age_h",
-          "timeColumns": []
-        }
-      ]
-    },
-    {
-      "id": 30,
-      "type": "table",
-      "title": "Hit rate by tier",
-      "description": "standard should be a coin flip. goblin is compared to the 73.2% its payout implies. demon has no published multiplier, so there is nothing to compare it to \u2014 descriptive only.",
-      "gridPos": {
-        "h": 8,
-        "w": 8,
-        "x": 0,
-        "y": 22
-      },
-      "datasource": {
-        "type": "frser-sqlite-datasource",
-        "uid": "algo-sqlite"
-      },
-      "fieldConfig": {
-        "defaults": {},
-        "overrides": []
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "queryType": "table",
-          "rawQueryText": "SELECT tier, COUNT(*) AS legs, ROUND(AVG(over_hit),4) AS over_rate, SUM(is_push) AS pushes FROM graded_legs GROUP BY tier ORDER BY legs DESC",
-          "queryText": "SELECT tier, COUNT(*) AS legs, ROUND(AVG(over_hit),4) AS over_rate, SUM(is_push) AS pushes FROM graded_legs GROUP BY tier ORDER BY legs DESC",
-          "timeColumns": []
-        }
-      ]
-    },
-    {
-      "id": 31,
-      "type": "table",
-      "title": "Coverage per slate",
-      "gridPos": {
-        "h": 8,
-        "w": 8,
-        "x": 8,
-        "y": 22
-      },
-      "datasource": {
-        "type": "frser-sqlite-datasource",
-        "uid": "algo-sqlite"
-      },
-      "fieldConfig": {
-        "defaults": {},
-        "overrides": []
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "queryType": "table",
-          "rawQueryText": "SELECT game_date, COUNT(*) AS legs, COUNT(DISTINCT game_id) AS games, COUNT(DISTINCT player_id) AS players, ROUND(AVG(over_hit),4) AS over_rate FROM graded_legs GROUP BY game_date ORDER BY game_date DESC LIMIT 21",
-          "queryText": "SELECT game_date, COUNT(*) AS legs, COUNT(DISTINCT game_id) AS games, COUNT(DISTINCT player_id) AS players, ROUND(AVG(over_hit),4) AS over_rate FROM graded_legs GROUP BY game_date ORDER BY game_date DESC LIMIT 21",
-          "timeColumns": []
-        }
-      ],
-      "description": "Legs, games and players captured per slate date. Thin recent rows mean the scrape is missing the board rather than the board being small; the oldest row thins legitimately as pruning catches up with it."
-    },
-    {
-      "id": 32,
+      "id": 22,
       "type": "table",
       "title": "Recent failures",
+      "description": "The failure text itself, so a red count above becomes a cause without opening a log. Empty is the good state and is what it shows most days.",
       "gridPos": {
         "h": 8,
-        "w": 8,
-        "x": 16,
-        "y": 22
+        "w": 12,
+        "x": 0,
+        "y": 38
       },
       "datasource": {
         "type": "frser-sqlite-datasource",
@@ -538,16 +957,50 @@
         "defaults": {},
         "overrides": []
       },
+      "options": {
+        "cellHeight": "sm"
+      },
       "targets": [
         {
           "refId": "A",
           "queryType": "table",
-          "rawQueryText": "SELECT datetime(started_ts,'unixepoch','localtime') AS started, job, host, error FROM runs WHERE status='failed' ORDER BY run_id DESC LIMIT 25",
-          "queryText": "SELECT datetime(started_ts,'unixepoch','localtime') AS started, job, host, error FROM runs WHERE status='failed' ORDER BY run_id DESC LIMIT 25",
+          "rawQueryText": "SELECT job, kind, started, seconds, error FROM v_runs WHERE status = 'failed' ORDER BY started DESC LIMIT 20",
+          "queryText": "SELECT job, kind, started, seconds, error FROM v_runs WHERE status = 'failed' ORDER BY started DESC LIMIT 20",
           "timeColumns": []
         }
-      ],
-      "description": "The failure text itself, so a red count above turns into a cause without opening a log. Empty is the good state, and empty is what it shows most days -- which is why the count stat exists beside it."
+      ]
+    },
+    {
+      "id": 23,
+      "type": "table",
+      "title": "Coverage per slate",
+      "description": "Legs, games and players captured per slate date. Thin recent rows mean the scrape is missing the board rather than the board being small.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 38
+      },
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "algo-sqlite"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "cellHeight": "sm"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT game_date, graded_legs, games, players, standard_legs, standard_over_rate FROM v_coverage_by_date ORDER BY game_date DESC LIMIT 14",
+          "queryText": "SELECT game_date, graded_legs, games, players, standard_legs, standard_over_rate FROM v_coverage_by_date ORDER BY game_date DESC LIMIT 14",
+          "timeColumns": []
+        }
+      ]
     }
   ]
 }
