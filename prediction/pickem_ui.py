@@ -904,15 +904,45 @@ def _pick_spread(clears: list[dict], n: int) -> list[dict]:
 
 
 def _pick_stacked(clears: list[dict], n: int) -> list[dict]:
-    """The best n-1 legs from one team, plus the best leg from another.
+    """The best n-1 legs from one team, one per player, plus a leg elsewhere.
 
     PrizePicks requires at least two teams, so a pure stack is not placeable;
     this is the most correlated entry the rules allow.
+
+    ONE LEG PER PLAYER, which this did not enforce. The board carries several
+    stats for the same hitter, so `best_team[:n-1]` could quietly return two
+    legs on one player -- a same_player pair, priced here at the coarse
+    standard-tier lift of 1.337.
+
+    That number is wrong in both directions at once. The true correlation
+    between a hitter's Hits and Total Bases is mechanical and far above 1.337,
+    so the joint is understated; and the pairwise product is least accurate
+    exactly where correlation is strongest, so what it does capture is the
+    least trustworthy. Worse, iteration 9 established there is no licence to
+    use stat-pair detail for standard tier -- zero testable pairs -- so the
+    engine cannot price a same-player double at all.
+
+    A shape it cannot price is a shape it should not offer. `stacked` now means
+    what its name says: distinct players on one team.
     """
     by_team: dict = {}
     for r in clears:
         by_team.setdefault((r["league"], r["team"]), []).append(r)
-    best_team = max(by_team.values(), key=len, default=[])
+
+    def distinct_players(rows):
+        seen, out = set(), []
+        for r in rows:
+            key = r.get("player_id") or r.get("player")
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(r)
+        return out
+
+    # Pick the team with the most DISTINCT players, not the most rows: a team
+    # with six legs across two players cannot fill a 4-stack.
+    best_team = max((distinct_players(v) for v in by_team.values()),
+                    key=len, default=[])
     if len(best_team) < n - 1:
         return []
     stack = best_team[:n - 1]
