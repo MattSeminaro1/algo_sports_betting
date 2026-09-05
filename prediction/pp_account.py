@@ -438,6 +438,11 @@ def main() -> None:
                     help="headless draws a DataDome captcha and poisons the "
                          "trusted profile; it uses a throwaway one instead")
     ap.add_argument("--no-entries", action="store_true")
+    ap.add_argument("--wait", type=float, default=5.0, metavar="MINUTES",
+                    help="how long --login waits for you to sign in "
+                         "(default 5). The window is only useful if you are "
+                         "at the machine when it opens, so raise this if you "
+                         "are starting it and walking away.")
     ap.add_argument("--full", action="store_true",
                     help="walk EVERY month back to --months without stopping "
                          "at the first run of empty ones. Use for a one-off "
@@ -467,9 +472,9 @@ def main() -> None:
         print(json.dumps(accountstore.pnl(), indent=2, default=str))
         return
     if args.login:
-        raise SystemExit(0 if login() else 1)
+        raise SystemExit(0 if login(wait_minutes=args.wait) else 1)
     if args.discover:
-        raise SystemExit(0 if discover() else 1)
+        raise SystemExit(0 if discover(wait_minutes=args.wait) else 1)
     if args.daily:
         try:
             res = daily(headless=args.headless)

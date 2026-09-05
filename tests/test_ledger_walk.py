@@ -116,3 +116,14 @@ def test_the_cli_exposes_full():
     src = inspect.getsource(pp_account)
     assert '"--full"' in src
     assert "stop_after_empty=0 if args.full else 4" in src
+
+
+def test_the_login_wait_is_configurable():
+    """Five minutes is tight if you start it and walk away, and a timeout
+    changes nothing -- so the retry costs a whole round trip."""
+    import inspect
+
+    src = inspect.getsource(pp_account)
+    assert '"--wait"' in src
+    assert "login(wait_minutes=args.wait)" in src
+    assert inspect.signature(pp_account.login).parameters["wait_minutes"]
