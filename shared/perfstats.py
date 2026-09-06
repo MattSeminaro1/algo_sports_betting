@@ -72,6 +72,21 @@ _LOST_ARGS = list(results.spellings(("lost",)))
 _PENDING_SQL = results.sql_in("result", ("pending",))
 _PENDING_ARGS = list(results.spellings(("pending",)))
 
+# TWO DEFINITIONS OF A WIN, AND THIS MODULE USED TO HOLD BOTH SILENTLY.
+#
+# summary()['won'] and by()['won'] count only a clean `won`. streaks() counts
+# partial_win and cashed_out as wins too. Both render on /performance, and on
+# the live book that is a 38.2% headline win rate beside a streak calculation
+# treating 23 of 55 as wins -- with nothing on the page saying they are
+# answering different questions.
+#
+# Neither is wrong. A partial win DID return money; it also did not hit. So
+# both are reported, labelled, and the page shows them side by side rather
+# than picking one on the reader's behalf.
+ANY_WIN = ("won", "partial_win", "cashed_out")
+_ANY_WIN_SQL = results.sql_in("result", ANY_WIN)
+_ANY_WIN_ARGS = list(results.spellings(ANY_WIN))
+
 
 def summary() -> dict:
     """Staked, returned, net and ROI over settled entries."""
@@ -81,9 +96,10 @@ def summary() -> dict:
                    SUM(COALESCE(amount_bet_cents, 0)) AS staked,
                    SUM(COALESCE(amount_won_cents, 0)) AS returned,
                    SUM({_WON_SQL})                    AS won,
+                   SUM({_ANY_WIN_SQL})                AS won_any,
                    SUM({_LOST_SQL})                   AS lost
             FROM entries WHERE {_SETTLED_SQL}""",
-        _WON_ARGS + _LOST_ARGS + _SETTLED_ARGS).fetchone()
+        _WON_ARGS + _ANY_WIN_ARGS + _LOST_ARGS + _SETTLED_ARGS).fetchone()
     staked = r["staked"] or 0
     returned = r["returned"] or 0
     voided = con.execute(
@@ -97,6 +113,10 @@ def summary() -> dict:
         "won": r["won"] or 0,
         "lost": r["lost"] or 0,
         "win_rate": (r["won"] / r["n"]) if r["n"] else None,
+        # The other definition, reported beside the first rather than instead
+        # of it. streaks() has always used this one.
+        "won_any": r["won_any"] or 0,
+        "win_rate_any": (r["won_any"] / r["n"]) if r["n"] else None,
         "staked_cents": staked,
         "returned_cents": returned,
         "net_cents": returned - staked,
@@ -393,11 +413,12 @@ def streaks() -> dict:
     best = {"won": 0, "lost": 0}
     cur_kind, cur = None, 0
     for s in seq:
-        # canonical() here too: `Won` and `cashout` are the same outcomes as
-        # `won` and `cashed_out`, and a raw membership test calls both losses.
-        kind = ("won" if results.canonical(s) in ("won", "partial_win",
-                                                 "cashed_out")
-                else "lost")
+        # ANY_WIN, the same tuple summary() reports as won_any -- so the two
+        # halves of the page cannot drift apart again without the constant
+        # moving. canonical() because `Won` and `cashout` are the same
+        # outcomes as `won` and `cashed_out`, and a raw membership test calls
+        # both of them losses.
+        kind = "won" if results.canonical(s) in ANY_WIN else "lost"
         cur = cur + 1 if kind == cur_kind else 1
         cur_kind = kind
         best[kind] = max(best[kind], cur)

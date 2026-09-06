@@ -26,7 +26,8 @@ import pytest
 from shared import accountstore, db, perfstats, results  # noqa: F401
 
 
-def entry(eid, result, bet, won, to_win=None, size=3, sport="MLB"):
+def entry(eid, result, bet, won, to_win=None, size=3, sport="MLB",
+          created="2026-08-20T17:00:00.000-04:00"):
     con = db.connect()
     con.execute(
         "INSERT OR REPLACE INTO entries "
@@ -34,8 +35,7 @@ def entry(eid, result, bet, won, to_win=None, size=3, sport="MLB"):
         " amount_to_win_cents, parlay_count, sport, created_at, created_ts, "
         " ingest_ts) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
         (eid, result, 1, bet, won, to_win if to_win is not None else bet * 3,
-         size, sport, "2026-08-20T17:00:00.000-04:00", 1786000000.0,
-         1786000000.0))
+         size, sport, created, 1786000000.0, 1786000000.0))
     con.commit()
 
 
@@ -116,6 +116,52 @@ def test_verdict_judges_the_population_it_measured(aliased_book):
 
 
 # ------------------------------------------------------ aliases and casing
+
+# -------------------------------------------- two definitions, both named
+
+def test_both_win_definitions_are_reported():
+    """summary()['won'] counts a clean win; streaks() counts partial_win and
+    cashed_out as wins too. Both render on /performance and they disagree --
+    38.2% beside 23 of 55 on the live book. Reporting one and hiding the
+    other is what made that invisible."""
+    entry("w", "won", 1000, 3000)
+    entry("p", "partial_win", 1000, 1500)
+    entry("c", "cashed_out", 1000, 1200)
+    entry("l", "lost", 1000, 0)
+
+    s = perfstats.summary()
+    assert s["won"] == 1 and s["win_rate"] == pytest.approx(0.25)
+    assert s["won_any"] == 3 and s["win_rate_any"] == pytest.approx(0.75)
+
+
+def test_streaks_uses_the_same_tuple_summary_reports():
+    """One constant, so the two halves of the page cannot drift apart again
+    without it moving.
+
+    A streak length is not a count, so these are not the same number in
+    general -- the invariant is that both sides call the SAME results wins.
+    Three win-ish outcomes in a row give a run of 3 under ANY_WIN and a run of
+    1 under the clean-win definition.
+    """
+    entry("a", "won", 1000, 3000, created="2026-08-20T10:00:00.000-04:00")
+    entry("b", "partial_win", 1000, 1500,
+          created="2026-08-20T11:00:00.000-04:00")
+    entry("c", "cashed_out", 1000, 1200,
+          created="2026-08-20T12:00:00.000-04:00")
+    entry("d", "lost", 1000, 0, created="2026-08-20T13:00:00.000-04:00")
+
+    st = perfstats.streaks()
+    assert st["longest_win"] == 3          # not 1: partial/cashout are wins
+    assert st["longest_loss"] == 1
+    assert perfstats.summary()["won_any"] == 3
+
+
+def test_the_two_definitions_agree_when_nothing_is_partial():
+    entry("w", "won", 1000, 3000)
+    entry("l", "lost", 1000, 0)
+    s = perfstats.summary()
+    assert s["won"] == s["won_any"] == 1
+
 
 def test_a_ledger_spelling_counts_as_a_win(aliased_book):
     """`cashout` is `cashed_out`; counting it as a loss is a real misreport."""

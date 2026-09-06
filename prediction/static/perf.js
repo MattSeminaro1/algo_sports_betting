@@ -200,7 +200,16 @@ function insights(ins){
     + kv("roi", sgn(s.roi), signClass(s.roi))
     + kv("net", money(s.net_cents), signClass(s.net_cents))
     + kv("settled", s.settled)
+    // BOTH definitions, because the page renders both and they disagree.
+    // "win rate" counts a clean win only; the streak card below counts a
+    // partial win or a cash-out as a win too, and on this book that is 38.2%
+    // beside 23 of 55. Neither is wrong -- a partial win did return money and
+    // also did not hit -- so the page names them instead of choosing.
     + kv("win rate", s.win_rate==null ? "—" : (s.win_rate*100).toFixed(1)+"%")
+    + (s.win_rate_any!=null && s.won_any !== s.won
+        ? kv("…incl. partial / cash-out",
+             (s.win_rate_any*100).toFixed(1)+"%", "dim")
+        : "")
     + kv("p vs random", v.p_value==null ? "—" : v.p_value.toFixed(3),
          v.p_value!=null && v.p_value < 0.05 ? "good" : "")
     + kv("P(true roi < 0)", v.p_negative==null ? "—"

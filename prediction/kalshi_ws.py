@@ -261,7 +261,7 @@ async def inspect(tickers: list[str], limit: int = 25) -> None:
             print(f"  {m:<32} {s[:12]}")
 
 
-def _main() -> None:
+def _main() -> int:
     ap = argparse.ArgumentParser(description="Kalshi market data WebSocket")
     ap.add_argument("--inspect", action="store_true",
                     help="dump raw frames to learn the real message shape")
@@ -283,7 +283,9 @@ def _main() -> None:
 
     if args.inspect:
         asyncio.run(inspect(tickers, args.limit))
-        return
+        return 0
+
+    status: dict = {"rc": 0}
 
     async def run_briefly() -> None:
         """Full path: socket -> bus -> book state + event log."""
@@ -319,9 +321,20 @@ def _main() -> None:
                     b.apply_delta(env.payload["side"], env.payload["price"],
                                   env.payload["delta"], ts=env.source_ts)
 
+        failed: dict = {"error": None, "lost": 0}
+
         async def log_consumer() -> None:
             while True:
-                log.append(await log_sub.get())
+                env = await log_sub.get()
+                try:
+                    log.append(env)
+                except Exception as e:  # noqa: BLE001
+                    # Unguarded, this killed the task and nothing watched it:
+                    # frames kept arriving, the summary still printed a frame
+                    # count, and the process exited 0 having stopped writing.
+                    # Same shape as run/stream.py and parlay_ws --log.
+                    failed["error"] = failed["error"] or e
+                    failed["lost"] += 1
 
         tasks = [asyncio.create_task(t) for t in
                  (ws.run(), book_consumer(), log_consumer())]
@@ -332,6 +345,9 @@ def _main() -> None:
 
         print(f"\n{ws.messages} frames | {bus.published} published | "
               f"{log.written} logged | {store.seq.gaps_seen} seq gaps")
+        if failed["error"] is not None:
+            print(f"!! LOST {failed['lost']:,} events: {failed['error']!r}")
+            status["rc"] = 1
         if ws.unknown_types:
             print(f"unrecognised frame types: {ws.unknown_types}")
         print("\nlive books:")
@@ -339,8 +355,15 @@ def _main() -> None:
             print(f"  {b}")
         print(f"\nbus health: {bus.health()['subscribers']}")
 
-    asyncio.run(run_briefly())
+    # The status is carried in a dict rather than returned through the
+    # coroutine, so Ctrl+C cannot lose it -- that is exactly how parlay_ws's
+    # exit code went missing on the only path it was ever used on.
+    try:
+        asyncio.run(run_briefly())
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        pass
+    return status["rc"]
 
 
 if __name__ == "__main__":
-    _main()
+    raise SystemExit(_main())

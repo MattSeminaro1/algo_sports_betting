@@ -89,6 +89,7 @@ class Streamer:
         self.started = time.time()
         self.written = 0
         self.dropped_disk = 0
+        self.write_error: Exception | None = None
         self.by_venue: dict[str, int] = {}
         self.last_at: dict[str, float] = {}
         self.ws: list[ParlayWS] = []
@@ -108,7 +109,20 @@ class Streamer:
             if self.halted:
                 self.dropped_disk += 1
                 continue
-            self.log.append(env)
+            try:
+                self.log.append(env)
+            except Exception as e:  # noqa: BLE001
+                # An unguarded append killed THIS TASK, and nothing was
+                # watching it: the sockets kept streaming, the status line
+                # kept printing, and the process still exited 0 having stopped
+                # writing. Halt deliberately instead, so the drop count and
+                # the exit status both tell the truth.
+                self.write_error = self.write_error or e
+                self.halted = True
+                self.dropped_disk += 1
+                print(f"  !! event-log write failed, halting writes: {e!r}",
+                      flush=True)
+                continue
             self.written += 1
             self.by_venue[env.venue] = self.by_venue.get(env.venue, 0) + 1
             self.last_at[env.venue] = time.time()
@@ -195,6 +209,17 @@ class Streamer:
                 await asyncio.gather(*tasks, return_exceptions=True)
             self.log.close()
 
+    @property
+    def failed(self) -> bool:
+        """Did this session fail to do the one thing it exists to do?
+
+        A collector that dropped events, or stopped writing, has failed even
+        though every socket stayed up and the status line kept printing. This
+        module runs UNATTENDED -- the hand-run one got an exit status first,
+        which is backwards: nobody is watching this one's stdout.
+        """
+        return bool(self.dropped_disk or self.halted or self.write_error)
+
     def report(self) -> None:
         mins = (time.time() - self.started) / 60.0
         print("\n" + "=" * 62)
@@ -202,6 +227,8 @@ class Streamer:
         print(f"  events logged : {self.written:,}")
         if self.dropped_disk:
             print(f"  DROPPED (disk): {self.dropped_disk:,}")
+        if self.write_error is not None:
+            print(f"  WRITE FAILED  : {self.write_error!r}")
         for v, n in sorted(self.by_venue.items(), key=lambda x: -x[1]):
             print(f"    {v:<14} {n:,}")
         for w in self.ws:
@@ -223,7 +250,7 @@ def list_in_season() -> None:
     print("\n * = in the default stream set")
 
 
-def main() -> None:
+def main() -> int:
     ap = argparse.ArgumentParser(description="headless ParlayAPI event logger")
     ap.add_argument("--sports", default=",".join(DEFAULT_SPORTS),
                     help="comma-separated sport keys")
@@ -238,7 +265,8 @@ def main() -> None:
     args = ap.parse_args()
 
     if args.list:
-        return list_in_season()
+        list_in_season()
+        return 0
 
     sports = [s.strip() for s in args.sports.split(",") if s.strip()]
     if not sports:
@@ -248,12 +276,19 @@ def main() -> None:
     try:
         asyncio.run(s.run(seconds=args.hours * 3600 if args.hours else None,
                           status_every=args.status_every))
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        # Ctrl+C is the ordinary way to end an unbounded session, and on 3.11+
+        # asyncio.Runner delivers it as a CANCELLATION of the main task rather
+        # than as KeyboardInterrupt. Catching only the latter is how the same
+        # exit status went missing in prediction/parlay_ws.py.
         pass
     finally:
         s.report()
+    # The status is read from the Streamer, not returned through the coroutine,
+    # so it survives every way the run can end.
+    return 1 if s.failed else 0
 
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
-    main()
+    raise SystemExit(main())
