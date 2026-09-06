@@ -270,7 +270,7 @@ async def _amain(args) -> None:
     # venue=parlayapi still read 71 hours silent immediately afterwards. Ticks
     # stream past once; anything not written down is gone, which is the whole
     # argument for the event log in the first place.
-    logged = {"n": 0}
+    logged: dict = {"n": 0, "lost": 0, "error": None}
     persist_task = None
     if args.log:
         from shared.eventlog import EventLog
@@ -292,14 +292,39 @@ async def _amain(args) -> None:
         log_sub = bus.subscribe_all("eventlog")
 
         def drain_now() -> int:
-            """Everything queued, without waiting for more to arrive."""
+            """Everything queued, without waiting for more to arrive.
+
+            Never raises. A write failure here used to propagate: out of the
+            persist task (killing the writer), and then again out of the
+            SHUTDOWN drain inside `finally` -- which skipped log.close(), the
+            "logged N" line and ws.report(), so a disk-full session ended on a
+            traceback with no report at all.
+
+            Once the log is broken the queue is drained and DISCARDED. The
+            subscription is unbounded, so leaving it to fill costs ~519 bytes
+            an envelope -- about 140 MB an hour at the measured rate, with
+            --seconds defaulting to None. Discarding is honest here only
+            because the count is reported and the exit status is non-zero.
+            """
             n = 0
             while True:
                 try:
-                    log.append(log_sub.queue.get_nowait())
+                    env = log_sub.queue.get_nowait()
                 except asyncio.QueueEmpty:
                     return n
-                n += 1
+                if logged["error"] is not None:
+                    logged["lost"] += 1
+                    continue
+                try:
+                    log.append(env)
+                except Exception as e:  # noqa: BLE001
+                    # The envelope is already off the queue: it is lost
+                    # whatever happens, so count it rather than pretend.
+                    logged["error"] = e
+                    logged["lost"] += 1
+                    print(f"    !! event-log writer failed: {e!r}")
+                else:
+                    n += 1
 
         async def persist():
             while True:
@@ -308,13 +333,14 @@ async def _amain(args) -> None:
 
         persist_task = asyncio.create_task(persist())
 
-        # A bare create_task is only weakly referenced, and an exception out of
-        # log.append (disk full, a bad path component) would kill the writer
-        # silently -- the session would keep streaming and keep nothing while
-        # ws.report() still printed a healthy frame count. That is the exact
-        # "reports success while doing nothing" shape this work keeps finding.
+        # A bare create_task is only weakly referenced, so a crash in the
+        # writer would take it out silently -- the session would keep
+        # streaming and keep nothing while ws.report() still printed a healthy
+        # frame count. That is the "reports success while doing nothing" shape
+        # this work keeps finding.
         def _died(t: asyncio.Task) -> None:
             if not t.cancelled() and t.exception() is not None:
+                logged["error"] = logged["error"] or t.exception()
                 print(f"    !! event-log writer died: {t.exception()!r}")
 
         persist_task.add_done_callback(_died)
@@ -359,12 +385,21 @@ async def _amain(args) -> None:
             if persist_task is not None:
                 persist_task.cancel()
             logged["n"] += drain_now()
-            log.close()
+            try:
+                log.close()
+            except Exception as e:  # noqa: BLE001
+                logged["error"] = logged["error"] or e
             print(f"    logged {logged['n']:,} envelopes to the event log")
+            if logged["lost"]:
+                print(f"    !! LOST {logged['lost']:,} envelopes: "
+                      f"{logged['error']!r}")
         ws.report()
+    # A session asked to log that did not log must not exit 0. Reported after
+    # the report so the frame counts are still on screen to read alongside it.
+    return 1 if logged["error"] is not None else 0
 
 
-def _main() -> None:
+def _main() -> int:
     sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser(description="ParlayAPI odds websocket")
     ap.add_argument("--sport", default="baseball_mlb")
@@ -379,10 +414,10 @@ def _main() -> None:
                          "this the session streams and keeps nothing")
     args = ap.parse_args()
     try:
-        asyncio.run(_amain(args))
+        return asyncio.run(_amain(args)) or 0
     except KeyboardInterrupt:
-        pass
+        return 0
 
 
 if __name__ == "__main__":
-    _main()
+    raise SystemExit(_main())

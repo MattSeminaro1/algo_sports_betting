@@ -448,14 +448,33 @@ def daily(headless: bool = False) -> dict:
         # This is what turns transaction rows into an entry history with
         # outcomes, and it is the reason the job is worth running even when
         # nothing was placed: yesterday's entries settle today.
-        res["mined"] = accountstore.mine_wagers_from_ledger()
-        res["pnl"] = accountstore.pnl()
-        st = accountstore.stats()
-        run.update(entries_written=res.get("entries_written"),
-                   mined=res.get("mined"), entries_total=st.get("entries"),
-                   balance_cents=res.get("balance_cents"),
-                   signed_in=int(signed_in),
-                   fetch_failed=res.get("fetch_failed"))
+        #
+        # GUARDED, and the run.update is in a `finally`. The fetch failure is
+        # held in a local and re-raised at the very end, so anything raising
+        # in between -- the mining, pnl(), stats() -- jumped clean over both
+        # the update and the re-raise. The runs row then recorded the mining
+        # error with no signed_in and no fetch_failed, losing the login
+        # diagnosis and the fetch diagnosis at once. That is the exact
+        # diagnostic path the wider `except` was added to protect.
+        st: dict = {}
+        try:
+            res["mined"] = accountstore.mine_wagers_from_ledger()
+            res["pnl"] = accountstore.pnl()
+            st = accountstore.stats()
+        except Exception as e:  # noqa: BLE001
+            res["mine_failed"] = f"{type(e).__name__}: {e}"
+            # The fetch failure stays primary when there is one: it happened
+            # first and it is usually the cause. The mining error is recorded
+            # either way, so neither is lost.
+            if failure is None:
+                failure = e
+        finally:
+            run.update(entries_written=res.get("entries_written"),
+                       mined=res.get("mined"), entries_total=st.get("entries"),
+                       balance_cents=res.get("balance_cents"),
+                       signed_in=int(signed_in),
+                       fetch_failed=res.get("fetch_failed"),
+                       mine_failed=res.get("mine_failed"))
         # Re-raised AFTER the mining, so the run is still marked failed and the
         # digest still reports it -- a failed fetch is a real fault, it just
         # must not cost the work that never needed the network. `raise x` and

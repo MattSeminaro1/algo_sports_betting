@@ -330,9 +330,17 @@ def venue_freshness(root: Path | None = None) -> list[dict]:
         # `events.parquet` both sort newest by mtime, parse as nothing, and
         # pushed the age back onto the mtime -- one of them reporting a
         # NEGATIVE age. Size sums the partition; freshness reads `chosen`.
+        # exists() then stat() is two syscalls with a gap between them, and
+        # compact_events._drop unlinks events.jsonl the moment its verified
+        # .gz is in place. An unlink landing in that gap raised
+        # FileNotFoundError out of this whole function, which metrics
+        # swallowed into "no venues at all" and the doctor turned into a FAIL.
+        # A size is a nice-to-have; it must not be able to end the sweep.
         for f in (plain, gz):
-            if f.exists():
+            try:
                 sizes[venue] = sizes.get(venue, 0) + f.stat().st_size
+            except OSError:
+                pass
         # Seen, even with nothing readable in it. A venue whose only partition
         # holds neither named file used to be dropped from the result
         # ENTIRELY -- so it got no stream_age_h series and could not be late,
@@ -348,6 +356,7 @@ def venue_freshness(root: Path | None = None) -> list[dict]:
             newest[venue] = (day, chosen)
 
     out = []
+    unreadable = set()
     for venue, (_day, path) in newest.items():
         seen = _last_ingest_ts(path)
         # mtime only when no event in the file parses -- a partial final line,
@@ -355,6 +364,13 @@ def venue_freshness(root: Path | None = None) -> list[dict]:
         try:
             fallback = path.stat().st_mtime
         except OSError:
+            # NOT `continue`. The last fix made an EMPTY partition reportable
+            # and left this second path by which a venue silently leaves the
+            # list -- the same class of bug, one branch over. It is reachable:
+            # `chosen` is bound during the directory scan and stat()ed here in
+            # a second pass, so a compaction unlinking events.jsonl in between
+            # made the venue disappear from a concurrent sweep.
+            unreadable.add(venue)
             continue
         age = now - (seen if seen is not None else fallback)
         cad = VENUE_CADENCE.get(venue, DEFAULT_CADENCE)
@@ -377,7 +393,12 @@ def venue_freshness(root: Path | None = None) -> list[dict]:
     # Venues whose partitions exist but hold nothing readable. Reported as
     # INFINITELY old rather than omitted: dropping them let a venue answer
     # "late?" by not being in the list at all.
-    for venue in sorted(seen_venues - set(newest)):
+    #
+    # BOTH ways that happens: no named file in the partition at all, and a
+    # file that disappeared between the scan and the stat. Enumerating every
+    # path out of the list is the point -- covering one of them is what left
+    # the invariant broken last time.
+    for venue in sorted((seen_venues - set(newest)) | unreadable):
         cad = VENUE_CADENCE.get(venue, DEFAULT_CADENCE)
         out.append({
             "venue": venue,

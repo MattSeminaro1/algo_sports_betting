@@ -54,9 +54,14 @@ def test_importing_perfstats_does_not_open_the_database(tmp_path):
     import sys
 
     probe = tmp_path / "probe.db"
+    # A Path, not a str: db.connect() does DB_PATH.parent.mkdir(...), so a
+    # string would make the child die with AttributeError and the assertion
+    # that fired would be `returncode == 0` -- a traceback instead of the
+    # explanatory message, exactly when the regression had come back.
     code = (
+        "import pathlib\n"
         "import shared.db as db\n"
-        f"db.DB_PATH = r'{probe}'\n"
+        f"db.DB_PATH = pathlib.Path(r'{probe}')\n"
         "import shared.perfstats\n"
         "print('CONNECTED' if getattr(db._local, 'con', None) else 'CLEAN')\n"
     )

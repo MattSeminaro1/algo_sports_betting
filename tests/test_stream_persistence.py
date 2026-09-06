@@ -159,6 +159,108 @@ def test_every_published_envelope_reaches_the_queue():
     asyncio.run(go())
 
 
+# ------------------------------------------- a broken writer must stay loud
+
+class _StubWS:
+    """A ParlayWS that publishes N envelopes and returns."""
+
+    def __init__(self, bus, n):
+        self.bus, self.n = bus, n
+
+    async def run(self, seconds=None):
+        import time as _t
+
+        for i in range(self.n):
+            self.bus.publish(Envelope(venue="parlayapi", kind=QUOTE,
+                                      venue_id=f"m{i}", payload={"line": i},
+                                      source_ts=_t.time(), ingest_ts=_t.time()))
+            await asyncio.sleep(0)
+
+    def report(self):
+        print("--- stub report ---")
+
+
+def _run_amain(monkeypatch, tmp_path, capsys, append_raises, n=200):
+    """Drive _amain with a stub stream and a possibly-broken event log."""
+    from shared import eventlog
+
+    class _Log:
+        def __init__(self, *a, **kw):
+            self.written, self.closed = 0, False
+
+        def append(self, env):
+            if append_raises:
+                raise OSError(28, "No space left on device")
+            self.written += 1
+
+        def close(self):
+            self.closed = True
+
+    made = {}
+
+    def _factory(*a, **kw):
+        made["log"] = _Log()
+        return made["log"]
+
+    monkeypatch.setattr(eventlog, "EventLog", _factory)
+    monkeypatch.setattr(parlay_ws, "ParlayWS",
+                        lambda sport, bus=None, event_ids=(): _StubWS(bus, n))
+
+    class Args:
+        sport, seconds, event, show, log = "baseball_mlb", 1.0, None, 0, True
+
+    rc = asyncio.run(parlay_ws._amain(Args()))
+    return rc, made.get("log"), capsys.readouterr().out
+
+
+def test_a_broken_log_still_closes_and_reports(monkeypatch, tmp_path, capsys):
+    """The write failure used to propagate out of the SHUTDOWN drain, inside
+    `finally` -- so log.close(), the "logged N" line and ws.report() were all
+    skipped and a disk-full session ended on a traceback with no report."""
+    rc, log, out = _run_amain(monkeypatch, tmp_path, capsys, append_raises=True)
+    assert log.closed is True
+    assert "logged" in out
+    assert "stub report" in out
+
+
+def test_a_broken_log_exits_non_zero(monkeypatch, tmp_path, capsys):
+    """A session asked to log that logged nothing must not report success."""
+    rc, _log, _out = _run_amain(monkeypatch, tmp_path, capsys,
+                                append_raises=True)
+    assert rc == 1
+
+
+def test_a_working_log_exits_zero(monkeypatch, tmp_path, capsys):
+    rc, log, out = _run_amain(monkeypatch, tmp_path, capsys,
+                              append_raises=False)
+    assert rc == 0 and log.written > 0
+    assert "LOST" not in out
+
+
+def test_lost_envelopes_are_counted_and_named(monkeypatch, tmp_path, capsys):
+    """Once the log is broken the queue is drained and DISCARDED, to bound
+    memory on an unbounded subscription -- which is only honest because the
+    loss is counted and printed."""
+    rc, _log, out = _run_amain(monkeypatch, tmp_path, capsys,
+                               append_raises=True, n=50)
+    assert "LOST" in out
+    assert "No space left" in out
+
+
+def test_the_queue_does_not_grow_without_bound_after_a_failure(monkeypatch,
+                                                              tmp_path,
+                                                              capsys):
+    """subscribe_all is unbounded: leaving it to fill costs ~519 bytes an
+    envelope, about 140MB/hour at the measured rate, and --seconds defaults
+    to None."""
+    rc, _log, out = _run_amain(monkeypatch, tmp_path, capsys,
+                               append_raises=True, n=500)
+    import re as _re
+
+    lost = int(_re.search(r"LOST ([\d,]+)", out).group(1).replace(",", ""))
+    assert lost >= 500          # drained and discarded, not retained
+
+
 # ------------------------------------------------------ what it writes down
 
 def test_an_appended_envelope_is_readable_by_venue_freshness(tmp_path):

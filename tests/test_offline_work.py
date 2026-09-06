@@ -196,6 +196,92 @@ def test_the_run_records_that_it_was_not_signed_in(stale_login):
     assert json.loads(row["metrics"])["signed_in"] == 0
 
 
+class _Working:
+    """A scraper whose session is fine, so only the mining can fail.
+
+    /users/current returns one resource object; every list endpoint returns an
+    empty collection. Getting that wrong makes record_entries iterate the keys
+    of a dict and fail on a str, which is a stub bug wearing a product bug's
+    clothes.
+    """
+
+    def __init__(self, *a, **kw):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def warm_up(self):
+        pass
+
+    def get_json(self, url):
+        if "users/current" in url:
+            return {"data": {"attributes": {"credit": 10.0}}}
+        return {"data": [], "included": [], "meta": {}}
+
+
+# --------------------- a failing mine must not erase the fetch failure
+
+def test_a_mining_failure_does_not_hide_the_fetch_failure(monkeypatch):
+    """`failure` was held in a local and re-raised at the very end, so
+    anything raising in between jumped clean over both the run.update and the
+    re-raise. The runs row then recorded the mining error with no signed_in
+    and no fetch_failed -- losing the login diagnosis and the fetch diagnosis
+    at once, which is the exact path the wider except was added to protect."""
+    import json
+
+    from shared import accountstore, db
+
+    monkeypatch.setattr(pp_account, "PrizePicksScraper", _ServerError)
+    monkeypatch.setattr(
+        accountstore, "mine_wagers_from_ledger",
+        lambda: (_ for _ in ()).throw(RuntimeError("database is locked")))
+
+    # The FETCH failure stays primary: it happened first and is usually cause.
+    with pytest.raises(pp_account.ScrapeError, match="503"):
+        pp_account.daily()
+
+    row = db.connect().execute(
+        "SELECT metrics FROM runs WHERE job='account_batch' "
+        "ORDER BY started_ts DESC LIMIT 1").fetchone()
+    m = json.loads(row["metrics"])
+    assert "503" in m["fetch_failed"]
+    assert "database is locked" in m["mine_failed"]
+
+
+def test_a_mining_failure_alone_still_raises(monkeypatch):
+    """With no fetch failure to outrank it, the mining error is the fault."""
+    from shared import accountstore
+
+    monkeypatch.setattr(pp_account, "PrizePicksScraper", _Working)
+    monkeypatch.setattr(
+        accountstore, "mine_wagers_from_ledger",
+        lambda: (_ for _ in ()).throw(RuntimeError("disk full")))
+    with pytest.raises(RuntimeError, match="disk full"):
+        pp_account.daily()
+
+
+def test_the_run_is_still_updated_when_mining_fails(monkeypatch):
+    """run.update sits in a `finally` now -- a raise used to skip it."""
+    import json
+
+    from shared import accountstore, db
+
+    monkeypatch.setattr(pp_account, "PrizePicksScraper", _ServerError)
+    monkeypatch.setattr(
+        accountstore, "mine_wagers_from_ledger",
+        lambda: (_ for _ in ()).throw(RuntimeError("x")))
+    with pytest.raises(pp_account.ScrapeError):
+        pp_account.daily()
+    row = db.connect().execute(
+        "SELECT metrics FROM runs WHERE job='account_batch' "
+        "ORDER BY started_ts DESC LIMIT 1").fetchone()
+    assert json.loads(row["metrics"])["signed_in"] == 1
+
+
 # ------------------------------------------- the wrappers report their status
 
 WRAPPERS = ["run_account.cmd", "run_coverage_audit.cmd", "run_daily.cmd",

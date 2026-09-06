@@ -14,6 +14,7 @@ to be believed.
 """
 
 import json
+import pathlib
 import time
 
 import pytest
@@ -284,6 +285,61 @@ def test_a_venue_with_nothing_readable_is_reported_not_dropped(tmp_path):
     assert [r["venue"] for r in rows] == ["ghost"]
     assert rows[0]["readable"] is False
     assert rows[0]["late"] is True          # undeclared => supervised
+
+
+def test_a_file_deleted_between_the_scan_and_the_stat_is_still_reported(
+        tmp_path, monkeypatch):
+    """The SECOND way a venue could vanish, missed by the first fix.
+
+    venue_freshness binds `chosen` while walking the directories and stat()s
+    it in a later pass. compact_events._drop unlinks events.jsonl the moment
+    its verified .gz exists, so a compaction landing in that window made the
+    venue disappear from a concurrent sweep -- no age series, not late, and
+    the doctor reporting "no event-log partitions yet" instead of a fault.
+    """
+    d = tmp_path / "date=2026-09-02" / "venue=nws"
+    d.mkdir(parents=True)
+    p = d / "events.jsonl"
+    p.write_text(json.dumps({"ingest_ts": time.time()}) + "\n", encoding="utf-8")
+
+    real_stat = pathlib.Path.stat
+    calls = {"n": 0}
+
+    def vanishing(self, *a, **kw):
+        # Survive the size pass, disappear before the freshness pass.
+        if self.name == "events.jsonl":
+            calls["n"] += 1
+            if calls["n"] > 1:
+                raise FileNotFoundError(str(self))
+        return real_stat(self, *a, **kw)
+
+    monkeypatch.setattr(pathlib.Path, "stat", vanishing)
+    rows = eventlog.venue_freshness(tmp_path)
+    assert [r["venue"] for r in rows] == ["nws"]
+    assert rows[0]["readable"] is False
+
+
+def test_a_vanishing_file_does_not_abort_the_whole_sweep(tmp_path, monkeypatch):
+    """exists() then stat() is two syscalls with a gap. An unlink landing in
+    it raised FileNotFoundError out of venue_freshness entirely, which metrics
+    swallowed into "no venues" -- losing every other venue's reading too."""
+    for v in ("nws", "kalshi_weather"):
+        d = tmp_path / "date=2026-09-02" / f"venue={v}"
+        d.mkdir(parents=True)
+        (d / "events.jsonl").write_text(
+            json.dumps({"ingest_ts": time.time()}) + "\n", encoding="utf-8")
+
+    real_stat = pathlib.Path.stat
+
+    def vanishing(self, *a, **kw):
+        if "kalshi_weather" in str(self) and self.name == "events.jsonl":
+            raise FileNotFoundError(str(self))
+        return real_stat(self, *a, **kw)
+
+    monkeypatch.setattr(pathlib.Path, "stat", vanishing)
+    rows = eventlog.venue_freshness(tmp_path)
+    assert {r["venue"] for r in rows} == {"nws", "kalshi_weather"}
+    assert next(r for r in rows if r["venue"] == "nws")["age_h"] < 1
 
 
 def test_an_unreadable_venue_is_late_but_writes_no_age_series(tmp_path,
