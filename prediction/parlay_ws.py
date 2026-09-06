@@ -271,20 +271,53 @@ async def _amain(args) -> None:
     # stream past once; anything not written down is gone, which is the whole
     # argument for the event log in the first place.
     logged = {"n": 0}
+    persist_task = None
     if args.log:
         from shared.eventlog import EventLog
 
         log = EventLog()
-        log_sub = bus.subscribe_latest("parlay_ws_log")
+        # subscribe_all, NOT subscribe_latest.
+        #
+        # A conflating subscription REPLACES the pending envelope for a market
+        # and counts the loss as `dropped`. The first version used it and threw
+        # away 557 of 1,318 rows in one 30-second session -- intermediate
+        # quotes, gone and unrecoverable. That contradicts the first line of
+        # eventlog.py ("every message we ever received, replayable") and makes
+        # replay unable to reproduce what the system knew and when, which is
+        # the entire reason the log exists. bus.py's own worked example names
+        # its unbounded subscription "eventlog" for exactly this reason.
+        #
+        # Unbounded is the right risk here: the alternative to memory growth if
+        # the writer stalls is silent data loss, and this is the archive.
+        log_sub = bus.subscribe_all("eventlog")
+
+        def drain_now() -> int:
+            """Everything queued, without waiting for more to arrive."""
+            n = 0
+            while True:
+                try:
+                    log.append(log_sub.queue.get_nowait())
+                except asyncio.QueueEmpty:
+                    return n
+                n += 1
 
         async def persist():
             while True:
                 await asyncio.sleep(1.0)
-                for env in await log_sub.drain():
-                    log.append(env)
-                    logged["n"] += 1
+                logged["n"] += drain_now()
 
-        asyncio.create_task(persist())
+        persist_task = asyncio.create_task(persist())
+
+        # A bare create_task is only weakly referenced, and an exception out of
+        # log.append (disk full, a bad path component) would kill the writer
+        # silently -- the session would keep streaming and keep nothing while
+        # ws.report() still printed a healthy frame count. That is the exact
+        # "reports success while doing nothing" shape this work keeps finding.
+        def _died(t: asyncio.Task) -> None:
+            if not t.cancelled() and t.exception() is not None:
+                print(f"    !! event-log writer died: {t.exception()!r}")
+
+        persist_task.add_done_callback(_died)
 
     seen = {"n": 0}
     if args.show:
@@ -314,23 +347,18 @@ async def _amain(args) -> None:
     except KeyboardInterrupt:
         pass
     finally:
-        # Drain what the subscriber has not picked up yet before closing, or
-        # the last second of a session is dropped on every clean exit.
+        # Drain what the writer has not picked up yet before closing, or the
+        # last second of every session is lost on a clean exit.
         #
-        # BOUNDED, because ConflatingSubscription.drain() waits for at least
-        # one NEW update -- correct for a live consumer, fatal here: the
-        # stream has already stopped, so nothing will ever arrive and a plain
-        # `await drain()` hangs the process forever instead of exiting at
-        # --seconds. Checked by a test, because the hang only appears on a
-        # clean shutdown with an empty backlog.
+        # get_nowait() in a loop, so this cannot block. The earlier version
+        # awaited ConflatingSubscription.drain(), which waits for at least one
+        # NEW update -- right for a live consumer, fatal at shutdown: the
+        # stream has already stopped, nothing will ever arrive, and the
+        # process hung past --seconds instead of exiting.
         if args.log:
-            try:
-                pending = await asyncio.wait_for(log_sub.drain(), timeout=2.0)
-            except (asyncio.TimeoutError, TimeoutError):
-                pending = []
-            for env in pending:
-                log.append(env)
-                logged["n"] += 1
+            if persist_task is not None:
+                persist_task.cancel()
+            logged["n"] += drain_now()
             log.close()
             print(f"    logged {logged['n']:,} envelopes to the event log")
         ws.report()
@@ -346,9 +374,9 @@ def _main() -> None:
     ap.add_argument("--show", type=int, default=0,
                     help="print the first N streamed quotes")
     ap.add_argument("--log", action="store_true",
-                    help="persist every envelope to the event log "
-                         "(data/events/date=*/venue=parlayapi/); without this "
-                         "the session streams and keeps nothing")
+                    help="persist every envelope, unconflated, to the event "
+                         "log (data/events/date=*/venue=parlayapi/); without "
+                         "this the session streams and keeps nothing")
     args = ap.parse_args()
     try:
         asyncio.run(_amain(args))

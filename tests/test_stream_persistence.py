@@ -35,6 +35,18 @@ def _parser_flags(mod) -> set[str]:
     return set(re.findall(r'add_argument\(\s*"--([a-z][a-z0-9-]*)"', src))
 
 
+def _code(mod) -> str:
+    """Source with comment lines removed.
+
+    These tests read the source because the behaviour they pin only appears at
+    runtime in a live session. Comments here EXPLAIN the discarded designs by
+    name, so matching raw text finds the prose rather than the code.
+    """
+    return "\n".join(
+        l for l in pathlib.Path(mod.__file__).read_text(encoding="utf-8")
+        .splitlines() if not l.strip().startswith("#"))
+
+
 def test_every_flag_the_docstring_advertises_is_accepted():
     """`--log` was in the usage block for as long as the file existed and
     never reached the parser. A docstring that tells you to run a command
@@ -50,11 +62,11 @@ def test_log_is_one_of_them():
 # ------------------------------------------------ the shutdown drain is bounded
 
 def test_a_conflating_drain_blocks_forever_when_nothing_more_arrives():
-    """States the hazard the shutdown path has to work around.
+    """Why the log does not use a conflating subscription's drain().
 
-    drain() waits for at least one NEW update. That is correct for a live
-    consumer and fatal at shutdown: the stream has already stopped, so nothing
-    will ever arrive.
+    It waits for at least one NEW update -- right for a live consumer, fatal
+    at shutdown: the stream has already stopped, so nothing will ever arrive
+    and the process hangs past --seconds instead of exiting.
     """
     async def go():
         sub = Bus().subscribe_latest("t")
@@ -64,36 +76,87 @@ def test_a_conflating_drain_blocks_forever_when_nothing_more_arrives():
     asyncio.run(go())
 
 
-def test_the_bounded_drain_still_collects_what_is_pending():
-    """The bound must not cost the last second of a session."""
-    import time
-
-    async def go():
-        bus = Bus()
-        sub = bus.subscribe_latest("t")
-        bus.publish(Envelope(venue="parlayapi", kind=QUOTE, venue_id="m1",
-                             payload={"book": "dk"},
-                             source_ts=time.time(), ingest_ts=time.time()))
-        got = await asyncio.wait_for(sub.drain(), timeout=2.0)
-        assert len(got) == 1
-
-    asyncio.run(go())
+def test_the_shutdown_drain_cannot_block():
+    """get_nowait in a loop -- no timeout to tune and no way to hang."""
+    code = _code(parlay_ws)
+    tail = code.split("finally:")[-1]
+    assert "drain_now()" in tail
+    assert "await" not in tail.split("log.close()")[0], (
+        "the shutdown drain must not await anything")
+    assert "queue.get_nowait()" in code
 
 
-def test_the_shutdown_path_uses_a_timeout():
-    """Read from the source, because the hang only shows on a clean exit with
-    an empty backlog -- exactly the case a happy-path run never reaches."""
+def test_the_writer_task_is_cancelled_on_the_way_out():
+    code = _code(parlay_ws)
+    assert "persist_task.cancel()" in code.split("finally:")[-1]
+
+
+def test_a_dead_writer_is_reported():
+    """A bare create_task is only weakly referenced, and an exception out of
+    log.append would kill the writer silently -- the session keeps streaming,
+    keeps nothing, and still prints a healthy frame count."""
     src = pathlib.Path(parlay_ws.__file__).read_text(encoding="utf-8")
-    tail = src.split("finally:")[-1]
-    assert "wait_for(log_sub.drain()" in tail, (
-        "an unbounded drain here hangs the process instead of exiting at "
-        "--seconds")
-    assert "TimeoutError" in tail
+    assert "add_done_callback" in src
+    assert "event-log writer died" in src
 
 
 def test_the_log_is_closed_on_the_way_out():
     src = pathlib.Path(parlay_ws.__file__).read_text(encoding="utf-8")
     assert "log.close()" in src.split("finally:")[-1]
+
+
+# --------------------------------------------- the log must not be conflated
+
+def test_the_log_subscribes_unconflated():
+    """subscribe_latest REPLACES the pending envelope for a market and books
+    the loss as `dropped`. The first version used it and threw away 557 of
+    1,318 rows in one 30-second session.
+
+    That contradicts eventlog.py's first line -- "every message we ever
+    received, replayable" -- and makes replay unable to reproduce what the
+    system knew and when, which is the whole reason the log exists.
+    """
+    code = _code(parlay_ws)
+    log_block = code.split("if args.log:")[1].split("seen = ")[0]
+    assert "subscribe_all" in log_block
+    assert "subscribe_latest" not in log_block
+
+
+def test_a_conflating_subscription_really_does_drop():
+    """States the property the choice above turns on, so the reasoning is
+    checked rather than asserted."""
+    import time
+
+    async def go():
+        bus = Bus()
+        latest = bus.subscribe_latest("conflating")
+        every = bus.subscribe_all("unconflated")
+        for i in range(3):
+            bus.publish(Envelope(venue="parlayapi", kind=QUOTE, venue_id="m1",
+                                 payload={"line": i}, source_ts=time.time(),
+                                 ingest_ts=time.time()))
+        assert latest.backlog == 1 and latest.dropped == 2
+        assert every.backlog == 3 and every.dropped == 0
+
+    asyncio.run(go())
+
+
+def test_every_published_envelope_reaches_the_queue():
+    import time
+
+    async def go():
+        bus = Bus()
+        sub = bus.subscribe_all("eventlog")
+        for i in range(50):
+            bus.publish(Envelope(venue="parlayapi", kind=QUOTE,
+                                 venue_id=f"m{i % 5}", payload={"line": i},
+                                 source_ts=time.time(), ingest_ts=time.time()))
+        drained = []
+        while not sub.queue.empty():
+            drained.append(sub.queue.get_nowait())
+        assert len(drained) == 50          # 50 updates over 5 markets, all kept
+
+    asyncio.run(go())
 
 
 # ------------------------------------------------------ what it writes down
@@ -116,6 +179,8 @@ def test_an_appended_envelope_is_readable_by_venue_freshness(tmp_path):
     assert [r["venue"] for r in rows] == ["parlayapi"]
     assert rows[0]["from_mtime"] is False
     assert rows[0]["age_h"] < 0.01
+
+
 
 
 

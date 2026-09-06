@@ -49,29 +49,49 @@ from shared import db, results
 SETTLED = results.WON_OR_LOST
 VOID = results.VOID
 
+# EVERY query in this module uses these. Naming them once is the point.
+#
+# The first pass at this made summary() alias-aware and left the other six
+# queries binding the raw tuple with `result IN (?,?,?,?)`. That was WORSE than
+# before: the module had at least been uniformly alias-blind, and the fix made
+# summary() disagree with by(), cumulative(), streaks() and _settled_rows() --
+# all of which land in one /performance payload. verdict() was the worst of
+# them, resampling _settled_rows() while taking `observed` from summary(), so
+# the p-value was computed against a different population than the statistic.
+#
+# A test asserts no raw `result IN` / `result =` comparison survives here, so
+# the seventh query cannot reintroduce it.
+_SETTLED_SQL = results.sql_in("result", SETTLED)
+_SETTLED_ARGS = list(results.spellings(SETTLED))
+_VOID_SQL = results.sql_in("result", VOID)
+_VOID_ARGS = list(results.spellings(VOID))
+_WON_SQL = results.sql_in("result", ("won",))
+_WON_ARGS = list(results.spellings(("won",)))
+_LOST_SQL = results.sql_in("result", ("lost",))
+_LOST_ARGS = list(results.spellings(("lost",)))
+_PENDING_SQL = results.sql_in("result", ("pending",))
+_PENDING_ARGS = list(results.spellings(("pending",)))
+
 
 def summary() -> dict:
     """Staked, returned, net and ROI over settled entries."""
     con = db.connect()
     r = con.execute(
-        f"""SELECT COUNT(*)                                  AS n,
-                   SUM(COALESCE(amount_bet_cents, 0))        AS staked,
-                   SUM(COALESCE(amount_won_cents, 0))        AS returned,
-                   SUM({results.sql_in('result', ('won',))}) AS won,
-                   SUM({results.sql_in('result', ('lost',))}) AS lost
-            FROM entries WHERE {results.sql_in('result', SETTLED)}""",
-        list(results.spellings(("won",)))
-        + list(results.spellings(("lost",)))
-        + list(results.spellings(SETTLED))).fetchone()
+        f"""SELECT COUNT(*)                           AS n,
+                   SUM(COALESCE(amount_bet_cents, 0)) AS staked,
+                   SUM(COALESCE(amount_won_cents, 0)) AS returned,
+                   SUM({_WON_SQL})                    AS won,
+                   SUM({_LOST_SQL})                   AS lost
+            FROM entries WHERE {_SETTLED_SQL}""",
+        _WON_ARGS + _LOST_ARGS + _SETTLED_ARGS).fetchone()
     staked = r["staked"] or 0
     returned = r["returned"] or 0
     voided = con.execute(
         f"SELECT COUNT(*) n, SUM(COALESCE(amount_bet_cents, 0)) c FROM entries "
-        f"WHERE {results.sql_in('result', VOID)}",
-        list(results.spellings(VOID))).fetchone()
+        f"WHERE {_VOID_SQL}", _VOID_ARGS).fetchone()
     pending = con.execute(
-        "SELECT COUNT(*) n, SUM(amount_bet_cents) c FROM entries "
-        "WHERE result = 'pending'").fetchone()
+        f"SELECT COUNT(*) n, SUM(COALESCE(amount_bet_cents, 0)) c FROM entries "
+        f"WHERE {_PENDING_SQL}", _PENDING_ARGS).fetchone()
     return {
         "settled": r["n"] or 0,
         "won": r["won"] or 0,
@@ -89,10 +109,9 @@ def summary() -> dict:
 
 
 def _settled_rows() -> list[tuple[int, int]]:
-    marks = ",".join("?" * len(SETTLED))
     return [(r[0] or 0, r[1] or 0) for r in db.connect().execute(
         f"SELECT amount_bet_cents, amount_won_cents FROM entries "
-        f"WHERE result IN ({marks})", SETTLED)]
+        f"WHERE {_SETTLED_SQL}", _SETTLED_ARGS)]
 
 
 def bootstrap_roi(trials: int = 5000, seed: int = 7) -> dict:
@@ -215,12 +234,11 @@ def null_test(model_ev: float = -0.26, trials: int = 20000,
     A p-value of 0.15 means one run in seven does this well by luck alone --
     on 46 parlays that is not an edge, it is a Tuesday.
     """
-    marks = ",".join("?" * len(SETTLED))
     rows = [(r[0] or 0, (r[1] or 0) / (r[0] or 1))
             for r in db.connect().execute(
                 f"""SELECT amount_bet_cents, amount_to_win_cents FROM entries
-                    WHERE result IN ({marks}) AND amount_bet_cents > 0
-                      AND amount_to_win_cents > 0""", SETTLED)]
+                    WHERE {_SETTLED_SQL} AND amount_bet_cents > 0
+                      AND amount_to_win_cents > 0""", _SETTLED_ARGS)]
     if len(rows) < 10:
         return {"n": len(rows),
                 "why": f"needs 10+ entries with a recorded payout; "
@@ -292,14 +310,14 @@ def cumulative() -> list[dict]:
     was made -- a chart ordered by payout date makes a losing streak look like
     a flat line followed by a cliff.
     """
-    marks = ",".join("?" * len(SETTLED))
     rows = db.connect().execute(
         f"""SELECT date(created_at) AS d,
-                   SUM(amount_won_cents - amount_bet_cents) AS net,
-                   SUM(amount_bet_cents)                    AS staked,
-                   COUNT(*)                                 AS n
-            FROM entries WHERE result IN ({marks}) AND created_at IS NOT NULL
-            GROUP BY d ORDER BY d""", SETTLED).fetchall()
+                   SUM(COALESCE(amount_won_cents, 0)
+                       - COALESCE(amount_bet_cents, 0)) AS net,
+                   SUM(COALESCE(amount_bet_cents, 0))   AS staked,
+                   COUNT(*)                             AS n
+            FROM entries WHERE {_SETTLED_SQL} AND created_at IS NOT NULL
+            GROUP BY d ORDER BY d""", _SETTLED_ARGS).fetchall()
     out, run, run_staked = [], 0, 0
     for r in rows:
         run += r["net"] or 0
@@ -340,16 +358,17 @@ def by(dimension: str) -> list[dict]:
            "mode": "game_mode"}.get(dimension)
     if not col:
         return []
-    marks = ",".join("?" * len(SETTLED))
     rows = [dict(r) for r in db.connect().execute(
         f"""SELECT {col} AS bucket, COUNT(*) n,
-                   SUM(result = 'won')                     AS won,
-                   SUM(amount_bet_cents)                   AS staked,
-                   SUM(amount_won_cents)                   AS returned,
-                   ROUND(1.0 * SUM(amount_won_cents - amount_bet_cents)
-                         / NULLIF(SUM(amount_bet_cents), 0), 4) AS roi
-            FROM entries WHERE result IN ({marks})
-            GROUP BY bucket ORDER BY n DESC""", SETTLED)]
+                   SUM({_WON_SQL})                    AS won,
+                   SUM(COALESCE(amount_bet_cents, 0)) AS staked,
+                   SUM(COALESCE(amount_won_cents, 0)) AS returned,
+                   ROUND(1.0 * SUM(COALESCE(amount_won_cents, 0)
+                                   - COALESCE(amount_bet_cents, 0))
+                         / NULLIF(SUM(COALESCE(amount_bet_cents, 0)), 0), 4) AS roi
+            FROM entries WHERE {_SETTLED_SQL}
+            GROUP BY bucket ORDER BY n DESC""",
+        _WON_ARGS + _SETTLED_ARGS)]
     if dimension != "sport":
         return rows
 
@@ -368,14 +387,17 @@ def by(dimension: str) -> list[dict]:
 
 def streaks() -> dict:
     """Longest runs, which is what a losing patch feels like from inside."""
-    marks = ",".join("?" * len(SETTLED))
     seq = [r[0] for r in db.connect().execute(
-        f"SELECT result FROM entries WHERE result IN ({marks}) "
-        f"AND created_at IS NOT NULL ORDER BY created_at", SETTLED)]
+        f"SELECT result FROM entries WHERE {_SETTLED_SQL} "
+        f"AND created_at IS NOT NULL ORDER BY created_at", _SETTLED_ARGS)]
     best = {"won": 0, "lost": 0}
     cur_kind, cur = None, 0
     for s in seq:
-        kind = "won" if s in ("won", "partial_win", "cashed_out") else "lost"
+        # canonical() here too: `Won` and `cashout` are the same outcomes as
+        # `won` and `cashed_out`, and a raw membership test calls both losses.
+        kind = ("won" if results.canonical(s) in ("won", "partial_win",
+                                                 "cashed_out")
+                else "lost")
         cur = cur + 1 if kind == cur_kind else 1
         cur_kind = kind
         best[kind] = max(best[kind], cur)

@@ -276,7 +276,7 @@ def _last_ingest_ts(path: Path) -> float | None:
             lines = [last] if last else []
         else:
             lines = _tail_lines(path, _TAIL_BYTES)
-    except (OSError, EOFError, gzip.BadGzipFile):
+    except (OSError, EOFError):     # BadGzipFile is an OSError subclass
         return None
     for line in reversed(lines):
         try:
@@ -311,6 +311,7 @@ def venue_freshness(root: Path | None = None) -> list[dict]:
     now = time.time()
     newest: dict[str, tuple[str, Path]] = {}
     sizes: dict[str, int] = {}
+    seen_venues: set[str] = set()
     for d in base.glob("date=*/venue=*"):
         if not d.is_dir():
             continue
@@ -332,6 +333,12 @@ def venue_freshness(root: Path | None = None) -> list[dict]:
         for f in (plain, gz):
             if f.exists():
                 sizes[venue] = sizes.get(venue, 0) + f.stat().st_size
+        # Seen, even with nothing readable in it. A venue whose only partition
+        # holds neither named file used to be dropped from the result
+        # ENTIRELY -- so it got no stream_age_h series and could not be late,
+        # which defeats "0 late means nothing is late" by making the venue
+        # disappear instead. Absence must be reportable.
+        seen_venues.add(venue)
         if chosen is None:
             continue
         # By PARTITION DATE, not mtime. The directory name is the day the
@@ -364,6 +371,25 @@ def venue_freshness(root: Path | None = None) -> list[dict]:
             # Only a supervised venue can be late: something is meant to be
             # driving it. An unsupervised one is idle by construction.
             "late": bool(cad["supervised"] and every and age > every * LATE_FACTOR),
+            "readable": True,
+        })
+
+    # Venues whose partitions exist but hold nothing readable. Reported as
+    # INFINITELY old rather than omitted: dropping them let a venue answer
+    # "late?" by not being in the list at all.
+    for venue in sorted(seen_venues - set(newest)):
+        cad = VENUE_CADENCE.get(venue, DEFAULT_CADENCE)
+        out.append({
+            "venue": venue,
+            "age_s": float("inf"),
+            "age_h": float("inf"),
+            "bytes": sizes.get(venue, 0),
+            "from_mtime": False,
+            "driver": cad["driver"],
+            "supervised": cad["supervised"],
+            "expected_every_s": cad["every_s"],
+            "late": bool(cad["supervised"] and cad["every_s"]),
+            "readable": False,
         })
     return sorted(out, key=lambda d: d["age_s"])
 

@@ -39,22 +39,36 @@ def test_results_imports_nothing_from_the_project():
 
 def test_importing_perfstats_does_not_open_the_database(tmp_path):
     """Proven in a SUBPROCESS -- in-process, something else has already
-    connected and the check would pass for the wrong reason."""
+    connected and the check would pass for the wrong reason.
+
+    THE CHILD IS REPOINTED AT A TEMP FILE BEFORE THE IMPORT. conftest's
+    redirect and its production_db_untouched guard are both in-process and
+    cannot reach a subprocess, so the obvious version of this test would --
+    at the exact moment the regression it guards against returned -- connect
+    to the LIVE betting database, run ensure_column DDL against it, and only
+    then report the problem. A test that has to damage production in order to
+    detect a hazard is worse than the hazard.
+    """
+    import pathlib
     import subprocess
     import sys
 
+    probe = tmp_path / "probe.db"
     code = (
-        "from shared import db\n"
+        "import shared.db as db\n"
+        f"db.DB_PATH = r'{probe}'\n"
         "import shared.perfstats\n"
         "print('CONNECTED' if getattr(db._local, 'con', None) else 'CLEAN')\n"
     )
+    root = pathlib.Path(perfstats.__file__).resolve().parents[1]
     r = subprocess.run([sys.executable, "-c", code], capture_output=True,
-                       text=True, cwd=str(db.ROOT if hasattr(db, "ROOT")
-                                          else "."))
+                       text=True, cwd=str(root))
     assert r.returncode == 0, r.stderr
     assert "CLEAN" in r.stdout, (
-        "importing perfstats connected to the database; pytest collection "
+        f"importing perfstats connected to the database; pytest collection "
         f"would then touch production data. stdout={r.stdout!r}")
+    # Belt and braces: a clean import creates no file even at the safe path.
+    assert not probe.exists()
 
 
 # --------------------------------------------------------- one vocabulary

@@ -34,6 +34,7 @@ the chart.
 
 from __future__ import annotations
 
+import math
 import time
 
 from shared import db
@@ -179,7 +180,12 @@ def sample_all(ts: float | None = None) -> dict:
     counted = 0
     for v in venues:
         try:
-            out[f"stream_age_h.{v['venue']}"] = v["age_h"]
+            # A venue whose partitions hold nothing readable reports an
+            # INFINITE age. It is genuinely late and counted as such, but no
+            # age series is written: SQLite would store Inf and every panel
+            # and axis downstream would inherit it.
+            if math.isfinite(v["age_h"]):
+                out[f"stream_age_h.{v['venue']}"] = v["age_h"]
             # The venue's OWN interval, so a panel can show age against what
             # that venue is supposed to do rather than against one number that
             # fits none of them. Absent for an unsupervised venue -- there is
@@ -213,12 +219,19 @@ def sample_all(ts: float | None = None) -> dict:
     # marks the run failed, which the doctor and the job-health view already
     # report. Individual QUERIES still fail soft above -- one missing table
     # should cost one series -- but losing the whole sweep must be loud.
-    if out:
-        with db.write_lock:
-            con.executemany(
-                "INSERT OR REPLACE INTO metrics VALUES(?,?,?)",
-                [(n, ts, v) for n, v in out.items()])
-            con.commit()
+    # A sweep that produced NOTHING is a failure, not an empty result. Every
+    # individual query fails soft, so `out` is only empty when all of them
+    # failed at once -- and `if out:` alone let that exit 0 with no row
+    # written and no complaint, which is the same silence this function was
+    # just fixed for.
+    if not out:
+        raise RuntimeError(
+            "metrics sweep produced no samples at all -- every query failed")
+    with db.write_lock:
+        con.executemany(
+            "INSERT OR REPLACE INTO metrics VALUES(?,?,?)",
+            [(n, ts, v) for n, v in out.items()])
+        con.commit()
     return out
 
 

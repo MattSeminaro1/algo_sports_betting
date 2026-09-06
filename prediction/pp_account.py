@@ -393,6 +393,7 @@ def daily(headless: bool = False) -> dict:
     with runlog.track("account_batch") as run:
         res: dict = {"mode": "daily"}
         signed_in = True
+        failure: Exception | None = None
         try:
             with PrizePicksScraper(headless=headless) as sc:
                 sc.warm_up()
@@ -415,18 +416,33 @@ def daily(headless: bool = False) -> dict:
                 res["entries_written"] = accountstore.record_entries(entries)
                 res["ledger"] = backfill_transactions(sc, months_back=2,
                                                       stop_after_empty=2)
-        except NotSignedIn as e:
-            # MINING STILL RUNS. It reads transactions.raw out of the local
-            # database and needs no session at all, but it used to sit after
-            # the fetch inside this block -- so an expired login stopped the
-            # ledger being mined, which is where entry OUTCOMES come from.
+        except Exception as e:  # noqa: BLE001 -- see below
+            # MINING STILL RUNS, WHATEVER KILLED THE FETCH.
             #
-            # It cost real numbers: eight wagers from 2026-09-02 to 09-04,
-            # including a settled $60 return on a $20 stake and a refund, were
-            # missing from /performance for days because a cookie expired.
-            # Everything already downloaded should keep being processed.
-            signed_in = False
-            res["not_signed_in"] = str(e)
+            # It reads transactions.raw out of the local database and needs no
+            # session at all, but it used to sit after the fetch inside this
+            # block -- so an expired login stopped the ledger being mined,
+            # which is where entry OUTCOMES come from. It cost real numbers:
+            # eight wagers from 2026-09-02 to 09-04, including a settled $60
+            # return on a $20 stake, were missing from /performance for days
+            # because a cookie expired.
+            #
+            # Catching only NotSignedIn fixed one of the ways the fetch dies
+            # and left the rest: the scraper CONSTRUCTOR raising (Chrome will
+            # not launch, .browser_profile locked by another Chrome),
+            # warm_up() failing the DataDome challenge -- which needed retries
+            # added in c752d3e and is more common than an expired cookie -- a
+            # non-401 ScrapeError, or a timeout inside the paging. Every one of
+            # those still skipped the offline work.
+            #
+            # The principle is about the WORK, not about one exception: what
+            # never needed a login must not be lost when the login path fails.
+            # The exception is re-raised below, so nothing is swallowed.
+            failure = e
+            signed_in = not isinstance(e, NotSignedIn)
+            res["fetch_failed"] = f"{type(e).__name__}: {e}"
+            if not signed_in:
+                res["not_signed_in"] = str(e)
 
         # From whatever the ledger holds, fetched this run or already stored.
         # This is what turns transaction rows into an entry history with
@@ -438,12 +454,15 @@ def daily(headless: bool = False) -> dict:
         run.update(entries_written=res.get("entries_written"),
                    mined=res.get("mined"), entries_total=st.get("entries"),
                    balance_cents=res.get("balance_cents"),
-                   signed_in=int(signed_in))
-        # Raised AFTER the mining, so the run is still marked failed and the
-        # digest still says the login needs renewing -- a stale session is a
-        # real fault, it just must not cost the work that does not need one.
-        if not signed_in:
-            raise NotSignedIn(res["not_signed_in"])
+                   signed_in=int(signed_in),
+                   fetch_failed=res.get("fetch_failed"))
+        # Re-raised AFTER the mining, so the run is still marked failed and the
+        # digest still reports it -- a failed fetch is a real fault, it just
+        # must not cost the work that never needed the network. `raise x` and
+        # not `raise x from None`: the original traceback is what says which
+        # of the fetch's several failure modes happened.
+        if failure is not None:
+            raise failure
     return res
 
 

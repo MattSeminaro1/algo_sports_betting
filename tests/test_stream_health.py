@@ -269,6 +269,49 @@ def test_the_compaction_crash_state_reads_the_plain_file(tmp_path):
     assert v["late"] is False
 
 
+def test_a_venue_with_nothing_readable_is_reported_not_dropped(tmp_path):
+    """It used to vanish from the result entirely.
+
+    A venue that is absent gets no stream_age_h series and cannot be late --
+    so "0 late means nothing is late" was defeated by the venue disappearing
+    rather than by it being on time.
+    """
+    d = tmp_path / "date=2026-09-02" / "venue=ghost"
+    d.mkdir(parents=True)
+    (d / "events.jsonl.gz.tmp").write_bytes(b"\x00partial")
+
+    rows = eventlog.venue_freshness(tmp_path)
+    assert [r["venue"] for r in rows] == ["ghost"]
+    assert rows[0]["readable"] is False
+    assert rows[0]["late"] is True          # undeclared => supervised
+
+
+def test_an_unreadable_venue_is_late_but_writes_no_age_series(tmp_path,
+                                                              monkeypatch):
+    """Infinity is honest in the return value and poison in the database --
+    SQLite would store it and every panel and axis would inherit it."""
+    d = tmp_path / "date=2026-09-02" / "venue=ghost"
+    d.mkdir(parents=True)
+    (d / "events.jsonl.gz.tmp").write_bytes(b"\x00partial")
+    monkeypatch.setattr(eventlog, "EVENTS_DIR", tmp_path)
+
+    out = metrics.sample_all()
+    assert "stream_age_h.ghost" not in out
+    assert out["streams_late"] == 1.0
+
+
+def test_the_doctor_says_unreadable_rather_than_infinity(tmp_path, monkeypatch):
+    from run import doctor
+
+    d = tmp_path / "date=2026-09-02" / "venue=ghost"
+    d.mkdir(parents=True)
+    (d / "events.jsonl.gz.tmp").write_bytes(b"\x00partial")
+    monkeypatch.setattr(eventlog, "EVENTS_DIR", tmp_path)
+
+    c = doctor.check_streams()
+    assert "unreadable" in c.detail and "inf" not in c.detail
+
+
 @pytest.mark.parametrize("junk", ["events.jsonl.gz.tmp", "events.parquet"])
 def test_a_non_partition_file_is_never_chosen(tmp_path, junk):
     """Compaction's in-flight temp file and its parquet output both sort

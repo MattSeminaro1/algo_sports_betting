@@ -402,6 +402,11 @@ def check_streams() -> Check:
         return Check("streams", WARN, "no event-log partitions yet",
                      "nothing has collected; start the collector")
 
+    def age(v) -> str:
+        # A venue whose partitions hold nothing readable has an infinite age,
+        # and "infh" is not a reading anyone can act on.
+        return "unreadable" if not v.get("readable", True) else f"{v['age_h']:.1f}h"
+
     supervised = [v for v in venues if v["supervised"]]
     late = [v for v in supervised if v["late"]]
     idle = [v for v in venues if not v["supervised"]]
@@ -409,10 +414,10 @@ def check_streams() -> Check:
     detail = f"{len(supervised) - len(late)}/{len(supervised)} supervised on cadence"
     if late:
         detail += " -- late: " + ", ".join(
-            f"{v['venue']} {v['age_h']:.1f}h" for v in late)
+            f"{v['venue']} {age(v)}" for v in late)
     if idle:
         detail += " -- unsupervised: " + ", ".join(
-            f"{v['venue']} {v['age_h']:.1f}h" for v in idle)
+            f"{v['venue']} {age(v)}" for v in idle)
     return _c("streams", not late, detail,
               "a supervised venue past twice its interval is a dead feed; "
               "check its scheduled task",

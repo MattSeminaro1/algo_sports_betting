@@ -59,6 +59,100 @@ def test_a_stale_login_still_raises(stale_login):
         pp_account.daily()
 
 
+# ------------------------- every way the fetch dies, not just the login
+
+class _Boom:
+    """A scraper that dies before any session question is reached."""
+
+    def __init__(self, *a, **kw):
+        raise RuntimeError("Chrome would not launch")
+
+
+class _WarmUpFails:
+    """The DataDome path -- more common than an expired cookie, and it needed
+    retries added in c752d3e."""
+
+    def __init__(self, *a, **kw):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def warm_up(self):
+        raise pp_account.ScrapeError("DataDome challenge not solved")
+
+    def get_json(self, url):
+        raise AssertionError("never reached")
+
+
+class _ServerError:
+    def __init__(self, *a, **kw):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def warm_up(self):
+        pass
+
+    def get_json(self, url):
+        raise pp_account.ScrapeError("HTTP 503 Service Unavailable")
+
+
+@pytest.mark.parametrize("scraper,exc", [
+    (_Boom, RuntimeError),
+    (_WarmUpFails, pp_account.ScrapeError),
+    (_ServerError, pp_account.ScrapeError),
+])
+def test_mining_survives_any_fetch_failure(monkeypatch, scraper, exc):
+    """Catching only NotSignedIn fixed ONE of the ways the fetch dies.
+
+    The constructor raising, warm_up failing the bot check, and a non-401
+    ScrapeError all still skipped the offline work -- and the principle is
+    about the work, not about one exception type.
+    """
+    called = {}
+    from shared import accountstore
+
+    monkeypatch.setattr(pp_account, "PrizePicksScraper", scraper)
+    monkeypatch.setattr(accountstore, "mine_wagers_from_ledger",
+                        lambda: called.setdefault("mined", True) and {} or {})
+    with pytest.raises(exc):
+        pp_account.daily()
+    assert called.get("mined"), f"{scraper.__name__} skipped the mining"
+
+
+def test_the_original_exception_is_what_surfaces(monkeypatch):
+    """Which failure mode happened is the whole diagnostic value."""
+    monkeypatch.setattr(pp_account, "PrizePicksScraper", _ServerError)
+    with pytest.raises(pp_account.ScrapeError, match="503"):
+        pp_account.daily()
+
+
+def test_a_non_login_failure_is_not_recorded_as_signed_out(monkeypatch):
+    """Otherwise the digest tells you to re-login when Chrome was the
+    problem, and you go and do the wrong thing."""
+    import json
+
+    from shared import db
+
+    monkeypatch.setattr(pp_account, "PrizePicksScraper", _ServerError)
+    with pytest.raises(pp_account.ScrapeError):
+        pp_account.daily()
+    row = db.connect().execute(
+        "SELECT metrics FROM runs WHERE job='account_batch' "
+        "ORDER BY started_ts DESC LIMIT 1").fetchone()
+    m = json.loads(row["metrics"])
+    assert m["signed_in"] == 1
+    assert "503" in m["fetch_failed"]
+
+
 def test_mining_runs_anyway(stale_login, monkeypatch):
     """The whole point. Everything already downloaded keeps being processed."""
     called = {}
