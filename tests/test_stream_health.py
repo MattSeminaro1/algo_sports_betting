@@ -319,6 +319,27 @@ def test_a_file_deleted_between_the_scan_and_the_stat_is_still_reported(
     assert rows[0]["readable"] is False
 
 
+def test_a_stray_file_named_like_a_partition_does_not_hide_its_venue(tmp_path):
+    """The FOURTH route out of the list, still open after three were closed.
+
+    `if not d.is_dir(): continue` sat ahead of the venue being recorded, so a
+    stray regular file named `venue=nws` -- or a directory whose is_dir()
+    returns False on a permission or handle race, which Path.is_dir()
+    swallows -- dropped that venue entirely.
+    """
+    real = tmp_path / "date=2026-09-02" / "venue=kalshi_weather"
+    real.mkdir(parents=True)
+    (real / "events.jsonl").write_text(
+        json.dumps({"ingest_ts": time.time()}) + "\n", encoding="utf-8")
+    # A FILE where a partition directory should be.
+    (tmp_path / "date=2026-09-02" / "venue=nws").write_bytes(b"not a dir")
+
+    rows = {r["venue"]: r for r in eventlog.venue_freshness(tmp_path)}
+    assert set(rows) == {"kalshi_weather", "nws"}
+    assert rows["nws"]["readable"] is False
+    assert rows["nws"]["late"] is True
+
+
 def test_a_vanishing_file_does_not_abort_the_whole_sweep(tmp_path, monkeypatch):
     """exists() then stat() is two syscalls with a gap. An unlink landing in
     it raised FileNotFoundError out of venue_freshness entirely, which metrics

@@ -252,9 +252,18 @@ def test_a_mining_failure_does_not_hide_the_fetch_failure(monkeypatch):
     assert "database is locked" in m["mine_failed"]
 
 
-def test_a_mining_failure_alone_still_raises(monkeypatch):
-    """With no fetch failure to outrank it, the mining error is the fault."""
-    from shared import accountstore
+def test_a_mining_failure_alone_still_raises_and_is_recorded(monkeypatch):
+    """With no fetch failure to outrank it, the mining error is the fault.
+
+    The `raises` half of this passed before the fix too -- the old code let a
+    mining exception propagate straight out, so it is documentation, not a
+    guard. The METRIC is the guard: run.update sat after the mining and was
+    skipped entirely when it raised, so the run recorded nothing at all about
+    why it failed.
+    """
+    import json
+
+    from shared import accountstore, db
 
     monkeypatch.setattr(pp_account, "PrizePicksScraper", _Working)
     monkeypatch.setattr(
@@ -262,6 +271,14 @@ def test_a_mining_failure_alone_still_raises(monkeypatch):
         lambda: (_ for _ in ()).throw(RuntimeError("disk full")))
     with pytest.raises(RuntimeError, match="disk full"):
         pp_account.daily()
+
+    row = db.connect().execute(
+        "SELECT metrics FROM runs WHERE job='account_batch' "
+        "ORDER BY started_ts DESC LIMIT 1").fetchone()
+    m = json.loads(row["metrics"])
+    assert "disk full" in m["mine_failed"]
+    assert m["signed_in"] == 1        # the fetch was fine; do not send the
+                                      # reader off to re-login
 
 
 def test_the_run_is_still_updated_when_mining_fails(monkeypatch):

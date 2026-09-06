@@ -230,6 +230,90 @@ def test_a_broken_log_exits_non_zero(monkeypatch, tmp_path, capsys):
     assert rc == 1
 
 
+# ----------------------------------------- the status must survive Ctrl+C
+
+def test_the_exit_status_survives_a_cancelled_session(monkeypatch, tmp_path,
+                                                      capsys):
+    """THE PATH THE FEATURE ACTUALLY USES.
+
+    --seconds defaults to None, so a real --log session ends on Ctrl+C -- and
+    on 3.11+ asyncio.Runner handles SIGINT by CANCELLING the main task, so
+    ws.run raises CancelledError rather than KeyboardInterrupt. The finally
+    ran and printed the loss correctly, then the exception propagated and the
+    `return 1` was never reached: the process exited 0 having logged nothing.
+
+    The earlier tests all passed because they call _amain directly with
+    seconds=1.0 and never exercise cancellation.
+    """
+    from shared import eventlog
+
+    class _Log:
+        def append(self, env):
+            raise OSError(28, "No space left on device")
+
+        def close(self):
+            pass
+
+    class _Cancelled:
+        def __init__(self, bus, *a, **kw):
+            self.bus = bus
+
+        async def run(self, seconds=None):
+            import time as _t
+
+            self.bus.publish(Envelope(venue="parlayapi", kind=QUOTE,
+                                      venue_id="m1", payload={},
+                                      source_ts=_t.time(), ingest_ts=_t.time()))
+            await asyncio.sleep(0)
+            raise asyncio.CancelledError()      # what Ctrl+C delivers
+
+        def report(self):
+            pass
+
+    monkeypatch.setattr(eventlog, "EventLog", lambda *a, **kw: _Log())
+    monkeypatch.setattr(parlay_ws, "ParlayWS",
+                        lambda sport, bus=None, event_ids=(): _Cancelled(bus))
+    monkeypatch.setattr(parlay_ws.sys, "argv",
+                        ["parlay_ws", "--sport", "baseball_mlb", "--log"])
+
+    rc = parlay_ws._main()
+    assert rc == 1, "a cancelled session that logged nothing exited 0"
+    assert "LOST" in capsys.readouterr().out
+
+
+def test_a_cancelled_session_that_logged_fine_exits_zero(monkeypatch, tmp_path,
+                                                         capsys):
+    """Ctrl+C is the normal way to end an unbounded session -- it must not be
+    an error on its own."""
+    from shared import eventlog
+
+    class _Log:
+        def append(self, env):
+            pass
+
+        def close(self):
+            pass
+
+    class _Cancelled:
+        def __init__(self, bus, *a, **kw):
+            self.bus = bus
+
+        async def run(self, seconds=None):
+            await asyncio.sleep(0)
+            raise asyncio.CancelledError()
+
+        def report(self):
+            pass
+
+    monkeypatch.setattr(eventlog, "EventLog", lambda *a, **kw: _Log())
+    monkeypatch.setattr(parlay_ws, "ParlayWS",
+                        lambda sport, bus=None, event_ids=(): _Cancelled(bus))
+    monkeypatch.setattr(parlay_ws.sys, "argv",
+                        ["parlay_ws", "--sport", "baseball_mlb", "--log"])
+
+    assert parlay_ws._main() == 0
+
+
 def test_a_working_log_exits_zero(monkeypatch, tmp_path, capsys):
     rc, log, out = _run_amain(monkeypatch, tmp_path, capsys,
                               append_raises=False)

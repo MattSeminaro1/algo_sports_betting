@@ -313,10 +313,18 @@ def venue_freshness(root: Path | None = None) -> list[dict]:
     sizes: dict[str, int] = {}
     seen_venues: set[str] = set()
     for d in base.glob("date=*/venue=*"):
-        if not d.is_dir():
-            continue
         day = d.parent.name.removeprefix("date=")
         venue = d.name.removeprefix("venue=")
+        # RECORDED BEFORE THE is_dir GUARD -- the fourth way a venue could
+        # leave this list, and the one still open after the last three were
+        # closed. A stray regular file named `venue=X`, or a directory whose
+        # is_dir() returns False because Path.is_dir() swallows OSError on a
+        # permission or handle race, dropped venue X entirely: no age series,
+        # not counted late, and the doctor saying "no event-log partitions
+        # yet" instead of naming a fault.
+        seen_venues.add(venue)
+        if not d.is_dir():
+            continue
         # PLAIN WINS over the gzip, matching partitions(). That pairing is
         # compaction's crash state -- gzip written, original not yet removed,
         # which compact_events tolerates because Windows may hold the original
@@ -341,12 +349,10 @@ def venue_freshness(root: Path | None = None) -> list[dict]:
                 sizes[venue] = sizes.get(venue, 0) + f.stat().st_size
             except OSError:
                 pass
-        # Seen, even with nothing readable in it. A venue whose only partition
-        # holds neither named file used to be dropped from the result
-        # ENTIRELY -- so it got no stream_age_h series and could not be late,
-        # which defeats "0 late means nothing is late" by making the venue
-        # disappear instead. Absence must be reportable.
-        seen_venues.add(venue)
+        # A venue whose only partition holds neither named file used to be
+        # dropped from the result ENTIRELY -- no stream_age_h series and no
+        # lateness, which defeats "0 late means nothing is late" by making the
+        # venue disappear instead. Absence must be reportable.
         if chosen is None:
             continue
         # By PARTITION DATE, not mtime. The directory name is the day the

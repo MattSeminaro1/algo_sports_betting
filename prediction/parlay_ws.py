@@ -255,7 +255,7 @@ class ParlayWS:
                   "for /ws/odds; below that the connection is refused.")
 
 
-async def _amain(args) -> None:
+async def _amain(args, state: dict | None = None) -> int:
     bus = Bus()
     ws = ParlayWS(args.sport, bus=bus, event_ids=args.event or ())
 
@@ -270,7 +270,18 @@ async def _amain(args) -> None:
     # venue=parlayapi still read 71 hours silent immediately afterwards. Ticks
     # stream past once; anything not written down is gone, which is the whole
     # argument for the event log in the first place.
-    logged: dict = {"n": 0, "lost": 0, "error": None}
+    # Supplied by _main so the OUTCOME SURVIVES THE EXIT PATH.
+    #
+    # Returning the exit code from here only worked for a --seconds-bounded
+    # run. --seconds defaults to None, so a real --log session ends on Ctrl+C,
+    # and on 3.11+ asyncio.Runner handles SIGINT by CANCELLING the main task:
+    # `await ws.run(...)` raises CancelledError, the finally below runs and
+    # prints the loss correctly, and then the exception propagates -- so the
+    # `return` at the bottom is never reached and the process exited 0 having
+    # logged nothing. The mode the module docstring documents is exactly this
+    # one. A dict the caller holds is readable no matter how we leave.
+    logged: dict = state if state is not None else {"n": 0, "lost": 0,
+                                                    "error": None}
     persist_task = None
     if args.log:
         from shared.eventlog import EventLog
@@ -370,7 +381,11 @@ async def _amain(args) -> None:
 
     try:
         await ws.run(seconds=args.seconds)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        # CancelledError is the Ctrl+C path on 3.11+: the Runner cancels the
+        # main task rather than delivering KeyboardInterrupt into it. Caught
+        # so the shutdown below is an ordinary end-of-session rather than an
+        # unwinding one; `logged` still carries the outcome out either way.
         pass
     finally:
         # Drain what the writer has not picked up yet before closing, or the
@@ -393,9 +408,17 @@ async def _amain(args) -> None:
             if logged["lost"]:
                 print(f"    !! LOST {logged['lost']:,} envelopes: "
                       f"{logged['error']!r}")
+            elif logged["error"] is not None:
+                # Anything that set an error without losing an envelope --
+                # a close() failure, say. Without this the process exits 1
+                # with nothing on screen saying why, which is its own small
+                # version of the silence this whole module keeps fixing.
+                print(f"    !! event log did not close cleanly: "
+                      f"{logged['error']!r}")
         ws.report()
-    # A session asked to log that did not log must not exit 0. Reported after
-    # the report so the frame counts are still on screen to read alongside it.
+    # A session asked to log that did not log must not exit 0. _main reads the
+    # same dict, so this return is for direct callers; it is NOT the only way
+    # the status escapes.
     return 1 if logged["error"] is not None else 0
 
 
@@ -413,10 +436,17 @@ def _main() -> int:
                          "log (data/events/date=*/venue=parlayapi/); without "
                          "this the session streams and keeps nothing")
     args = ap.parse_args()
+    # The state dict lives HERE, so the exit status survives every way the
+    # coroutine can end: a clean return, a KeyboardInterrupt, or the
+    # CancelledError-then-KeyboardInterrupt that asyncio.Runner produces on
+    # Ctrl+C. Reading a return value only covered the first of those, and
+    # Ctrl+C is how the documented --log invocation actually ends.
+    state: dict = {"n": 0, "lost": 0, "error": None}
     try:
-        return asyncio.run(_amain(args)) or 0
-    except KeyboardInterrupt:
-        return 0
+        asyncio.run(_amain(args, state))
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        pass
+    return 1 if state["error"] is not None else 0
 
 
 if __name__ == "__main__":
