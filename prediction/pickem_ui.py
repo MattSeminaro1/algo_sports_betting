@@ -2591,6 +2591,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         "streaks": perfstats.streaks(),
                         "by_size": perfstats.by("size"),
                         "by_sport": perfstats.by("sport"),
+                        # ROI by hour placed, WITH the test that tries to
+                        # kill it -- 17:00 is when the unattended scan runs
+                        # and its entries look far better than the rest.
+                        "by_hour": perfstats.by_hour(),
                         "bankroll": perfstats.bankroll(),
                         # Whether the multiplier every EV on this site is
                         # computed with is the one the app actually quotes.

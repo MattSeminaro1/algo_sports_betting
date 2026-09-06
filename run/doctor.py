@@ -626,6 +626,106 @@ def check_services() -> Check:
               warn_only=True)
 
 
+# Long-lived modules and the scheduled task that is supposed to own each one.
+# Only modules that RUN CONTINUOUSLY belong here: a batch job is expected to
+# have no process most of the time, so its absence says nothing.
+SUPERVISED_MODULES = {
+    "prediction.pickem_bridge": "algo - bridge",
+    "prediction.pickem_ui": "algo - ui",
+    "run.explore": "algo - explore",
+    "run.dashboards": "algo - dashboards",
+}
+
+
+def _python_processes() -> list[dict] | None:
+    """Running python processes with their command lines, or None if unknown.
+
+    None rather than [] when the query fails: an empty list would read as
+    "nothing is running", which is a much stronger claim than "I could not
+    look".
+    """
+    ps = (
+        "Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | "
+        "Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress"
+    )
+    try:
+        out = subprocess.run(["powershell", "-NoProfile", "-Command", ps],
+                             capture_output=True, text=True,
+                             timeout=60).stdout.strip()
+        if not out:
+            return []
+        data = json.loads(out)
+    except Exception:  # noqa: BLE001
+        return None
+    if isinstance(data, dict):          # ConvertTo-Json unwraps a single row
+        data = [data]
+    return [d for d in data if isinstance(d, dict)]
+
+
+def check_orphans() -> Check:
+    """Processes still running for a task that is not running them.
+
+    THIS IS THE OUTAGE THAT HAPPENED. Two prediction.pickem_bridge processes
+    from four days earlier were holding a SQLite write transaction, so every
+    write in the system failed for 45 minutes -- metrics, run logs, bet
+    capture -- while `algo - bridge` sat at State=Ready with rc=1 and every
+    other check reported healthy. Reads were unaffected, so nothing looked
+    wrong anywhere.
+
+    Nothing was watching for this. check_services probes ports and a bound
+    socket says nothing about WHO bound it; check_scheduled_tasks reads Last
+    Result, which described a task that had correctly declined to start a
+    second copy. The mismatch between the two was the signal, and no check
+    compared them.
+
+    Both directions are faults:
+      * task idle, processes alive  -- an orphan nothing supervises, which is
+        what held the lock;
+      * task Running, no processes  -- the scheduler believes it started
+        something that is not there.
+    """
+    try:
+        out = subprocess.run(["schtasks", "/query", "/fo", "csv", "/v"],
+                             capture_output=True, text=True, timeout=60).stdout
+        rows = list(csv.DictReader(io.StringIO(out)))
+    except Exception as e:  # noqa: BLE001
+        return Check("orphans", WARN, f"could not query tasks: {e}", "")
+
+    state = {}
+    for row in rows:
+        name = (row.get("TaskName") or "").lstrip("\\")
+        if name:
+            state.setdefault(name, (row.get("Status") or "").strip())
+
+    procs = _python_processes()
+    if procs is None:
+        return Check("orphans", WARN, "could not list processes", "")
+
+    orphaned, ghosts = [], []
+    for module, task in SUPERVISED_MODULES.items():
+        if task not in state:
+            continue
+        running = [p for p in procs
+                   if module in (p.get("CommandLine") or "")]
+        supervised = state[task].lower() == "running"
+        if running and not supervised:
+            orphaned.append(f"{module} ({len(running)} proc) "
+                            f"but '{task}' is {state[task]}")
+        elif supervised and not running:
+            ghosts.append(f"'{task}' is Running but no {module} process")
+
+    detail = f"{len(SUPERVISED_MODULES)} supervised modules"
+    if orphaned:
+        detail += " -- ORPHANED: " + "; ".join(orphaned)
+    if ghosts:
+        detail += " -- GHOST: " + "; ".join(ghosts)
+    return _c("orphans", not orphaned and not ghosts, detail,
+              "an orphan can hold a database write lock and stall every write "
+              "in the system while every other check stays green. Stop the "
+              "stray processes, then start the task",
+              warn_only=True)
+
+
 BACKUP_MAX_AGE_H = 48.0
 
 
@@ -729,8 +829,8 @@ CHECKS = (check_python, check_packages, check_locked_versions,
           check_database, check_archive, check_payout_table,
           check_calibration_coverage, check_streams, check_metrics_writable,
           check_raw_snapshots, check_backup,
-          check_scheduled_tasks, check_services, check_ui_is_current,
-          check_git)
+          check_scheduled_tasks, check_services, check_orphans,
+          check_ui_is_current, check_git)
 
 
 def run_all() -> list[Check]:

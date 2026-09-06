@@ -405,6 +405,131 @@ def by(dimension: str) -> list[dict]:
     return sorted(merged.values(), key=lambda m: -m["n"])
 
 
+MIN_BUCKET = 10
+
+
+def by_hour(trials: int = 5000, seed: int = 7) -> dict:
+    """ROI by hour of day, and whether the best hour means anything.
+
+    The motivating observation: 29 of 68 entries were placed at 17:00 local,
+    which is when the unattended 5PM CT scan runs, and those returned +136.6%
+    on $320 while every other hour combined returned -5.6% on $430.
+
+    That is the most exciting-looking number this module has ever produced,
+    and it is reported WITH the test that tries to kill it, because it has
+    two problems a bare split would hide:
+
+      * 23 settled entries in the winning bucket. High-variance parlay
+        returns, tiny sample.
+      * the bucket was CHOSEN AFTER LOOKING. Eight hours were compared and
+        the best one reported, so the relevant question is not "could 17:00
+        do this by luck" but "could the BEST OF EIGHT do this by luck", which
+        is a much easier bar for chance to clear.
+
+    So the permutation test shuffles the hour labels across entries, keeping
+    every bucket's size, and records the largest gap ANY bucket shows against
+    the rest. p is the share of shuffles whose best bucket beat the real
+    one -- which prices the second problem instead of ignoring it.
+
+    Refuses rather than guesses: a bucket under MIN_BUCKET settled entries is
+    reported with its numbers and excluded from the test.
+    """
+    con = db.connect()
+    rows = [(r[0], r[1] or 0, r[2] or 0) for r in con.execute(
+        f"""SELECT created_ts, COALESCE(amount_bet_cents, 0),
+                   COALESCE(amount_won_cents, 0)
+            FROM entries
+            WHERE {_SETTLED_SQL} AND created_ts IS NOT NULL""",
+        _SETTLED_ARGS)]
+    if not rows:
+        return {"hours": [], "n": 0, "why": "no settled entries with a time"}
+
+    import datetime
+
+    hours = [datetime.datetime.fromtimestamp(ts).hour for ts, _b, _w in rows]
+    stakes = [b for _t, b, _w in rows]
+    returns = [w for _t, _b, w in rows]
+
+    def roi(idx) -> float | None:
+        s = sum(stakes[i] for i in idx)
+        return (sum(returns[i] for i in idx) - s) / s if s else None
+
+    buckets: dict[int, list[int]] = {}
+    for i, h in enumerate(hours):
+        buckets.setdefault(h, []).append(i)
+
+    out = []
+    for h in sorted(buckets):
+        idx = buckets[h]
+        out.append({"hour": h, "n": len(idx),
+                    "staked_cents": sum(stakes[i] for i in idx),
+                    "returned_cents": sum(returns[i] for i in idx),
+                    "roi": roi(idx),
+                    "trusted": len(idx) >= MIN_BUCKET})
+
+    all_idx = set(range(len(rows)))
+
+    def gap(idx) -> float:
+        """This bucket's ROI minus the rest's. None-safe."""
+        a, b = roi(idx), roi(all_idx - set(idx))
+        return -1e9 if a is None or b is None else a - b
+
+    testable = [h for h in buckets if len(buckets[h]) >= MIN_BUCKET]
+    if not testable:
+        return {"hours": out, "n": len(rows), "p_value": None,
+                "why": f"no hour has {MIN_BUCKET}+ settled entries; "
+                       f"the split is descriptive only"}
+
+    best_h = max(testable, key=lambda h: gap(buckets[h]))
+    observed = gap(buckets[best_h])
+
+    rnd = random.Random(seed)
+    sizes = {h: len(buckets[h]) for h in buckets}
+    beat = 0
+    for _ in range(trials):
+        order = list(range(len(rows)))
+        rnd.shuffle(order)
+        cut, shuffled = 0, {}
+        for h, size in sizes.items():
+            shuffled[h] = order[cut:cut + size]
+            cut += size
+        # The BEST bucket in this shuffle, not the same hour -- that is what
+        # makes this a test of "best of eight" rather than of 17:00.
+        if max(gap(shuffled[h]) for h in testable) >= observed:
+            beat += 1
+    p = beat / trials
+
+    # HOW MANY BUCKETS WERE ELIGIBLE CHANGES WHAT p MEANS, so it is reported.
+    #
+    # With several, this is a best-of-N test and the null's max over buckets
+    # is doing real work. With exactly one, no selection happened at all --
+    # the bucket was picked by SAMPLE SIZE, a rule fixed before any result was
+    # seen, so it is an ordinary single comparison. Saying "best of 1" would
+    # imply a correction that is not there.
+    single = len(testable) == 1
+    how = ("Only one hour has enough settled entries, so this is a single "
+           f"comparison chosen by sample size, not the best of {len(buckets)}."
+           if single else
+           f"Against shuffled hour labels, the best of {len(testable)} "
+           f"eligible buckets does that well {p * 100:.1f}% of the time.")
+    return {
+        "hours": out, "n": len(rows), "best_hour": best_h,
+        "gap": observed, "p_value": p, "trials": trials,
+        "n_testable": len(testable), "n_buckets": len(buckets),
+        "selection_corrected": not single,
+        "significant": p < 0.05,
+        "why": (f"{sizes[best_h]} settled entries at {best_h:02d}:00 returned "
+                f"{observed * 100:+.0f} points more than the rest. {how} "
+                f"p={p:.3f}."),
+        "caveat": ("An hour is not a strategy. Entries at one hour are also "
+                   "clustered in TIME, so a single hot slate lands entirely "
+                   "inside one bucket and this test cannot tell that from a "
+                   "good hour. It also assumes the hour is what differs; "
+                   "17:00 is when the unattended scan runs, but nothing here "
+                   "verifies those entries came from it."),
+    }
+
+
 def streaks() -> dict:
     """Longest runs, which is what a losing patch feels like from inside."""
     seq = [r[0] for r in db.connect().execute(

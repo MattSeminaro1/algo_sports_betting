@@ -453,6 +453,38 @@ function insights(ins){
        1-entry bucket at +1100% is honest, and dropping it would imply the
        split was exhaustive.`);
   }
+
+  // ---- by hour placed ----
+  // Shipped WITH its test rather than as a standalone number: the best hour
+  // is +142 points ahead of the rest, which is the most exciting-looking
+  // split on this page and the one most likely to be a hot week wearing a
+  // clock face.
+  const hr = ins.by_hour || {};
+  if((hr.hours || []).length){
+    h += card("By hour placed",
+      `<table><thead><tr><th>hour</th><th class="num">n</th>
+       <th class="num">staked</th><th class="num">roi</th></tr></thead><tbody>`
+      + hr.hours.map(r => `<tr${r.trusted ? "" : ` class="dim"`}>
+          <td>${String(r.hour).padStart(2,"0")}:00${
+              r.trusted ? "" : ` <span class="dim">(thin)</span>`}</td>
+          <td class="num">${r.n}</td>
+          <td class="num">${money(r.staked_cents)}</td>
+          <td class="num ${signClass(r.roi)}">${r.roi==null?"—":sgn(r.roi)}</td>
+          </tr>`).join("")
+      + `</tbody></table>`
+      + (hr.p_value==null ? ""
+         : `<div class="grid" style="margin-top:12px">`
+           + kv("best hour", `${String(hr.best_hour).padStart(2,"0")}:00`)
+           + kv("gap vs rest", sgn(hr.gap), signClass(hr.gap))
+           + kv("p", hr.p_value.toFixed(3),
+                hr.significant ? "good" : "")
+           + kv("selection corrected",
+                hr.selection_corrected ? "yes" : `no — 1 of ${hr.n_buckets}`,
+                "dim")
+           + `</div>`)
+      + `<div class="note" style="margin-top:8px">${esc(hr.why||"")}</div>`,
+      esc(hr.caveat||""), "warn");
+  }
   return h;
 }
 

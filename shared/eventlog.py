@@ -20,8 +20,42 @@ REPLAY ORDERS BY ingest_ts, NOT source_ts
 This is the point of the whole module. Replay must reproduce what the system
 KNEW and WHEN. Ordering by source_ts would hand the engine a message stamped
 earlier by the venue but received later by us -- information from the future.
-Each file is append-only in ingest order, so each is already sorted, and replay
-is a k-way merge across them. See envelope.py for the longer argument.
+Each file is append-only in ingest order, and replay is a k-way merge across
+them. See envelope.py for the longer argument.
+
+HOW SORTED "ALREADY SORTED" ACTUALLY IS -- MEASURED, AND NOT FULLY EXPLAINED
+----------------------------------------------------------------------------
+This file used to claim each partition "is already sorted", full stop. Nothing
+in production calls replay(), so that claim had never been checked against
+real data, and heapq.merge on inputs that are not sorted returns output that
+is not sorted -- silently.
+
+Measured over 79,188 real envelopes with ordering_report():
+
+    991 inversions against the running high-water mark, worst 1.001s,
+    all of them in one partition (date=2026-09-06/venue=parlayapi).
+
+Not microseconds. At the largest, the stamp steps back a full second --
+21:43:22.023 -> 21:43:21.022 -- and the venue_id's bookmaker changes at the
+same point, betmgm -> caesars. The pattern repeats at book boundaries inside a
+single writer burst.
+
+THE CAUSE IS NOT ESTABLISHED. Two candidates, neither confirmed: the wall
+clock (ingest_ts is envelope.now_ts() = time.time(), chosen deliberately
+because these values are compared ACROSS PROCESSES, which a monotonic clock
+cannot do -- but NTP steps microseconds, not a second), or the order in which
+a frame's rows are stamped versus appended. Writing a mechanism here that has
+not been demonstrated is how a number nobody checked becomes a fact everyone
+cites, so this says what was measured and stops.
+
+WHAT IT MEANS FOR REPLAY: a one-second inversion is well inside the latency
+this data is used at -- price_age_s on these quotes runs to tens of seconds --
+so replay is usable now. It is NOT the exact "what we knew and when" the
+opening argument promises, and any consumer that cares about sub-second
+ordering must sort rather than trust the merge. ordering_report() exists so
+the number is checked rather than assumed, and so a genuine fault -- a real
+clock jump, or two writers with skewed clocks on one partition -- is
+distinguishable from what is already there.
 
 Layout:
     data/events/date=2026-08-26/venue=kalshi/events.jsonl
@@ -419,6 +453,51 @@ def venue_freshness(root: Path | None = None) -> list[dict]:
             "readable": False,
         })
     return sorted(out, key=lambda d: d["age_s"])
+
+
+def ordering_report(root: Path | None = None,
+                    venues: Iterable[str] | None = None) -> dict:
+    """How far from sorted the log actually is, per partition and merged.
+
+    Nothing in production calls replay(), so the property the whole design
+    rests on had never been checked against real data. It holds, but not
+    exactly: see the module docstring. This measures it rather than asserting
+    it, so a REAL ordering fault -- a clock step, or two writers with skewed
+    clocks sharing a partition -- is visible instead of hiding among the
+    microsecond noise.
+
+    `worst_s` is the number that matters. Sub-millisecond is the wall clock;
+    seconds is a fault.
+    """
+    files = []
+    for p in partitions(root, venues=venues):
+        prev, inv, worst, n = None, 0, 0.0, 0
+        for env in _read_file(p):
+            n += 1
+            if prev is not None and env.ingest_ts < prev:
+                inv += 1
+                worst = max(worst, prev - env.ingest_ts)
+            prev = env.ingest_ts if prev is None else max(prev, env.ingest_ts)
+        if n:
+            files.append({"partition": str(p.parent.relative_to(p.parents[2])),
+                          "events": n, "inversions": inv,
+                          "worst_s": round(worst, 6)})
+
+    prev, inv, worst, n = None, 0, 0.0, 0
+    for env in replay(root, venues=venues):
+        n += 1
+        if prev is not None and env.ingest_ts < prev:
+            inv += 1
+            worst = max(worst, prev - env.ingest_ts)
+        prev = env.ingest_ts if prev is None else max(prev, env.ingest_ts)
+
+    return {
+        "events": n,
+        "inversions": inv,
+        "worst_s": round(worst, 6),
+        "files": files,
+        "unsorted_files": sum(1 for f in files if f["inversions"]),
+    }
 
 
 def stats(root: Path | None = None) -> dict:
