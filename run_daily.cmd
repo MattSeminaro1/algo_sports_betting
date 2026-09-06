@@ -44,4 +44,8 @@ REM --force-match is hardcoded, not left to the scheduled task's arguments, so
 REM the freshness guarantee cannot be silently lost by someone editing the task
 REM action. %* still forwards extra args (e.g. --odds-api) for manual use.
 ".venv\Scripts\python.exe" -u -m batch_pickem.daily --force-match %* >> "data\logs\daily_%DAY%.log" 2>&1
-echo RUN END %DATE% %TIME% (exit %ERRORLEVEL%) >> "data\logs\daily_%DAY%.log"
+REM Capture BEFORE the echo, and exit with it -- a .cmd exits with the status
+REM of its last command, so ending on `echo` reports success for every failure.
+set RC=%ERRORLEVEL%
+echo RUN END %DATE% %TIME% (exit %RC%) >> "data\logs\daily_%DAY%.log"
+exit /b %RC%

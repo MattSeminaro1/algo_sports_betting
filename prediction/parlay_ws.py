@@ -259,6 +259,33 @@ async def _amain(args) -> None:
     bus = Bus()
     ws = ParlayWS(args.sport, bus=bus, event_ids=args.event or ())
 
+    # PERSISTENCE IS OPT-IN AND WAS UNREACHABLE.
+    #
+    # This module publishes onto the bus and owns no state, which is the right
+    # separation -- but it left the stream with no way to write anything down.
+    # The docstring at the top of this file has always shown `--log`, and the
+    # parser never defined it: running the documented command exits 2.
+    #
+    # So a 45-second session produced 2,567 rows and zero bytes on disk, and
+    # venue=parlayapi still read 71 hours silent immediately afterwards. Ticks
+    # stream past once; anything not written down is gone, which is the whole
+    # argument for the event log in the first place.
+    logged = {"n": 0}
+    if args.log:
+        from shared.eventlog import EventLog
+
+        log = EventLog()
+        log_sub = bus.subscribe_latest("parlay_ws_log")
+
+        async def persist():
+            while True:
+                await asyncio.sleep(1.0)
+                for env in await log_sub.drain():
+                    log.append(env)
+                    logged["n"] += 1
+
+        asyncio.create_task(persist())
+
     seen = {"n": 0}
     if args.show:
         sub = bus.subscribe_latest("parlay_ws_cli")
@@ -287,6 +314,25 @@ async def _amain(args) -> None:
     except KeyboardInterrupt:
         pass
     finally:
+        # Drain what the subscriber has not picked up yet before closing, or
+        # the last second of a session is dropped on every clean exit.
+        #
+        # BOUNDED, because ConflatingSubscription.drain() waits for at least
+        # one NEW update -- correct for a live consumer, fatal here: the
+        # stream has already stopped, so nothing will ever arrive and a plain
+        # `await drain()` hangs the process forever instead of exiting at
+        # --seconds. Checked by a test, because the hang only appears on a
+        # clean shutdown with an empty backlog.
+        if args.log:
+            try:
+                pending = await asyncio.wait_for(log_sub.drain(), timeout=2.0)
+            except (asyncio.TimeoutError, TimeoutError):
+                pending = []
+            for env in pending:
+                log.append(env)
+                logged["n"] += 1
+            log.close()
+            print(f"    logged {logged['n']:,} envelopes to the event log")
         ws.report()
 
 
@@ -299,6 +345,10 @@ def _main() -> None:
                     help="canonical_event_id to filter to (repeatable)")
     ap.add_argument("--show", type=int, default=0,
                     help="print the first N streamed quotes")
+    ap.add_argument("--log", action="store_true",
+                    help="persist every envelope to the event log "
+                         "(data/events/date=*/venue=parlayapi/); without this "
+                         "the session streams and keeps nothing")
     args = ap.parse_args()
     try:
         asyncio.run(_amain(args))

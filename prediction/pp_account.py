@@ -392,37 +392,58 @@ def daily(headless: bool = False) -> dict:
     # the digest the next morning.
     with runlog.track("account_batch") as run:
         res: dict = {"mode": "daily"}
-        with PrizePicksScraper(headless=headless) as sc:
-            sc.warm_up()
-            try:
-                me = sc.get_json(USERS_URL)
-            except ScrapeError as e:
-                if "HTTP 401" in str(e) or "HTTP 403" in str(e):
-                    raise NotSignedIn(
-                        "the .browser_profile Chrome profile is not signed in. "
-                        "Run `--login` once; the profile is persistent.") from e
-                raise
-            attrs = (me.get("data") or {}).get("attributes") or {}
-            if not attrs:
-                raise NotSignedIn("/users/current returned no attributes")
-            accountstore.record_account(attrs)
-            res["balance_cents"] = accountstore._cents(attrs.get("credit"))
+        signed_in = True
+        try:
+            with PrizePicksScraper(headless=headless) as sc:
+                sc.warm_up()
+                try:
+                    me = sc.get_json(USERS_URL)
+                except ScrapeError as e:
+                    if "HTTP 401" in str(e) or "HTTP 403" in str(e):
+                        raise NotSignedIn(
+                            "the .browser_profile Chrome profile is not signed "
+                            "in. Run `--login` once; the profile is persistent."
+                        ) from e
+                    raise
+                attrs = (me.get("data") or {}).get("attributes") or {}
+                if not attrs:
+                    raise NotSignedIn("/users/current returned no attributes")
+                accountstore.record_account(attrs)
+                res["balance_cents"] = accountstore._cents(attrs.get("credit"))
 
-            entries = _entries_pages(sc)
-            res["entries_written"] = accountstore.record_entries(entries)
-            res["ledger"] = backfill_transactions(sc, months_back=2,
-                                                  stop_after_empty=2)
+                entries = _entries_pages(sc)
+                res["entries_written"] = accountstore.record_entries(entries)
+                res["ledger"] = backfill_transactions(sc, months_back=2,
+                                                      stop_after_empty=2)
+        except NotSignedIn as e:
+            # MINING STILL RUNS. It reads transactions.raw out of the local
+            # database and needs no session at all, but it used to sit after
+            # the fetch inside this block -- so an expired login stopped the
+            # ledger being mined, which is where entry OUTCOMES come from.
+            #
+            # It cost real numbers: eight wagers from 2026-09-02 to 09-04,
+            # including a settled $60 return on a $20 stake and a refund, were
+            # missing from /performance for days because a cookie expired.
+            # Everything already downloaded should keep being processed.
+            signed_in = False
+            res["not_signed_in"] = str(e)
 
-        # Mined AFTER the fetch, from whatever the ledger now holds. This is
-        # what turns the transaction rows into an entry history with outcomes,
-        # and it is the reason the daily job is worth running even when nothing
-        # was placed: yesterday's entries settle today.
+        # From whatever the ledger holds, fetched this run or already stored.
+        # This is what turns transaction rows into an entry history with
+        # outcomes, and it is the reason the job is worth running even when
+        # nothing was placed: yesterday's entries settle today.
         res["mined"] = accountstore.mine_wagers_from_ledger()
         res["pnl"] = accountstore.pnl()
         st = accountstore.stats()
         run.update(entries_written=res.get("entries_written"),
                    mined=res.get("mined"), entries_total=st.get("entries"),
-                   balance_cents=res.get("balance_cents"))
+                   balance_cents=res.get("balance_cents"),
+                   signed_in=int(signed_in))
+        # Raised AFTER the mining, so the run is still marked failed and the
+        # digest still says the login needs renewing -- a stale session is a
+        # real fault, it just must not cost the work that does not need one.
+        if not signed_in:
+            raise NotSignedIn(res["not_signed_in"])
     return res
 
 

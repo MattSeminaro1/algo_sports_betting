@@ -28,4 +28,11 @@ for /f %%d in ('powershell -NoProfile -Command "Get-Date -Format yyyy-MM-dd"') d
 echo ================================================================ >> "data\logs\account_%DAY%.log"
 echo RUN START %DATE% %TIME% >> "data\logs\account_%DAY%.log"
 ".venv\Scripts\python.exe" -u -m prediction.pp_account --daily %* >> "data\logs\account_%DAY%.log" 2>&1
-echo RUN END %DATE% %TIME% (exit %ERRORLEVEL%) >> "data\logs\account_%DAY%.log"
+REM Capture BEFORE the echo, and exit with it. A .cmd exits with the status of
+REM its LAST command, so ending on `echo` discarded Python's exit code and
+REM Task Scheduler recorded rc=0 for a job that failed. This one exited 2 with
+REM NOT SIGNED IN every morning and the Last Result column read 0 -- and
+REM doctor.check_scheduled_tasks reads exactly that column.
+set RC=%ERRORLEVEL%
+echo RUN END %DATE% %TIME% (exit %RC%) >> "data\logs\account_%DAY%.log"
+exit /b %RC%

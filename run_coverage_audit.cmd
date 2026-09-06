@@ -29,4 +29,8 @@ for /f %%d in ('powershell -NoProfile -Command "Get-Date -Format yyyy-MM-dd"') d
 echo ================================================================ >> "data\logs\coverage_%DAY%.log"
 echo RUN START %DATE% %TIME% >> "data\logs\coverage_%DAY%.log"
 ".venv\Scripts\python.exe" -u -m run.coverage_audit %* >> "data\logs\coverage_%DAY%.log" 2>&1
-echo RUN END %DATE% %TIME% (exit %ERRORLEVEL%) >> "data\logs\coverage_%DAY%.log"
+REM Capture BEFORE the echo, and exit with it -- a .cmd exits with the status
+REM of its last command, so ending on `echo` reports success for every failure.
+set RC=%ERRORLEVEL%
+echo RUN END %DATE% %TIME% (exit %RC%) >> "data\logs\coverage_%DAY%.log"
+exit /b %RC%
