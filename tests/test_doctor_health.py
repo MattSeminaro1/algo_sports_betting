@@ -17,6 +17,7 @@ A false alarm and a false reassurance are the same bug wearing different signs.
 
 import csv
 import io
+import json
 
 import pytest
 
@@ -105,6 +106,26 @@ def test_the_watchdog_exiting_nonzero_is_a_report_not_a_crash(schtasks):
     assert doctor.check_scheduled_tasks().status == doctor.OK
 
 
+@pytest.mark.parametrize("rc", [267014, -1073741510, 2])
+def test_the_reporting_job_is_excused_its_one_code_and_not_every_code(
+        schtasks, rc):
+    """The hole this check exists to close, reopened one job over.
+
+    `algo - watchdog` was skipped by NAME before its result was read, so the
+    skip covered a kill and a crash as well as the by-design rc=1. It carries
+    the same PT2H limit as every other batch job: hang it on a socket or the
+    SQLite lock, the scheduler kills it at 2h, and the one process whose job is
+    to notice silence goes silent while the doctor reports 10/10.
+    """
+    rows = [(t, 0) for t in doctor.EXPECTED_TASKS]
+    rows[doctor.EXPECTED_TASKS.index("algo - watchdog")] = ("algo - watchdog", rc)
+    schtasks(rows)
+
+    c = doctor.check_scheduled_tasks()
+    assert c.status != doctor.OK
+    assert "algo - watchdog" in c.detail
+
+
 def test_a_missing_task_is_still_caught(schtasks):
     schtasks([(t, 0) for t in doctor.EXPECTED_TASKS[1:]])
     c = doctor.check_scheduled_tasks()
@@ -116,6 +137,49 @@ def test_unparseable_output_does_not_hide_a_missing_task(monkeypatch):
                         lambda *a, **k: _Done("not,a,valid\ncsv document"))
     c = doctor.check_scheduled_tasks()
     assert "missing" in c.detail
+
+
+# ------------------------------------------------- watchdog: the same field
+
+@pytest.fixture()
+def task_info(monkeypatch):
+    """`Get-ScheduledTaskInfo | ConvertTo-Json`, as check_task_ran reads it."""
+    def install(rc, ago_h=1.0):
+        import datetime as _dt
+        last = _dt.datetime.now() - _dt.timedelta(hours=ago_h)
+        payload = json.dumps({"last": last.isoformat(), "result": rc})
+        monkeypatch.setattr(watchdog.subprocess, "run",
+                            lambda *a, **k: _Done(payload))
+    return install
+
+
+def test_a_running_batch_is_not_a_failed_batch(task_info):
+    """The doctor's bug in the opposite direction.
+
+    LastTaskResult reports 267009 for a task that is up RIGHT NOW -- every live
+    service task sits on it. `not in (0, None)` made that a high-priority ntfy
+    push with Re-run buttons, for a job doing exactly what it should. Reachable
+    on demand via the agent daemon's Re-run button while the batch is mid-run.
+    """
+    task_info(watchdog.taskcodes.RUNNING)
+    assert watchdog.check_task_ran() is None
+
+
+def test_a_killed_batch_is_not_described_as_an_exit_code(task_info):
+    task_info(watchdog.taskcodes.TERMINATED)
+    f = watchdog.check_task_ran()
+    assert f is not None and f["issue"] == "task_failed"
+    assert set(f) == {"issue", "action", "title", "body"}
+    # It did not "exit" anything, and it did not do nothing either -- settle
+    # outcomes persists each game as it goes, so a 2h kill leaves partial work.
+    assert "exited" not in f["title"]
+    assert "did not finish" in f["body"] and "did nothing" not in f["body"]
+
+
+def test_a_genuinely_failing_batch_still_reports_its_code(task_info):
+    task_info(7)
+    f = watchdog.check_task_ran()
+    assert f is not None and "7" in f["title"] and "code 7" in f["body"]
 
 
 # --------------------------------------------------------- raw snapshots

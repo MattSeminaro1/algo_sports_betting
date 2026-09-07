@@ -28,6 +28,9 @@ from pathlib import Path
 
 from shared import notify
 
+# Shared with run.doctor, which reads the same `Last Result` field.
+from run import taskcodes
+
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
 # `LOGS = DATA / "logs"` lived here and was read by nothing. It is a leftover
@@ -132,18 +135,21 @@ def check_task_ran() -> dict | None:
                 "title": f"Batch has not run in {age_h:.0f}h",
                 "body": (f"'{TASK_NAME}' last ran {last:%Y-%m-%d %H:%M}. The "
                          f"machine may have been asleep or the task disabled.")}
-    if info.get("result") not in (0, None):
-        # 0x41306 is not an exit code the job chose -- the scheduler killed it,
-        # in practice at ExecutionTimeLimit. Saying "exited 267014" sends you
-        # looking for a raise that isn't there. See _TASK_TERMINATED in doctor.
-        killed = info["result"] == 267014
-        what = "was killed mid-run" if killed else f"failed with code {info['result']}"
+    rc = info.get("result")
+    # "Anything non-zero is a failure" was wrong in the opposite direction to
+    # the doctor's old bug: LastTaskResult reports 267009 for a task that is
+    # running RIGHT NOW, so a watchdog invoked on demand -- the agent daemon's
+    # Re-run button -- while the batch was mid-run fired a high-priority push
+    # about a job that was perfectly healthy. Both readers now share taskcodes.
+    if rc is not None and rc not in taskcodes.OK:
+        killed = rc == taskcodes.TERMINATED
         return {"issue": "task_failed", "action": "scan",
                 "title": ("Batch killed mid-run" if killed
-                          else f"Batch exited {info['result']}"),
-                "body": (f"'{TASK_NAME}' ran {last:%Y-%m-%d %H:%M} and {what}"
-                         + (" -- it hit its time limit, so it did nothing."
-                            if killed else "."))}
+                          else f"Batch exited {rc}"),
+                "body": (f"'{TASK_NAME}' ran {last:%Y-%m-%d %H:%M} and was "
+                         f"{taskcodes.describe(rc)}." if killed else
+                         f"'{TASK_NAME}' ran {last:%Y-%m-%d %H:%M} and failed "
+                         f"with code {rc}.")}
     return None
 
 

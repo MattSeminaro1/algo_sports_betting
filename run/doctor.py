@@ -35,6 +35,10 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+# What the scheduler's `Last Result` codes mean. Shared with run.watchdog, which
+# reads the same field -- the two disagreed about it in both directions at once.
+from run import taskcodes
+
 ROOT = Path(__file__).resolve().parent.parent
 
 OK, WARN, FAIL = "PASS", "WARN", "FAIL"
@@ -523,30 +527,17 @@ EXPECTED_TASKS = ["algo - coverage audit 8AM CT", "algo - account batch",
                   "algo - digest", "algo - backup", "algo - sample metrics"]
 
 
-# Windows task result codes that are NOT failures.
-#   0        succeeded
-#   267009   0x41301  currently running
-#   267011   0x41303  has not run yet
-_TASK_OK = {0, 267009, 267011}
-
-# 0x41306 SCHED_S_TASK_TERMINATED. Microsoft documents this as "terminated by
-# the user", which is how it got onto the OK list, and that reading is wrong in
-# the way that matters here: the scheduler returns it for ANY stop, and the stop
-# that actually happens unattended is ExecutionTimeLimit expiring. Every batch
-# task here is registered with PT2H.
-#
-# On 2026-09-07 six jobs -- coverage audit, account batch, sync games, settle
-# outcomes, digest, sample metrics -- hung from ~03:39 and were killed two hours
-# after each start. Not one wrote a log line. The doctor printed "10/10
-# registered" and named only the backup failure, because 267014 was on this
-# list. A job that was killed did not do its work, and no human stopped six
-# staggered jobs overnight.
-_TASK_TERMINATED = 267014
-
 # Jobs that exit non-zero BY DESIGN when they have something to say. The
 # watchdog returns 1 when it finds problems, which is a report, not a crash --
 # flagging it as a failed task would mean the doctor cries wolf every time the
 # watchdog does its job.
+#
+# This excuses that ONE code and nothing else. Excusing the job wholesale is
+# how the hole this check exists to close reopened inside the check itself:
+# `algo - watchdog` is registered with the same PT2H limit as every other batch
+# job, so if it hangs -- on a ParlayAPI socket, or the SQLite lock that held for
+# 45 minutes once -- it is killed at 2h and the skip swallowed that too. The one
+# process whose job is to notice silence went silent, and the doctor said 10/10.
 _NONZERO_IS_A_REPORT = {"algo - watchdog"}
 
 
@@ -568,32 +559,39 @@ def check_scheduled_tasks() -> Check:
         return Check("scheduled tasks", WARN, f"could not query: {e}", "")
 
     missing = [t for t in EXPECTED_TASKS if t not in out]
-    failing = []
+    # Grouped by reason, not one line per task. An outage takes out jobs in
+    # BATCHES -- five went down together on 2026-09-07 -- and repeating the
+    # same sentence five times buries the one task that failed differently.
+    by_reason: dict[str, list[str]] = {}
     try:
         rows = list(csv.DictReader(io.StringIO(out)))
     except Exception:  # noqa: BLE001 -- a parse fault must not hide `missing`
         rows = []
     for row in rows:
         name = (row.get("TaskName") or "").lstrip("\\")
-        if name not in EXPECTED_TASKS or name in _NONZERO_IS_A_REPORT:
+        if name not in EXPECTED_TASKS:
             continue
         try:
             rc = int(row.get("Last Result") or 0)
         except (TypeError, ValueError):
             continue
-        if rc == _TASK_TERMINATED:
-            # Named, not numbered: "rc=267014" reads like a program's exit code
-            # and sends you looking in the job. The job never finished.
-            failing.append(f"{name} (killed mid-run -- hit its time limit)")
-        elif rc not in _TASK_OK:
-            failing.append(f"{name} (rc={rc})")
+        # The by-design code only. Anything else from a reporting job -- a kill,
+        # a crash -- is still a failure. Skipping on NAME alone hid exactly the
+        # outage this check exists to catch, one job over.
+        if rc == taskcodes.REPORT and name in _NONZERO_IS_A_REPORT:
+            continue
+        if rc not in taskcodes.OK:
+            by_reason.setdefault(taskcodes.describe(rc), []).append(name)
+
+    failing = [f"{reason}: {', '.join(sorted(set(names)))}"
+               for reason, names in sorted(by_reason.items())]
 
     ok = len(EXPECTED_TASKS) - len(missing)
     detail = f"{ok}/{len(EXPECTED_TASKS)} registered"
     if missing:
         detail += f" -- missing: {', '.join(missing)}"
     if failing:
-        detail += f" -- last run FAILED: {', '.join(sorted(set(failing)))}"
+        detail += f" -- last run FAILED -- {'; '.join(failing)}"
     return _c("scheduled tasks", not missing and not failing, detail,
               r"missing: run .\install_tasks.ps1 from an elevated PowerShell. "
               r"failing: run the job by hand to see the error",
