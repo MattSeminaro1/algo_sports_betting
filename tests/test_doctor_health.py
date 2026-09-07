@@ -77,6 +77,25 @@ def test_running_and_not_yet_run_are_not_failures(schtasks):
     assert doctor.check_scheduled_tasks().status == doctor.OK
 
 
+def test_a_task_killed_at_its_time_limit_is_a_failure(schtasks):
+    """267014 sat on the OK list under Microsoft's label for it, "terminated by
+    the user". Unattended, the thing that terminates a task is its PT2H
+    ExecutionTimeLimit. On 2026-09-07 six jobs hung from ~03:39 and were killed
+    two hours after each start, none wrote a log line, and this check reported
+    10/10 registered with only the backup failure named.
+    """
+    rows = [(t, 0) for t in doctor.EXPECTED_TASKS]
+    rows[0] = (doctor.EXPECTED_TASKS[0], 267014)
+    schtasks(rows)
+
+    c = doctor.check_scheduled_tasks()
+    assert c.status != doctor.OK
+    assert doctor.EXPECTED_TASKS[0] in c.detail
+    # Named, not numbered -- "rc=267014" reads as a code the job returned.
+    assert "267014" not in c.detail
+    assert "killed mid-run" in c.detail
+
+
 def test_the_watchdog_exiting_nonzero_is_a_report_not_a_crash(schtasks):
     """It returns 1 when it FINDS something. Flagging that would cry wolf
     every time the watchdog did its job."""

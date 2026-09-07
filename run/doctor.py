@@ -527,8 +527,21 @@ EXPECTED_TASKS = ["algo - coverage audit 8AM CT", "algo - account batch",
 #   0        succeeded
 #   267009   0x41301  currently running
 #   267011   0x41303  has not run yet
-#   267014   0x41306  terminated by the user
-_TASK_OK = {0, 267009, 267011, 267014}
+_TASK_OK = {0, 267009, 267011}
+
+# 0x41306 SCHED_S_TASK_TERMINATED. Microsoft documents this as "terminated by
+# the user", which is how it got onto the OK list, and that reading is wrong in
+# the way that matters here: the scheduler returns it for ANY stop, and the stop
+# that actually happens unattended is ExecutionTimeLimit expiring. Every batch
+# task here is registered with PT2H.
+#
+# On 2026-09-07 six jobs -- coverage audit, account batch, sync games, settle
+# outcomes, digest, sample metrics -- hung from ~03:39 and were killed two hours
+# after each start. Not one wrote a log line. The doctor printed "10/10
+# registered" and named only the backup failure, because 267014 was on this
+# list. A job that was killed did not do its work, and no human stopped six
+# staggered jobs overnight.
+_TASK_TERMINATED = 267014
 
 # Jobs that exit non-zero BY DESIGN when they have something to say. The
 # watchdog returns 1 when it finds problems, which is a report, not a crash --
@@ -568,7 +581,11 @@ def check_scheduled_tasks() -> Check:
             rc = int(row.get("Last Result") or 0)
         except (TypeError, ValueError):
             continue
-        if rc not in _TASK_OK:
+        if rc == _TASK_TERMINATED:
+            # Named, not numbered: "rc=267014" reads like a program's exit code
+            # and sends you looking in the job. The job never finished.
+            failing.append(f"{name} (killed mid-run -- hit its time limit)")
+        elif rc not in _TASK_OK:
             failing.append(f"{name} (rc={rc})")
 
     ok = len(EXPECTED_TASKS) - len(missing)

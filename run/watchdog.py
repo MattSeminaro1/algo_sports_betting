@@ -133,10 +133,17 @@ def check_task_ran() -> dict | None:
                 "body": (f"'{TASK_NAME}' last ran {last:%Y-%m-%d %H:%M}. The "
                          f"machine may have been asleep or the task disabled.")}
     if info.get("result") not in (0, None):
+        # 0x41306 is not an exit code the job chose -- the scheduler killed it,
+        # in practice at ExecutionTimeLimit. Saying "exited 267014" sends you
+        # looking for a raise that isn't there. See _TASK_TERMINATED in doctor.
+        killed = info["result"] == 267014
+        what = "was killed mid-run" if killed else f"failed with code {info['result']}"
         return {"issue": "task_failed", "action": "scan",
-                "title": f"Batch exited {info['result']}",
-                "body": (f"'{TASK_NAME}' ran {last:%Y-%m-%d %H:%M} and failed "
-                         f"with code {info['result']}.")}
+                "title": ("Batch killed mid-run" if killed
+                          else f"Batch exited {info['result']}"),
+                "body": (f"'{TASK_NAME}' ran {last:%Y-%m-%d %H:%M} and {what}"
+                         + (" -- it hit its time limit, so it did nothing."
+                            if killed else "."))}
     return None
 
 
