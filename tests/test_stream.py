@@ -101,3 +101,58 @@ class TestDefaults:
         line = s.status_line()
         assert "connected" in line
         assert "GB free" in line
+
+
+class TestTheBoardChoosesTheSports:
+    """The set was a hardcoded four while the board carried seventeen base
+    leagues. TENNIS (785 rows), CS2 (400), UFC, NHL, KBO and NPB all had live
+    feed events and none was being captured -- and streaming history is
+    write-once-or-lose-forever."""
+
+    def test_every_key_is_uppercase(self):
+        """base_league() upper-cases, so a mixed-case key can never match.
+        Written as `"LoL"` first, which silently dropped 46 board rows and
+        reported them as UNMAPPED rather than as a naming mistake."""
+        from run.stream import STREAM_SPORT_KEY
+        assert [k for k in STREAM_SPORT_KEY if k != k.upper()] == []
+
+    def test_the_unstreamable_leagues_are_recorded_with_a_reason(self):
+        """A league the feed does not carry is written down as an explicit
+        None, not omitted -- otherwise the next probe repeats the work and the
+        skip line cannot say why."""
+        from run.stream import STREAM_SPORT_KEY
+        for lg in ("SOCCER", "DARTS", "FIBA", "CRICKET"):
+            assert lg in STREAM_SPORT_KEY
+            assert STREAM_SPORT_KEY[lg] is None
+
+    def test_a_priced_league_is_also_streamable(self):
+        """LEAGUES is the pricing map; anything in it must be capturable."""
+        from batch_pickem.league_markets import LEAGUES
+
+        from run.stream import STREAM_SPORT_KEY
+        for lg, cfg in LEAGUES.items():
+            if lg == "WORLD CUP":
+                continue      # a single soccer competition; see SOCCER below
+            assert STREAM_SPORT_KEY.get(lg) == cfg["sport_key"], lg
+
+    def test_no_board_to_read_falls_back_rather_than_streaming_nothing(
+            self, monkeypatch):
+        from run import stream
+        monkeypatch.setattr(stream, "board_leagues", dict)
+        assert stream.sports_for_board(verbose=False) == list(DEFAULT_SPORTS)
+
+    def test_period_variants_collapse_into_one_connection(self, monkeypatch,
+                                                          tmp_path):
+        """NFL, NFL1H, NFL1Q and NFLSZN are four board leagues and one
+        socket."""
+        import json as _json
+
+        from run import stream
+        board = tmp_path / "data"
+        board.mkdir()
+        (board / "board_latest.jsonl").write_text("\n".join(
+            _json.dumps({"league": lg})
+            for lg in ("NFL", "NFL1H", "NFL1Q", "NFLSZN", "MLBLIVE")),
+            encoding="utf-8")
+        monkeypatch.setattr(stream, "ROOT", tmp_path)
+        assert stream.board_leagues() == {"NFL": 4, "MLB": 1}

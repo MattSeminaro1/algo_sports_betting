@@ -233,18 +233,28 @@ def replay(root: Path | None = None, days: Iterable[str] | None = None,
 #                          scheduler provides the cadence, and run_weather.cmd
 #                          says so in its own header.
 #
-#   parlayapi              prediction/parlay_ws.py, a real WebSocket. Nothing
-#                          schedules it. It has written on exactly one day ever
-#                          -- 6,637 events in one 117-second burst on
+#   parlayapi              prediction/parlay_ws.py, a real WebSocket, driven by
+#                          the "algo - stream" task at logon (run.stream).
+#                          SUPERVISED SINCE 2026-09-07. Until then nothing
+#                          started it and it had written on exactly one day
+#                          ever -- 6,637 events in one 117-second burst on
 #                          2026-09-02 -- because someone ran it by hand once.
 #
 # `supervised` is the load-bearing field. An unsupervised venue that is silent
 # is not broken, it is UNCONFIGURED, and reporting it as a fault every hour is
-# how a check earns being ignored.
+# how a check earns being ignored. The corollary now applies to parlayapi: it
+# IS configured, so its silence is a fault.
+#
+# every_s for a stream is not a cadence -- frames arrive continuously or not at
+# all. It is the SILENCE a live collector should never reach, and 1h (late at
+# 2h, via LATE_FACTOR) is deliberately loose: individual sports go quiet
+# overnight and four of the eleven capture nothing at all today (1013 "snapshot
+# unavailable" on MLB, NFL, NCAAF, tennis). Two hours with NOT ONE venue
+# writing means the collector is down, not that the slate is thin.
 VENUE_CADENCE: dict[str, dict] = {
     "nws":            {"driver": "poll",   "every_s": 1800.0, "supervised": True},
     "kalshi_weather": {"driver": "poll",   "every_s": 1800.0, "supervised": True},
-    "parlayapi":      {"driver": "stream", "every_s": None,   "supervised": False},
+    "parlayapi":      {"driver": "stream", "every_s": 3600.0, "supervised": True},
 }
 
 # An unknown venue is assumed supervised: a feed nobody declared is more likely

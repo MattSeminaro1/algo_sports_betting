@@ -70,11 +70,10 @@ MIN_ROWS = 25
 # FULL GAME, so a 17.0 first-half line against a full-game market is a
 # different event worth roughly double the production. This job commits code,
 # so proposing one would ship it.
-_PERIOD_RE = re.compile(r"(\d(?:H|Q|P)|SZN|LIVE)$")
-
-
-def is_period_league(league: str) -> bool:
-    return bool(_PERIOD_RE.search((league or "").upper()))
+#
+# The rule lives in shared/leagues.py: this file and pickem_ui each held their
+# own copy of the regex.
+from shared.leagues import is_period_league  # noqa: E402,F401
 
 
 def git(*args, timeout: int = 300) -> subprocess.CompletedProcess:

@@ -33,6 +33,7 @@ import threading
 import time
 from pathlib import Path
 
+from batch_pickem.league_markets import LEAGUES
 from batch_pickem.payouts import POWER_MULT
 from batch_pickem.price_slip import (MAX_QUOTE_AGE_MIN, PricedLeg, _load_matched,
                                      _quote_age_minutes, attach_push_rates,
@@ -385,9 +386,16 @@ def leg_detail(player: str, stat: str, line: float) -> dict:
     return out
 
 
-_SPORT_KEY = {"MLB": "baseball_mlb", "WNBA": "basketball_wnba",
-              "NBA": "basketball_nba", "NFL": "americanfootball_nfl",
-              "NHL": "icehockey_nhl", "WORLD CUP": "soccer_fifa_world_cup"}
+# DERIVED, not restated. This was a second hand-written copy of the league ->
+# sport_key mapping that `league_markets.LEAGUES` already owns, and the two had
+# drifted: LEAGUES gained CFB with a full stat_map, this copy never did, so CFB
+# legs could be priced by the batch but never started a stream. The failure was
+# silent -- `_SPORT_KEY.get(lg)` returns None and the caller's `if sk:` skips.
+# 308 CFB rows sat on the board on 2026-09-07 unable to open a connection.
+#
+# A league configured in LEAGUES is now streamable by construction, so the next
+# one cannot be added in one place only.
+_SPORT_KEY = {lg: cfg["sport_key"] for lg, cfg in LEAGUES.items()}
 _refresh_lock = threading.Lock()
 
 
@@ -1233,23 +1241,10 @@ WARM_MAX_AGE_S = 900.0
 WARM_MIN_ROWS = 500
 
 
-_PERIOD_RE = re.compile(r"(\d(?:H|Q|P)|SZN|LIVE)$")
-
-
-def base_league(league: str | None) -> str:
-    """WNBA1H -> WNBA, NFLSZN -> NFL, MLBLIVE -> MLB.
-
-    Which sport to STREAM and which leg to PRICE are different questions, and
-    conflating them was why an all-period slip showed nothing at all: no leg
-    mapped, so no stream ever started, so the page sat empty even though the
-    feed was one call away.
-
-    Streaming is free, so it is generous -- warm the base sport for anything on
-    the slip. Pricing stays strict and still refuses period props, because a
-    first-half line against a full-game market is a different event.
-    """
-    lg = (league or "").upper()
-    return _PERIOD_RE.sub("", lg) or lg
+# Moved to shared/leagues.py -- run.stream needs the same rule to turn a board
+# league into a sport key, and run/coverage_audit.py already held a second copy
+# of the regex. Re-exported so existing callers here are unaffected.
+from shared.leagues import base_league  # noqa: E402,F401
 
 
 def _live_on_row(payload: dict, sport: str | None = None,

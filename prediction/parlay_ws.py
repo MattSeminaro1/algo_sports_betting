@@ -90,6 +90,14 @@ class ParlayWS:
         self.by_type: dict[str, int] = {}
         self.last_frame_at: float | None = None
         self.cap_hits = 0
+        # Close codes seen, counted. A socket that connects, is closed, and
+        # reconnects looks identical to a healthy one in `connected` and in the
+        # frame count -- both sample the moment, not the history. Measured
+        # 2026-09-07: baseball_mlb, americanfootball_nfl, ncaaf and tennis each
+        # cycled on 1013 "Current snapshot unavailable" and published ZERO rows
+        # across 90s, while the collector reported 11/11 connected and exited
+        # 0. Counting the closes is what makes that sayable.
+        self.closes: dict[object, int] = {}
 
     @property
     def url(self) -> str:
@@ -220,6 +228,8 @@ class ParlayWS:
             except Exception as e:
                 self.connected = False
                 code = getattr(e, "code", None)
+                key = code if code is not None else type(e).__name__
+                self.closes[key] = self.closes.get(key, 0) + 1
                 if code == 4002:
                     # The cap is full. Retrying soon keeps it full, because our
                     # own dead slots are still counted until their heartbeat

@@ -447,13 +447,45 @@ def test_one_missed_pass_is_not_late(events, tmp_path):
     assert eventlog.venue_freshness(tmp_path)[0]["late"] is False
 
 
-def test_an_unsupervised_venue_is_never_late(events, tmp_path):
-    """parlayapi is a hand-run WebSocket with no scheduled task.
+@pytest.fixture()
+def dormant(monkeypatch):
+    """A DECLARED but unsupervised venue.
 
-    It is silent because nothing starts it, which is a configuration gap and
-    not a fault. Flagging it hourly is how a check trains you to ignore it.
+    These tests used parlayapi as the example until 2026-09-07, when the
+    "algo - stream" task started supervising it and five of them failed at
+    once. The behaviour under test -- an unsupervised venue is a configuration
+    gap, not a fault -- is unchanged and still worth pinning, so it is pinned
+    against a venue declared here rather than against whichever real feed
+    happens to be unconfigured this month.
     """
-    events("parlayapi", event_age_h=66.0, mtime_age_h=66.0)
+    monkeypatch.setitem(eventlog.VENUE_CADENCE, "dormant_feed",
+                        {"driver": "stream", "every_s": None,
+                         "supervised": False})
+    return "dormant_feed"
+
+
+def test_parlayapi_is_supervised_now_that_a_task_starts_it():
+    """The premise change, pinned so it cannot drift back silently.
+
+    Player-prop tick history is write-once-or-lose-forever, so silence from
+    this venue is a fault to alert on -- which is only true because
+    install_tasks.ps1 registers "algo - stream" to start it.
+    """
+    cad = eventlog.VENUE_CADENCE["parlayapi"]
+    assert cad["supervised"] is True
+    assert cad["every_s"], "a supervised venue with no interval is never late"
+
+    root = pathlib.Path(__file__).resolve().parents[1]
+    installer = (root / "install_tasks.ps1").read_text(encoding="utf-8")
+    assert '"algo - stream"' in installer
+    assert "run.stream" in installer
+
+
+def test_an_unsupervised_venue_is_never_late(events, tmp_path, dormant):
+    """It is silent because nothing starts it, which is a configuration gap
+    and not a fault. Flagging it hourly is how a check trains you to ignore
+    it."""
+    events(dormant, event_age_h=66.0, mtime_age_h=66.0)
     v = eventlog.venue_freshness(tmp_path)[0]
     assert v["supervised"] is False
     assert v["late"] is False
@@ -492,19 +524,20 @@ def test_all_on_cadence_is_ok(log, tmp_path, monkeypatch):
 
 
 def test_an_unsupervised_venue_is_reported_without_failing(log, tmp_path,
-                                                           monkeypatch):
+                                                           monkeypatch,
+                                                           dormant):
     """It is named -- it should be visible that a feed is configured off --
     but it does not make the check red, because it will never go green."""
     from run import doctor
 
     log("nws", 0.01)
-    log("parlayapi", 66.0)
+    log(dormant, 66.0)
     monkeypatch.setattr(eventlog, "EVENTS_DIR", tmp_path)
 
     c = doctor.check_streams()
     assert c.status == doctor.OK
-    assert "unsupervised" in c.detail and "parlayapi" in c.detail
-    assert "1/1" in c.detail          # parlayapi is not in the denominator
+    assert "unsupervised" in c.detail and dormant in c.detail
+    assert "1/1" in c.detail          # the dormant venue is not in the denominator
 
 
 def test_a_port_check_would_not_catch_this(log, tmp_path, monkeypatch):
@@ -540,17 +573,18 @@ def test_stream_series_are_sampled_per_venue(log, tmp_path, monkeypatch):
 
 
 def test_the_expected_interval_is_sampled_for_supervised_venues(log, tmp_path,
-                                                                monkeypatch):
+                                                                monkeypatch,
+                                                                dormant):
     """So a panel can show age against what THAT venue is meant to do."""
     log("nws", 0.01)
-    log("parlayapi", 66.0)
+    log(dormant, 66.0)
     monkeypatch.setattr(eventlog, "EVENTS_DIR", tmp_path)
 
     out = metrics.sample_all()
     assert out["stream_expect_h.nws"] == pytest.approx(0.5)
     # Absent, not zero: an unsupervised venue has no expectation, and a 0
     # would render as "expected every 0h", i.e. late always.
-    assert "stream_expect_h.parlayapi" not in out
+    assert f"stream_expect_h.{dormant}" not in out
 
 
 # ------------------------------------------------------- the Grafana panel
@@ -590,17 +624,17 @@ def test_the_venue_panel_takes_the_latest_value_per_name(log, tmp_path,
 
 
 def test_the_panel_labels_an_unsupervised_venue_rather_than_calling_it_late(
-        log, tmp_path, monkeypatch):
+        log, tmp_path, monkeypatch, dormant):
     from shared import db
 
     log("nws", 0.01)
-    log("parlayapi", 66.0)
+    log(dormant, 66.0)
     monkeypatch.setattr(eventlog, "EVENTS_DIR", tmp_path)
     metrics.sample_all()
 
     state = {r["venue"]: r["state"] for r in db.connect().execute(
         _panel(12)["targets"][0]["rawQueryText"])}
-    assert state["parlayapi"] == "unsupervised"
+    assert state[dormant] == "unsupervised"
     assert state["nws"] == "ok"
 
 
@@ -615,14 +649,14 @@ def test_the_stat_panel_counts_lateness_not_liveness():
 
 
 def test_streams_late_ignores_a_venue_nothing_supervises(log, tmp_path,
-                                                         monkeypatch):
-    """streams_live counts parlayapi as quiet, which it is, and always will
-    be. streams_late is the series worth alerting on: an alert that never
+                                                         monkeypatch, dormant):
+    """streams_live counts an unstarted venue as quiet, which it is and always
+    will be. streams_late is the series worth alerting on: an alert that never
     clears is one nobody reads."""
     log("nws", 0.01)
-    log("parlayapi", 66.0)
+    log(dormant, 66.0)
     monkeypatch.setattr(eventlog, "EVENTS_DIR", tmp_path)
 
     out = metrics.sample_all()
-    assert out["streams_live"] == 1.0        # parlayapi is quiet...
+    assert out["streams_live"] == 1.0        # the dormant venue is quiet...
     assert out["streams_late"] == 0.0        # ...and that is not a fault

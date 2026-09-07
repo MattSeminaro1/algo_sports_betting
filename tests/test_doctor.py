@@ -149,14 +149,21 @@ class TestScheduledTasks:
         mode this check exists for."""
         text = (doctor.ROOT / "install_tasks.ps1").read_text(encoding="utf-8")
         import re
-        declared = set(re.findall(r'Name\s*=\s*"(algo - [^"]+)"', text))
-        # Services are long-running and started on demand rather than on a
+        # Services are long-running and started at logon rather than on a
         # schedule, so they are deliberately outside EXPECTED_TASKS -- doctor
         # checks that the DAILY JOBS are registered, and a service being down
         # is a different question with a different answer.
-        services = {"algo - bridge", "algo - ui", "algo - agent daemon",
-                    "algo - explore", "algo - dashboards"}
-        assert declared - services == set(doctor.EXPECTED_TASKS)
+        #
+        # Split on the installer's OWN structure ($Tasks = services, $Jobs =
+        # scheduled) instead of restating the service names here. The list was
+        # restated, and adding "algo - stream" to $Tasks failed this test for
+        # the one reason it is not meant to catch: a correctly-declared service
+        # that a second copy of the list had not heard about.
+        head, _, tail = text.partition("$Jobs")
+        names = lambda s: set(re.findall(r'Name\s*=\s*"(algo - [^"]+)"', s))
+        services, jobs = names(head), names(tail)
+        assert services, "no services parsed -- did $Tasks move or get renamed?"
+        assert jobs == set(doctor.EXPECTED_TASKS)
 
     def test_no_task_name_contains_a_colon(self):
         """Task Scheduler treats ':' as a namespace separator and rejects the

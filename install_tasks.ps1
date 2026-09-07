@@ -58,7 +58,18 @@ $Tasks = @(
   # git rather than only in Grafana's own database.
   @{ Name = "algo - dashboards"
      Args = "-m run.dashboards"
-     Desc = "Grafana on 3000: trends, freshness, job drift, tier rates" }
+     Desc = "Grafana on 3000: trends, freshness, job drift, tier rates" },
+  # The event-log collector. A SERVICE, not a job: player-prop tick history is
+  # write-once-or-lose-forever -- ParlayAPI sells no historical props at any
+  # price -- so an hour not captured is an hour that never existed. It ran
+  # unsupervised until now, which is why `run.doctor` had it at "unsupervised,
+  # 41.6h" while every other feed was checked.
+  #
+  # `--sports auto` re-reads the board each start, so a league coming into
+  # season is picked up on the next restart rather than needing an edit here.
+  @{ Name = "algo - stream"
+     Args = "-m run.stream --sports auto"
+     Desc = "ParlayAPI websocket collector: every quote into the event log" }
 )
 
 # Scheduled one-shot jobs, as opposed to the long-running services above.

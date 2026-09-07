@@ -649,6 +649,11 @@ SUPERVISED_MODULES = {
     "prediction.pickem_ui": "algo - ui",
     "run.explore": "algo - explore",
     "run.dashboards": "algo - dashboards",
+    # The collector holds websockets and no PORT, so check_services cannot see
+    # it at all -- this is the only check that can. It is also the one most
+    # worth watching: what it captures cannot be re-fetched at any price, so a
+    # task marked Running with nothing behind it loses history silently.
+    "run.stream": "algo - stream",
 }
 
 
