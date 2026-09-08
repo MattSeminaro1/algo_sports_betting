@@ -251,6 +251,71 @@ class TestWhatWasStreamedOutranksWhatWasGuessed:
         from run.stream import drop_proven_useless
         assert drop_proven_useless(["a", "b"], {}, verbose=False) == ["a", "b"]
 
+    def test_a_competition_quoting_no_player_props_is_dropped(self):
+        """The second kind of worthless, and it was invisible to the first
+        rule: player_rows == 0 never reaches a threshold ON player rows.
+        Measured 2026-09-08, ten of thirty-three sockets carried game lines
+        only -- every WTA 125K draw, both US Open keys, mma_ufc. The board bets
+        player props, so a competition quoting none cannot price a leg of it.
+        """
+        from run.stream import drop_proven_useless
+        seen = {"lines_only": (0.0, 0.0), "good": (5000.0, 900.0)}
+        volume = {"lines_only": 9000.0, "good": 20000.0}
+        got = drop_proven_useless(["lines_only", "good"], seen, verbose=False,
+                                  volume=volume)
+        assert got == ["good"]
+
+    def test_a_quiet_competition_is_not_confused_with_a_lines_only_one(self):
+        """Few rows and no player props is early, not a verdict."""
+        from run.stream import drop_proven_useless
+        seen = {"quiet": (0.0, 0.0), "good": (5000.0, 900.0)}
+        volume = {"quiet": 150.0, "good": 20000.0}
+        assert "quiet" in drop_proven_useless(["quiet", "good"], seen,
+                                              verbose=False, volume=volume)
+
+    def test_evidence_survives_a_restart(self):
+        """The collector's counters are per-PROCESS and reset to zero on
+        restart, so reading only the newest window discarded everything learned
+        before it -- and this collector restarts whenever the code changes. The
+        high-water mark over a day is what carries the finding across."""
+        import time as _t
+
+        from shared import db, metrics
+        from run import stream
+        db.connect()
+        now = _t.time()
+        # An older process that saw a lot, then a fresh one that has seen little.
+        metrics.record("stream_player_rows.probe_sport", 9000.0, ts=now - 3600)
+        metrics.record("stream_onboard.probe_sport", 0.0, ts=now - 3600)
+        metrics.record("stream_player_rows.probe_sport", 12.0, ts=now - 30)
+        metrics.record("stream_onboard.probe_sport", 0.0, ts=now - 30)
+
+        got = stream.measured_usefulness()
+        assert got["probe_sport"][0] == 9000.0, "the restart erased the evidence"
+
+    def test_evidence_older_than_the_window_is_ignored(self):
+        """A competition that was useless last week may be in season now."""
+        import time as _t
+
+        from shared import db, metrics
+        from run import stream
+        db.connect()
+        metrics.record("stream_player_rows.ancient_sport", 9000.0,
+                       ts=_t.time() - (stream.EVIDENCE_WINDOW_H + 5) * 3600)
+        assert "ancient_sport" not in stream.measured_usefulness()
+
+    def test_the_two_rules_are_named_apart_in_the_log(self, capsys):
+        """"Dropped" is not a reason. The two causes call for different
+        responses -- one is our board, the other is the feed."""
+        from run.stream import drop_proven_useless
+        seen = {"no_players": (5000.0, 0.0), "lines_only": (0.0, 0.0),
+                "good": (5000.0, 900.0)}
+        volume = {"no_players": 9000.0, "lines_only": 9000.0, "good": 20000.0}
+        drop_proven_useless(["no_players", "lines_only", "good"], seen,
+                            verbose=True, volume=volume)
+        out = capsys.readouterr().out
+        assert "no board players" in out and "no player props" in out
+
 
 class TestHeartbeats:
     def test_they_are_not_logged_by_default(self, s):

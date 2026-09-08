@@ -1128,6 +1128,42 @@ def _probe_catalogue():
 MIN_ROWS_TO_JUDGE = 2_000
 
 
+# How far back to look for evidence about a subscription. The collector's
+# counters are per-PROCESS and cumulative within it, so the newest window after
+# a restart is nearly empty -- reading only that threw away everything learned
+# before the restart, and this loop restarts the collector constantly. Taking
+# the high-water mark across a day survives that.
+EVIDENCE_WINDOW_H = 24.0
+
+
+def _high_water(prefix: str) -> dict[str, float]:
+    """sport -> the largest value this metric family reached recently.
+
+    MAX, not the latest and not a sum: the underlying counter is cumulative
+    within a process and resets to zero on restart, so the peak is what that
+    process managed to observe. Summing would double-count every window.
+    """
+    try:
+        from shared import db as _db
+        cutoff = time.time() - EVIDENCE_WINDOW_H * 3600
+        rows = _db.connect().execute(
+            "SELECT name, MAX(value) v FROM metrics WHERE name LIKE ? "
+            "AND ts >= ? GROUP BY name", (prefix + ".%", cutoff)).fetchall()
+    except Exception:  # noqa: BLE001 -- no history is not a verdict
+        return {}
+    return {r["name"].split(".", 1)[1]: r["v"] for r in rows}
+
+
+def measured_volume() -> dict[str, float]:
+    """sport -> ALL rows captured, at its recent high-water mark.
+
+    Paired with measured_usefulness's player rows to separate two different
+    kinds of worthless: a competition whose players we never bet, and one that
+    carries no player prop at all.
+    """
+    return _high_water("stream_rows")
+
+
 def measured_usefulness() -> dict[str, tuple[float, float]]:
     """sport -> (PLAYER rows captured, rows about a board player).
 
@@ -1143,43 +1179,43 @@ def measured_usefulness() -> dict[str, tuple[float, float]]:
     and one of them matched 432 board players while the other matched zero.
     Only having streamed both reveals that.
     """
-    try:
-        from shared import db as _db
-        con = _db.connect()
-        row = con.execute("SELECT MAX(ts) m FROM metrics "
-                          "WHERE name LIKE 'stream_player_rows.%'").fetchone()
-        if not row or not row["m"]:
-            return {}
-        ts = row["m"]
-        rows = {r["name"].split(".", 1)[1]: r["value"] for r in con.execute(
-            "SELECT name, value FROM metrics WHERE name LIKE "
-            "'stream_player_rows.%' AND ts = ?", (ts,))}
-        on = {r["name"].split(".", 1)[1]: r["value"] for r in con.execute(
-            "SELECT name, value FROM metrics WHERE name LIKE "
-            "'stream_onboard.%' AND ts = ?", (ts,))}
-    except Exception:  # noqa: BLE001 -- no history is not a verdict
-        return {}
+    rows = _high_water("stream_player_rows")
+    on = _high_water("stream_onboard")
     return {s: (n, on.get(s, 0.0)) for s, n in rows.items()}
 
 
 def drop_proven_useless(keys: list[str], seen: dict, league: str = "",
-                        verbose: bool = True) -> list[str]:
-    """Remove subscriptions measured to carry nobody the board lists.
+                        verbose: bool = True,
+                        volume: dict | None = None) -> list[str]:
+    """Remove subscriptions measured to be worthless, in either of two ways.
 
     A connection is the scarce resource, so a competition that streams busily
-    about players we can never bet is worse than an empty slot -- it is an
+    without ever helping price a leg is worse than an empty slot -- it is an
     empty slot that looks full.
 
-    Conservative on purpose. It needs MIN_ROWS_TO_JUDGE rows before ruling, it
-    only rules on EXACTLY zero (a competition at 2% is thin, not useless, and
-    that is a judgement for a human), and it never empties a league -- being
-    wrong about everything at once is the one failure worth designing out.
+      1. PLAYERS WE NEVER BET. It carried real player props and none of them
+         named anyone on the board.
+      2. NO PLAYER PROPS AT ALL. It carried plenty of rows and every one was a
+         game line -- h2h, spreads, totals. Measured 2026-09-08: ten of
+         thirty-three sockets were in this state, including every WTA 125K
+         draw, both US Open keys and mma_ufc. The board bets player props, so
+         a competition that quotes none cannot price a single leg of it.
+
+    Conservative on purpose. Each rule needs MIN_ROWS_TO_JUDGE rows of its own
+    kind before ruling, it only rules on EXACTLY zero -- a competition at 2% is
+    thin, and thin is a judgement for a human -- and it never empties a league,
+    because being wrong about everything at once is the one failure worth
+    designing out.
     """
+    volume = volume or {}
     keep, dropped = [], []
     for k in keys:
-        rows, on = seen.get(k, (0.0, 0.0))
-        if rows >= MIN_ROWS_TO_JUDGE and on == 0:
-            dropped.append(k)
+        prows, on = seen.get(k, (0.0, 0.0))
+        allrows = volume.get(k, 0.0)
+        if prows >= MIN_ROWS_TO_JUDGE and on == 0:
+            dropped.append(f"{k} (no board players)")
+        elif prows == 0 and allrows >= MIN_ROWS_TO_JUDGE:
+            dropped.append(f"{k} (no player props)")
         else:
             keep.append(k)
     if not keep:
@@ -1213,6 +1249,7 @@ def _sports_for_board(verbose: bool = True) -> list[str]:
     c, active = _probe_catalogue()
     cache = _load_resolution_cache()
     seen = measured_usefulness()
+    volume = measured_volume()
     resolved_now: dict[str, list[str]] = {}
     teams = None            # built lazily; only split leagues need it
 
@@ -1233,7 +1270,8 @@ def _sports_for_board(verbose: bool = True) -> list[str]:
             if keys:
                 # What was learned by STREAMING them outranks what team-name
                 # overlap guessed at resolution time.
-                chosen.extend(drop_proven_useless(keys, seen, lg, verbose))
+                chosen.extend(drop_proven_useless(keys, seen, lg, verbose,
+                                                  volume))
                 continue
             # Resolution found nothing -- an off-season, or team names the feed
             # spells differently. Fall back to the roll-up key if the league has
