@@ -616,6 +616,54 @@ class Streamer:
                   "above.")
 
 
+class _Tee:
+    """Write to the console AND the log file.
+
+    WHY NOT A .cmd WRAPPER, which is how every other job here logs: Task
+    Scheduler kills the process it launched, and a wrapper's python is a
+    GRANDCHILD. Measured 2026-09-07 -- with run_stream.cmd as the action,
+    `Stop-ScheduledTask` returned, the task went to Ready, and the collector
+    kept running unsupervised; the doctor's orphan check caught it as
+    "run.stream (2 proc) but 'algo - stream' is Ready". For the short one-shot
+    jobs a wrapper is fine because they exit on their own. A SERVICE has to
+    stay killable by the thing that started it, so the action is python
+    directly and the logging moves in here.
+    """
+
+    def __init__(self, stream, path: Path):
+        self.stream = stream
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # Line buffered: a service that never exits never flushes a block
+        # buffer, so the log would be permanently minutes behind the truth.
+        self.fh = open(path, "a", encoding="utf-8", errors="replace",
+                       buffering=1)
+
+    def write(self, s):
+        try:
+            self.stream.write(s)
+        except Exception:  # noqa: BLE001 -- no console under Task Scheduler
+            pass
+        self.fh.write(s)
+        return len(s)
+
+    def flush(self):
+        with contextlib.suppress(Exception):
+            self.stream.flush()
+        with contextlib.suppress(Exception):
+            self.fh.flush()
+
+    def isatty(self):
+        return False
+
+
+def log_path() -> Path:
+    """Monthly, not daily: one process runs for weeks, a per-day file would be
+    cut wherever the service happened to restart, and the sequence worth
+    reading -- a socket going quiet, then losing its slot -- spans days."""
+    return (ROOT / "data" / "logs" /
+            f"stream_{datetime.datetime.now():%Y-%m}.log")
+
+
 LOCK_PATH = ROOT / "data" / "stream.lock"
 # Far past any content the file will ever hold, so the lock never overlaps the
 # bytes a reader wants. See acquire_single_instance.
@@ -1016,11 +1064,21 @@ def main() -> int:
                          "quiet slate would write gigabytes of liveness")
     ap.add_argument("--list", action="store_true",
                     help="show which sports are in season and exit")
+    ap.add_argument("--log", action="store_true",
+                    help="also append everything to data/logs/stream_YYYY-MM"
+                         ".log; the scheduled service passes this, because "
+                         "Task Scheduler gives it no console")
     args = ap.parse_args()
 
     if args.list:
         list_in_season()
         return 0
+
+    if args.log:
+        sys.stdout = _Tee(sys.stdout, log_path())
+        sys.stderr = sys.stdout
+        print(f"\n{'=' * 64}\nRUN START "
+              f"{datetime.datetime.now():%a %Y-%m-%d %H:%M:%S}", flush=True)
 
     # BEFORE any probing or dialling. A second collector that gets as far as
     # opening sockets has already started refusing the first one.
@@ -1054,6 +1112,8 @@ def main() -> int:
         pass
     finally:
         s.report()
+        print(f"RUN END {datetime.datetime.now():%a %Y-%m-%d %H:%M:%S} "
+              f"(failed={s.failed})", flush=True)
         with contextlib.suppress(Exception):
             lock.close()        # the OS frees it anyway; this is just tidy
     # The status is read from the Streamer, not returned through the coroutine,

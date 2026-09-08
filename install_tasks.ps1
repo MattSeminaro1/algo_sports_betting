@@ -67,9 +67,13 @@ $Tasks = @(
   #
   # `--sports auto` re-reads the board each start, so a league coming into
   # season is picked up on the next restart rather than needing an edit here.
+  # NOT through a .cmd wrapper, unlike the one-shot jobs. Task Scheduler kills
+  # the process it launched, and a wrapper's python is a GRANDCHILD -- measured
+  # 2026-09-07, Stop-ScheduledTask returned, the task went to Ready, and the
+  # collector kept running unsupervised. A service has to stay killable by the
+  # thing that started it, so it logs itself via --log instead.
   @{ Name = "algo - stream"
-     Cmd  = Join-Path $Root "run_stream.cmd"
-     Args = "--sports auto"
+     Args = "-u -m run.stream --sports auto --log"
      Desc = "ParlayAPI websocket collector: every quote into the event log" }
 )
 

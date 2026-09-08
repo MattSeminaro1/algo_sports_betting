@@ -255,23 +255,54 @@ class TestTheCollectorSaysThingsSomewhereReadable:
     And it cannot simply be re-run by hand to see them: a second session on
     this API key is refused wholesale with 1013."""
 
-    def test_the_service_runs_through_a_logging_wrapper(self):
+    def test_the_service_asks_for_its_own_log(self):
         import pathlib
         root = pathlib.Path(__file__).resolve().parents[1]
         installer = (root / "install_tasks.ps1").read_text(encoding="utf-8")
         block = installer.split('"algo - stream"', 1)[1][:400]
-        assert "run_stream.cmd" in block, (
-            "the collector is back to a bare python.exe action; its output "
-            "goes nowhere")
+        assert "--log" in block, (
+            "the collector has no --log; under Task Scheduler it has no "
+            "console, so everything it says goes to a discarded pipe")
+        assert "-u" in block, (
+            "buffered, and a service that never exits never flushes")
 
-    def test_the_wrapper_logs_monthly_not_daily(self):
-        """One continuous process runs for weeks, and the sequence worth
-        reading -- a socket going quiet, then losing its slot -- spans days."""
+    def test_it_does_not_go_through_a_cmd_wrapper(self):
+        """A wrapper's python is a GRANDCHILD of the task, so Task Scheduler
+        kills the wrapper and leaves the collector running unsupervised --
+        measured 2026-09-07, the task went to Ready while it kept streaming.
+        Fine for the one-shot jobs, wrong for a service."""
         import pathlib
         root = pathlib.Path(__file__).resolve().parents[1]
-        src = (root / "run_stream.cmd").read_text(encoding="utf-8")
-        assert "stream_%MONTH%.log" in src
-        assert "-u" in src, "unbuffered, or a service that never exits never flushes"
+        installer = (root / "install_tasks.ps1").read_text(encoding="utf-8")
+        block = installer.split('"algo - stream"', 1)[1][:400]
+        assert ".cmd" not in block
+        assert not (root / "run_stream.cmd").exists()
+
+    def test_the_log_is_monthly_not_daily(self, monkeypatch, tmp_path):
+        """One continuous process runs for weeks, and the sequence worth
+        reading -- a socket going quiet, then losing its slot -- spans days."""
+        from run import stream
+        monkeypatch.setattr(stream, "ROOT", tmp_path)
+        name = stream.log_path().name
+        assert name.startswith("stream_") and name.endswith(".log")
+        assert len(name) == len("stream_2026-09.log")
+
+    def test_the_tee_survives_having_no_console(self, tmp_path):
+        """Task Scheduler gives the process no console, so writing to the
+        real stdout can fail. That must not cost the log line."""
+        from run.stream import _Tee
+
+        class Broken:
+            def write(self, s):
+                raise OSError("no console")
+
+            def flush(self):
+                raise OSError("no console")
+
+        t = _Tee(Broken(), tmp_path / "s.log")
+        t.write("kept anyway\n")
+        t.flush()
+        assert "kept anyway" in (tmp_path / "s.log").read_text(encoding="utf-8")
 
 
 class TestTheWindowSweepIsReadable:
