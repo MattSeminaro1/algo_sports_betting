@@ -670,6 +670,309 @@ class TestAConfiguredLeagueCanAlsoStream:
         assert not sorted(set(_SPORT_KEY) - set(LEAGUES))
 
 
+class TestFIBAIsRuleFourInItsClearestForm:
+    """Added 2026-09-08, FIBA's first appearance in a packet.
+
+    Its own sport key, basketball_fiba_world_cup_women, lists six markets --
+    moneyline, spreads, totals, the two alternates and a gold-medal future --
+    all pinnacle-only and all game-level, so not one normalises to a canonical
+    player key and 0 of 11 consensus books quote a FIBA player prop.
+
+    The danger is not that key, it is the rest of the candidate list. Name
+    similarity pulls in basketball_nba and basketball_wnba, which DO carry
+    canonical player_points, player_rebounds, player_assists and
+    player_points_rebounds_assists on consensus books. The board's Points (50
+    rows) and Pts+Rebs+Asts (46) would name-match them perfectly and the
+    namespace test would wave the mapping through, because the key really is
+    canonical -- it is just canonical for a different competition. An NBA sport
+    key holds NBA fixtures, so a FIBA player row would have no event to join to.
+    Same failure as borrowing batter_hits_runs_rbis for KBO.
+    """
+
+    @pytest.mark.parametrize("stat,rows", [
+        ("Points", 50), ("Pts+Rebs+Asts", 46), ("Fantasy Score", 36)])
+    def test_no_fiba_stat_prices_off_a_borrowed_basketball_key(self, stat, rows):
+        """`rows` is documentation. The assertion is that an unconfigured
+        league maps to nothing whatever the stat is spelled like."""
+        assert map_stat_for("FIBA", stat) is None
+
+    def test_it_is_documented_rather_than_silently_absent(self):
+        assert "FIBA" in NO_BOOK_REFERENCE
+        assert "FIBA" not in LEAGUES
+        assert markets_for("FIBA") == []
+
+    def test_the_borrowed_keys_would_have_passed_the_namespace_test(self):
+        """Why the rejection had to be reasoned rather than filtered: every key
+        FIBA might have borrowed is canonical, so nothing mechanical in
+        league_markets.py could have caught it."""
+        for market in ("player_points", "player_rebounds", "player_assists",
+                       "player_points_rebounds_assists"):
+            assert normalize_market(market, 50.5) == market
+
+    def test_the_leagues_that_legitimately_own_those_keys_are_untouched(self):
+        """The collision must not scare anyone into unmapping basketball."""
+        assert map_stat_for("WNBA", "Points") == "player_points"
+        assert map_stat_for("NBA", "Points") == "player_points"
+        assert map_stat_for("WNBA", "Pts+Rebs+Asts") == \
+               "player_points_rebounds_assists"
+
+
+class TestDartsHasNoSportKeyAtAll:
+    """The rarest verdict in NO_BOOK_REFERENCE: not a thin market, not a
+    circular book, no sport.
+
+    The feed carries no darts key. All six candidates in the 2026-09-08 packet
+    are difflib artifacts on the string "DARTS" -- tennis_atp, esports,
+    esports_valorant, esports_cs2, esports_lol and soccer_denmark_1st_division
+    -- and their 23 markets contain exactly two canonical keys, both of them the
+    underdog Counter-Strike collisions already rejected under CS2. Nothing in
+    the packet quotes 180s in any form, so the board's 28 "180's Thrown" rows
+    have no candidate market of any shape.
+    """
+
+    def test_it_is_documented_rather_than_silently_absent(self):
+        assert "DARTS" in NO_BOOK_REFERENCE
+        assert "DARTS" not in LEAGUES
+        assert map_stat_for("DARTS", "180's Thrown") is None
+        assert markets_for("DARTS") == []
+
+    def test_the_only_canonical_keys_it_can_reach_belong_to_other_sports(self):
+        """player_shots_on_goal and player_points are canonical, so a darts row
+        could reach the index under either. Both are the CS2 collisions, and
+        both stay owned by the leagues that mean them."""
+        assert normalize_market("player_shots_on_goal", 50.5) == \
+               "player_shots_on_goal"
+        assert map_stat_for("NHL", "Shots On Goal") == "player_shots_on_goal"
+        assert map_stat_for("CS2", "MAPS 1-2 Headshots") is None
+
+
+class TestCFBRushAttemptsIsCanonicalNowAndStillRejected:
+    """A reason corrected 2026-09-08, not a mapping changed.
+
+    "rush attempts" sat in the CFB group whose reason is "the feed key does not
+    normalise, so index_props drops the row" -- see
+    TestCFB.test_cfb_stats_the_feed_drops_are_unmapped, whose docstring says in
+    as many words that mapping it to the canonical player_rush_attempts "would
+    be just as dead, because no NCAAF row ever reaches the index under that
+    name". That clause has stopped being true: the NCAAF feed now sends
+    `player_rush_attempts`, which is in PARLAY_TO_ODDS_MARKET, so the rows DO
+    reach the index and a mapping would look perfectly correct.
+
+    It stays None on rule 5 instead. The two books quoting it are prizepicks and
+    underdog -- the board itself and a competing pick'em app, both circular --
+    at 11 snapshots, so 0 of 11 consensus books. The CFB board also posted no
+    Rush Attempts rows at all on 2026-09-08.
+
+    The old test still passes on every assertion it makes, because
+    player_rushing_attempts (the key it names) genuinely does not normalise.
+    Only its explanation went stale, which is the failure mode this file keeps
+    finding: a reason that has quietly stopped being true still reads as checked.
+    """
+
+    def test_the_canonical_key_is_reachable_now(self):
+        assert normalize_market("player_rush_attempts", 50.5) == \
+               "player_rush_attempts"
+
+    def test_the_old_feed_spelling_is_still_the_dead_one(self):
+        assert normalize_market("player_rushing_attempts", 50.5) is None
+
+    def test_cfb_rush_attempts_stays_none_on_the_books(self):
+        assert "rush attempts" in CFB_MAP
+        assert map_stat_for("CFB", "Rush Attempts") is None
+        assert "player_rush_attempts" not in markets_for("CFB")
+
+    def test_the_nfl_mapping_of_the_same_key_is_untouched(self):
+        """NFL_MAP has mapped this key all along and must keep it: the
+        correction is about NCAAF's books, not about the key."""
+        assert map_stat_for("NFL", "Rush Attempts") == "player_rush_attempts"
+
+
+class TestNFLRushRecYardsWasADuplicateKey:
+    """The one thing in NFL_MAP that was lying, removed 2026-09-08.
+
+    "rush+rec yards" appeared TWICE in the same dict literal: mapped to
+    player_rush_reception_yds near the top, and set to None 25 lines further
+    down. Python keeps the last value and issues no warning, so the visible
+    mapping had never priced a row -- map_stat_for returned None and
+    markets_for("NFL") never contained the key. A reader auditing coverage saw a
+    stat that priced; the pipeline saw a stat that did not.
+
+    The None is the correct value (player_rush_reception_yds is not emitted for
+    americanfootball_nfl at all -- it appears nowhere in the 2026-09-08 packet),
+    so the fix was to delete the dead line, not the live one. Nothing changes at
+    runtime, which is precisely why it needed pinning: a silent no-op is
+    invisible to every other test in this file.
+    """
+
+    def test_both_board_spellings_are_none(self):
+        assert map_stat_for("NFL", "Rush+Rec Yards") is None
+        assert map_stat_for("NFL", "Rush+Rec Yds") is None
+
+    def test_the_key_never_reached_the_request_list_and_still_does_not(self):
+        assert "player_rush_reception_yds" not in markets_for("NFL")
+        assert "player_rush_reception_yds" not in NFL_MAP.values()
+
+    def test_no_dict_in_league_markets_has_a_duplicate_key(self):
+        """The general guard, because the specific bug is unfindable by eye in
+        a 900-line file and Python will never report it. Parses the module
+        source rather than the imported dicts -- by the time a dict is built the
+        duplicate has already been silently resolved and the evidence is gone.
+        """
+        import ast
+        from collections import Counter
+        from pathlib import Path
+
+        import batch_pickem.league_markets as lm
+
+        tree = ast.parse(Path(lm.__file__).read_text(encoding="utf-8"))
+        dupes = []
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Dict):
+                continue
+            keys = [k.value for k in node.keys if isinstance(k, ast.Constant)]
+            dupes += [(node.lineno, k)
+                      for k, n in Counter(keys).items() if n > 1]
+        assert not dupes, (
+            f"duplicate keys in league_markets.py dict literals: {dupes} -- "
+            f"Python keeps the last value silently, so one of the two entries "
+            f"is decorative and the map does not mean what it reads as")
+
+
+class TestThreeNFLMappingsAreConfiguredAndReachNothing:
+    """The 2026-09-08 finding, and the only one that costs coverage today.
+
+    Found by crossing NFL_MAP against the packet in the direction nobody had
+    run: not "which board stat has no market" but "which mapped key does the
+    feed never emit". Three of the eleven do. The feed carries each market under
+    a longer spelling that normalize_market has no entry for:
+
+        player_rush_attempts       <- player_rushing_attempts   8 books  7,470
+        player_pass_attempts       <- player_passing_attempts   7 books  3,761
+        player_pass_interceptions  <- player_interceptions      8 books  3,898
+
+    The keys in the map are canonical, so the namespace test passes them and the
+    map reads as correct; the alias is missing on the feed side, where nothing
+    written in league_markets.py can reach it. PARLAY_TO_ODDS_MARKET has both
+    spellings for yards (player_rush_yds and player_rushing_yards) and never
+    grew the -ing- forms for attempts or interceptions.
+
+    Worse than a plain gap because it is an INVISIBLE one: board_gaps() counts a
+    row as mapped whenever map_stat_for returns a key, so 399 NFL board rows
+    (255 Rush Attempts, 132 Pass Attempts, 12 INT) are inside today's 61.1%
+    while matching nothing.
+
+    These tests pin the mappings IN PLACE. Unmapping them trades a silent zero
+    for a loud one and loses the coverage the day the alias lands; writing the
+    feed spelling into the map instead is the silent-zero bug this module exists
+    to prevent, and the namespace test at the top would fail it.
+    """
+
+    @pytest.mark.parametrize("stat,canonical,feed_key", [
+        ("Rush Attempts", "player_rush_attempts", "player_rushing_attempts"),
+        ("Pass Attempts", "player_pass_attempts", "player_passing_attempts"),
+        ("INT", "player_pass_interceptions", "player_interceptions"),
+    ])
+    def test_the_canonical_key_stays_mapped_and_the_feed_key_stays_dead(
+            self, stat, canonical, feed_key):
+        assert map_stat_for("NFL", stat) == canonical
+        assert normalize_market(canonical, 50.5) == canonical
+        assert normalize_market(feed_key, 50.5) is None, (
+            f"{feed_key} now normalises -- if the alias has landed, this whole "
+            f"class is obsolete and the three mappings above are live")
+        assert feed_key not in NFL_MAP.values()
+
+    def test_the_gap_is_on_the_feed_side_not_in_this_file(self):
+        """Why no edit here can fix it: the map already names the right key.
+        The three markets are unreachable because index_props never holds a row
+        under that name for americanfootball_nfl, and only parlayapi.py decides
+        that."""
+        from shared.feeds.parlayapi import PARLAY_TO_ODDS_MARKET
+        assert "player_rushing_yards" in PARLAY_TO_ODDS_MARKET, (
+            "the feed's long spelling IS aliased for yards")
+        for feed_key in ("player_rushing_attempts", "player_passing_attempts",
+                         "player_interceptions"):
+            assert feed_key not in PARLAY_TO_ODDS_MARKET, (
+                f"{feed_key} has been aliased -- update the NFL_MAP comment "
+                f"and this test, the mapping is no longer blocked")
+
+
+class TestTheEighthOfSeptemberAuditGrewNothingUnpriceable:
+    """Same guard as the 2026-09-04 and 2026-09-06 blocks, re-armed.
+
+    Everything changed on 2026-09-08 was a comment, a NO_BOOK_REFERENCE entry
+    for a league that was never configured, or the removal of a dict key that
+    had never been reachable. So every configured league must request exactly
+    the markets it requested before, pinned as literals rather than recomputed
+    from the maps under test.
+    """
+
+    def test_mlb_nfl_and_cfb_request_lists_are_byte_identical(self):
+        assert markets_for("CFB") == [
+            "player_kicking_points", "player_pass_completions",
+            "player_pass_tds", "player_pass_yds", "player_reception_yds",
+            "player_receptions", "player_rush_yds"]
+        assert markets_for("NFL") == [
+            "player_kicking_points", "player_pass_attempts",
+            "player_pass_completions", "player_pass_interceptions",
+            "player_pass_tds", "player_pass_yds", "player_reception_yds",
+            "player_receptions", "player_rush_attempts", "player_rush_yds",
+            "player_sacks"]
+        assert markets_for("MLB") == sorted({m for m in MLB_MAP.values() if m})
+        assert markets_for("WORLD CUP") == [
+            "player_assists", "player_shots", "player_shots_on_target"]
+
+    def test_the_two_new_rejections_configured_nothing(self):
+        assert not (set(LEAGUES) & set(NO_BOOK_REFERENCE))
+        assert set(LEAGUES) == {"MLB", "WNBA", "WORLD CUP", "NFL", "NBA",
+                                "NHL", "CFB"}
+
+    def test_every_unmapped_stat_in_a_configured_league_is_on_the_record(self):
+        """The audit's finding as an assertion, for the third packet running.
+        All 25 stats the 2026-09-08 packet lists as unmapped for MLB, NFL and
+        CFB were ALREADY explicit Nones -- none silently absent, none newly
+        priceable. A future board stat that is neither mapped nor rejected
+        fails this, and the audit has something to do."""
+        for league, stats in [
+            ("MLB", ["Hitter Fantasy Score", "Balls Counted", "Pitches Seen",
+                     "Strikes Counted", "Plate Appearances",
+                     "Pitcher Fantasy Score", "Pitches Thrown", "Balls Thrown",
+                     "Batters Faced", "Strikes Thrown"]),
+            ("NFL", ["Longest Reception", "Fantasy Score", "Player Touchdowns",
+                     "Rush+Rec Yds", "Pass+Rush Yds", "Rec Targets",
+                     "Longest Completion", "FG Made", "Longest Rush"]),
+            ("CFB", ["Player Touchdowns", "Rec TDs", "Longest Reception",
+                     "Fantasy Score", "Rush TDs", "Pass+Rush Yds"]),
+        ]:
+            stat_map = LEAGUES[league]["stat_map"]
+            for stat in stats:
+                assert stat.lower() in stat_map, (
+                    f"{league} {stat!r} is unmapped on the board and absent "
+                    f"from the map -- rejected stats must be explicit Nones")
+                assert map_stat_for(league, stat) is None
+
+    @pytest.mark.parametrize("league", [
+        "TENNIS", "SOCCER", "CS2", "FIBA", "DARTS"])
+    def test_the_leagues_in_todays_packet_carry_todays_date(self, league):
+        """The five leagues the 2026-09-08 packet returned candidate sports
+        for. TENNIS, SOCCER and CS2 have today's re-probe appended to their
+        older text rather than replacing it -- the run of consecutive zeros is
+        the finding, so the earlier dates stay readable."""
+        why = NO_BOOK_REFERENCE[league]
+        assert "2026-09-08" in why, f"{league} reason was not re-probed"
+        assert "consensus" in why.lower()
+
+    @pytest.mark.parametrize("league", [
+        "EPL", "UFC", "KBO", "NPB", "LoL", "VAL", "MLBLIVE"])
+    def test_leagues_absent_from_todays_packet_are_not_restamped(self, league):
+        """EPL and UFC were in the 2026-09-06 packet and are NOT in today's --
+        no board rows, so no candidate sports, so nothing about them was
+        checked. They join KBO and the rest in keeping an older date. Restamping
+        would read as seven leagues freshly probed when none was looked at."""
+        why = NO_BOOK_REFERENCE[league]
+        assert why
+        assert "2026-09-08" not in why
+
+
 class TestMappingContract:
     def test_an_unconfigured_league_maps_to_nothing(self):
         assert map_stat_for("HANDBALL", "Goals") is None
