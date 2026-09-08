@@ -556,6 +556,47 @@ class TestSplitLeaguesAreResolvedByEvidence:
                                    {"soccer_epl", "soccer_bad"}, verbose=False)
         assert got == ["soccer_epl"]
 
+    def test_the_prefix_is_a_hint_not_a_boundary(self):
+        """CRICKET has three cricket_* keys and its board teams are in none of
+        them, so a prefix search concluded "not carried by the feed" on the
+        strength of a naming guess. Probes are free; widen before believing
+        it."""
+        from run.stream import resolve_split_league
+        c = _Client({
+            "cricket_ipl": [("Mumbai Indians", "Chennai Super Kings")],
+            "the_hundred_mens": [("Oval Invincibles", "Trent Rockets")],
+        })
+        got = resolve_split_league(
+            c, "CRICKET", "cricket",
+            {"oval invincibles", "trent rockets"},
+            {"cricket_ipl", "the_hundred_mens"}, verbose=False)
+        assert got == ["the_hundred_mens"]
+
+    def test_the_wide_search_is_not_run_when_the_prefix_worked(self):
+        """It probes the whole catalogue, so it must stay a fallback."""
+        from run.stream import resolve_split_league
+        c = _Client({
+            "soccer_epl": [("Arsenal", "Chelsea"), ("Leeds", "Burnley")],
+            "basketball_nba": [("Knicks", "Heat")],
+        })
+        resolve_split_league(c, "SOCCER", "soccer", {"arsenal", "chelsea"},
+                             {"soccer_epl", "basketball_nba"}, verbose=False)
+        assert "basketball_nba" not in c.asked
+
+    def test_the_verbose_path_runs(self, capsys):
+        """Every other test here passes verbose=False, so the reporting line
+        was never executed -- and it referenced a variable that had been
+        renamed. `sports_for_board`'s catch-all turned that NameError into a
+        silent fallback to the four default sports, which is the right
+        behaviour and a very quiet way to lose twenty streams."""
+        from run.stream import resolve_split_league
+        c = _Client({"soccer_epl": [("Arsenal", "Chelsea")]})
+        got = resolve_split_league(c, "SOCCER", "soccer",
+                                   {"arsenal", "chelsea"}, {"soccer_epl"},
+                                   verbose=True)
+        assert got == ["soccer_epl"]
+        assert "SOCCER" in capsys.readouterr().out
+
     def test_the_per_league_cap_holds(self):
         from run import stream
         cat = {f"soccer_c{i}": [(f"T{i}a", f"T{i}b"), ("Arsenal", "Chelsea")]

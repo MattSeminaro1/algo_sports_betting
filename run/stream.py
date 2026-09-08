@@ -393,8 +393,16 @@ class Streamer:
         up = (time.time() - self.started) / 60.0
         rate = self.written / max(up * 60.0, 1.0)
         live = sum(1 for w in self.ws if getattr(w, "connected", False))
+        resyncs = sum(getattr(w, "resyncs", 0) for w in self.ws)
         parts = [f"up {up:.0f}m", f"{live}/{len(self.ws)} connected",
                  f"{self.written:,} events", f"{rate:.1f}/s"]
+        if resyncs:
+            # Each one is a session the server rebuilt, and a gap in that sport
+            # while it reconnected. `connected` cannot show them: the socket is
+            # back long before this line prints.
+            parts.append(f"{resyncs} resync(s)")
+        if self.unchanged:
+            parts.append(f"{100.0 * self.unchanged / max(self.written + self.unchanged, 1):.0f}% unchanged")
         free_gb = shutil.disk_usage(ROOT).free / 1024 / 1024 / 1024
         parts.append(f"{free_gb:.1f}GB free")
         if self.halted:
@@ -559,6 +567,14 @@ class Streamer:
                                    float(sum(w.closes.values())), ts=at)
                     metrics.record(f"stream_refused.{w.sport}",
                                    float(getattr(w, "cap_hits", 0)), ts=at)
+                    # Resyncs are SILENT by design: the server asks for a
+                    # reconnect routinely and printing each one would bury the
+                    # log. Silent and UNMEASURED are different things. If this
+                    # climbs, the feed is churning sessions and each one costs
+                    # a gap -- invisible in `connected`, because the socket is
+                    # back long before the next status line.
+                    metrics.record(f"stream_resyncs.{w.sport}",
+                                   float(getattr(w, "resyncs", 0)), ts=at)
                 except Exception:  # noqa: BLE001
                     continue
         except Exception:  # noqa: BLE001 -- metrics must never stop capture
@@ -924,22 +940,41 @@ def resolve_split_league(client, league: str, prefix: str,
     """
     import concurrent.futures as cf
 
-    keys = sorted(k for k in active if k and k.startswith(prefix))
-    if not keys or not wanted:
+    if not wanted:
         return []
 
-    found: list[tuple[int, str, set[str]]] = []
-    with cf.ThreadPoolExecutor(max_workers=12) as ex:
-        futures = {ex.submit(_competition_teams, client, k): k for k in keys}
-        for fut in cf.as_completed(futures):
-            k = futures[fut]
-            try:
-                teams = fut.result()
-            except Exception:  # noqa: BLE001 -- one bad probe is not the league
-                continue
-            hits = teams & wanted
-            if len(hits) >= MIN_TEAM_OVERLAP:
-                found.append((len(hits), k, teams))
+    def probe(keys):
+        out: list[tuple[int, str, set[str]]] = []
+        with cf.ThreadPoolExecutor(max_workers=12) as ex:
+            futures = {ex.submit(_competition_teams, client, k): k
+                       for k in keys}
+            for fut in cf.as_completed(futures):
+                k = futures[fut]
+                try:
+                    teams = fut.result()
+                except Exception:  # noqa: BLE001 -- one bad probe is not the league
+                    continue
+                hits = teams & wanted
+                if len(hits) >= MIN_TEAM_OVERLAP:
+                    out.append((len(hits), k, teams))
+        return out
+
+    near = sorted(k for k in active if k and k.startswith(prefix))
+    found = probe(near)
+    if not found:
+        # THE PREFIX IS A HINT, NOT THE BOUNDARY, and this is where that bites:
+        # CRICKET has three cricket_* keys and its board teams are in none of
+        # them, so a prefix search concluded "not carried by the feed" on the
+        # strength of a naming guess. Widen to the whole catalogue before
+        # believing that. Every probe costs 0 credits, and this only runs for a
+        # league the narrow search already failed, so it is paid once per
+        # resolution and cached for six hours.
+        rest = sorted(k for k in active if k and k not in set(near))
+        if rest:
+            if verbose:
+                print(f"  {league}: nothing under {prefix!r}; searching all "
+                      f"{len(rest)} active sports", flush=True)
+            found = probe(rest)
 
     # ALIASES ARE REAL: the catalogue carries soccer_brazil_serie_a AND
     # soccer_brazil_campeonato, soccer_uefa_champions_league AND
@@ -958,7 +993,7 @@ def resolve_split_league(client, league: str, prefix: str,
         if len(chosen) >= MAX_KEYS_PER_LEAGUE:
             break
     if verbose and chosen:
-        print(f"  {league}: {len(chosen)} competition(s) from {len(keys)} "
+        print(f"  {league}: {len(chosen)} competition(s) from {len(near)} "
               f"candidates -- {', '.join(chosen)}", flush=True)
     return chosen
 
