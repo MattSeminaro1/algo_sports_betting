@@ -195,6 +195,47 @@ class TestASlotHasToEarnItsPlace:
         assert "load_board_players" in inspect.getsource(stream.Streamer._refresh)
 
 
+class TestWhatWasStreamedOutranksWhatWasGuessed:
+    """Nothing available at resolution time distinguishes
+    soccer_saudi_arabia_pro_league from soccer_saudi_arabia_professional_league
+    -- same fixtures, same team names. Measured 2026-09-08 after streaming
+    both: 432 board players against 0."""
+
+    def test_a_measured_zero_is_dropped(self):
+        from run.stream import drop_proven_useless
+        seen = {"tennis_atp": (6837.0, 0.0), "tennis_other": (5448.0, 348.0)}
+        got = drop_proven_useless(["tennis_atp", "tennis_other"], seen,
+                                  verbose=False)
+        assert got == ["tennis_other"]
+
+    def test_a_small_sample_is_not_a_verdict(self):
+        """soccer_uefa_youth_league_u19 had 220 rows and no matches -- early in
+        its window, not useless."""
+        from run.stream import drop_proven_useless
+        seen = {"soccer_youth": (220.0, 0.0), "x": (9000.0, 500.0)}
+        got = drop_proven_useless(["soccer_youth", "x"], seen, verbose=False)
+        assert "soccer_youth" in got
+
+    def test_thin_is_not_useless(self):
+        """2% is a judgement for a human. This only rules on exactly zero."""
+        from run.stream import drop_proven_useless
+        seen = {"champs": (20196.0, 157.0), "x": (9000.0, 500.0)}
+        assert "champs" in drop_proven_useless(["champs", "x"], seen,
+                                               verbose=False)
+
+    def test_a_league_is_never_emptied(self):
+        """Being wrong about everything at once is the failure worth designing
+        out: a bad board, or a name-normalisation regression, would otherwise
+        unsubscribe the lot."""
+        from run.stream import drop_proven_useless
+        seen = {"a": (9000.0, 0.0), "b": (9000.0, 0.0)}
+        assert drop_proven_useless(["a", "b"], seen, verbose=False) == ["a", "b"]
+
+    def test_no_history_drops_nothing(self):
+        from run.stream import drop_proven_useless
+        assert drop_proven_useless(["a", "b"], {}, verbose=False) == ["a", "b"]
+
+
 class TestHeartbeats:
     def test_they_are_not_logged_by_default(self, s):
         """A quiet overnight slate would otherwise write gigabytes of

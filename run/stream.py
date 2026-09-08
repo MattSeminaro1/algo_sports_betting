@@ -1104,6 +1104,70 @@ def _probe_catalogue():
     return c, {r.get("key") for r in rows if r.get("active")}
 
 
+# Rows a subscription must have carried before "zero board players" is a
+# verdict rather than a small sample. Measured 2026-09-08: tennis_atp carried
+# 6,837 rows and matched nobody; soccer_uefa_youth_league_u19 carried 220 and
+# is simply early in its window.
+MIN_ROWS_TO_JUDGE = 2_000
+
+
+def measured_usefulness() -> dict[str, tuple[float, float]]:
+    """sport -> (rows captured, rows about a board player), most recent window.
+
+    The collector records this about itself; reading it back is what lets the
+    NEXT resolution be better than the last. Nothing at resolution time can
+    tell soccer_saudi_arabia_pro_league from
+    soccer_saudi_arabia_professional_league -- same fixtures, same team names,
+    and one of them matched 432 board players while the other matched zero.
+    Only having streamed both reveals that.
+    """
+    try:
+        from shared import db as _db
+        con = _db.connect()
+        row = con.execute("SELECT MAX(ts) m FROM metrics "
+                          "WHERE name LIKE 'stream_rows.%'").fetchone()
+        if not row or not row["m"]:
+            return {}
+        ts = row["m"]
+        rows = {r["name"].split(".", 1)[1]: r["value"] for r in con.execute(
+            "SELECT name, value FROM metrics WHERE name LIKE 'stream_rows.%' "
+            "AND ts = ?", (ts,))}
+        on = {r["name"].split(".", 1)[1]: r["value"] for r in con.execute(
+            "SELECT name, value FROM metrics WHERE name LIKE "
+            "'stream_onboard.%' AND ts = ?", (ts,))}
+    except Exception:  # noqa: BLE001 -- no history is not a verdict
+        return {}
+    return {s: (n, on.get(s, 0.0)) for s, n in rows.items()}
+
+
+def drop_proven_useless(keys: list[str], seen: dict, league: str = "",
+                        verbose: bool = True) -> list[str]:
+    """Remove subscriptions measured to carry nobody the board lists.
+
+    A connection is the scarce resource, so a competition that streams busily
+    about players we can never bet is worse than an empty slot -- it is an
+    empty slot that looks full.
+
+    Conservative on purpose. It needs MIN_ROWS_TO_JUDGE rows before ruling, it
+    only rules on EXACTLY zero (a competition at 2% is thin, not useless, and
+    that is a judgement for a human), and it never empties a league -- being
+    wrong about everything at once is the one failure worth designing out.
+    """
+    keep, dropped = [], []
+    for k in keys:
+        rows, on = seen.get(k, (0.0, 0.0))
+        if rows >= MIN_ROWS_TO_JUDGE and on == 0:
+            dropped.append(k)
+        else:
+            keep.append(k)
+    if not keep:
+        return keys
+    if dropped and verbose:
+        print(f"  {league or 'streams'}: dropping {len(dropped)} measured "
+              f"useless -- {', '.join(dropped)}", flush=True)
+    return keep
+
+
 def _has_events(client, key: str) -> bool:
     """Does this sport have anything scheduled? 0 credits, and never raises.
 
@@ -1126,6 +1190,7 @@ def _sports_for_board(verbose: bool = True) -> list[str]:
 
     c, active = _probe_catalogue()
     cache = _load_resolution_cache()
+    seen = measured_usefulness()
     resolved_now: dict[str, list[str]] = {}
     teams = None            # built lazily; only split leagues need it
 
@@ -1144,7 +1209,9 @@ def _sports_for_board(verbose: bool = True) -> list[str]:
                                             verbose)
                 resolved_now[lg] = keys
             if keys:
-                chosen.extend(keys)
+                # What was learned by STREAMING them outranks what team-name
+                # overlap guessed at resolution time.
+                chosen.extend(drop_proven_useless(keys, seen, lg, verbose))
                 continue
             # Resolution found nothing -- an off-season, or team names the feed
             # spells differently. Fall back to the roll-up key if the league has
