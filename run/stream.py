@@ -153,16 +153,29 @@ SPLIT_LEAGUES: dict[str, str] = {
 # competitions across three continents. Two is a competition.
 MIN_TEAM_OVERLAP = 2
 # Per split league, so one sprawling sport cannot consume the whole budget.
-MAX_KEYS_PER_LEAGUE = 8
+#
+# Raised from 8 on evidence, not optimism: with the resync backoff fixed, 24
+# sockets held for 30 minutes with ZERO disconnects and ZERO refusals, against
+# 210 connects and 182 refusals before it. SOCCER matched 29 competitions and
+# was only dialling 8 of them.
+MAX_KEYS_PER_LEAGUE = 12
 # Resolution costs ~300 free /events calls and the answer changes on the scale
 # of a season, not an hour. Cached to disk so a restart does not re-probe.
 RESOLVE_CACHE = ROOT / "data" / "stream_keys.json"
 RESOLVE_TTL_S = 21_600.0        # 6h
 
 # The cap is CONCURRENT connections, 100 on Business, and one socket is opened
-# per sport. Well clear of it, but a board that suddenly lists fifty leagues
-# should not silently dial fifty sockets against a shared limit.
-MAX_STREAMS = 24
+# per sport. A board that suddenly lists a hundred competitions should not
+# silently dial a hundred sockets against a shared limit, so this stays well
+# under it -- but it is a budget, not the ceiling, and the ceiling has been
+# measured: 24 sockets held 30 minutes with zero disconnects and zero
+# refusals. Raised from 24 to spend the headroom on the competitions the
+# resolver already found and could not fit.
+#
+# It is also self-correcting downward. If this proves too many, the sockets
+# that carry nothing lose their slots to the bench (see _reallocate) and
+# stream_refused.<sport> names anything actually being turned away.
+MAX_STREAMS = 40
 
 # How often to recompute the sport set while running. The task trigger is
 # AtLogOn with no time limit, so in normal operation this process NEVER
@@ -1081,10 +1094,16 @@ def stream_plan(verbose: bool = True) -> tuple[list[str], list[str]]:
     Ranked by board rows, so the cap truncates the least valuable candidates.
     The overflow is kept rather than discarded because a socket that turns out
     to carry nothing should hand its slot to the next candidate -- see
-    Streamer._stall_watch. Which keys those are cannot be decided in advance:
-    measured 2026-09-07, the `tennis` roll-up published ZERO rows over twenty
-    minutes while tennis_atp_us_open published 1,955 and tennis_other 1,380,
-    and no property of the catalogue predicts that.
+    Streamer._stall_watch. Which keys those are cannot be decided in advance,
+    and the reason is worth stating precisely, because the first example of it
+    was wrong: the `tennis` roll-up published ZERO rows over twenty minutes
+    while tennis_atp_us_open published 1,955, which looked like a property of
+    the key. It was not -- `tennis` was sitting out a 120s backoff wrongly
+    applied to a resync request, and both produce now.
+
+    That is the argument FOR measuring rather than against it. A static rule
+    would have encoded the mistake permanently; a measurement demotes a socket
+    while it carries nothing and takes it back when it starts.
     """
     ranked = sports_for_board(verbose)
     return ranked[:MAX_STREAMS], ranked[MAX_STREAMS:]

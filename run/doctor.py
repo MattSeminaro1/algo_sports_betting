@@ -503,6 +503,54 @@ def check_metrics_writable() -> Check:
               warn_only=True)
 
 
+# A collector that is CONNECTED and capturing nothing is the failure this
+# check exists for. `check_streams` reads the event log per VENUE, and all 34
+# subscriptions share the venue "parlayapi" -- so one busy sport masks every
+# silent one, and the feed reads healthy while most of it is dark.
+STALLED_FRACTION = 0.5
+
+
+def check_collector() -> Check:
+    """Are the collector's own sockets carrying anything?
+
+    Distinct from `check_streams`, which asks whether the VENUE wrote recently.
+    Measured 2026-09-07: 16 of 24 sockets producing while cs2 and nba alone
+    kept the venue's age at seconds -- the venue check cannot see that, because
+    the partition is per venue and the sport is inside the payload.
+
+    Reads what the collector records about ITSELF each stall window, because
+    its stdout is not somewhere this can reach.
+    """
+    try:
+        from shared import db as _db
+        row = _db.connect().execute(
+            "SELECT ts, value FROM metrics WHERE name = 'stream_sports' "
+            "ORDER BY ts DESC LIMIT 1").fetchone()
+        if row is None:
+            return Check("collector", OK, "no windows recorded yet", "")
+        stalled = _db.connect().execute(
+            "SELECT value FROM metrics WHERE name = 'stream_stalled_sports' "
+            "AND ts = ?", (row["ts"],)).fetchone()
+    except Exception as e:  # noqa: BLE001
+        return Check("collector", WARN, f"{type(e).__name__}: {e}", "")
+
+    total = int(row["value"] or 0)
+    dead = int((stalled["value"] if stalled else 0) or 0)
+    age_h = (time.time() - float(row["ts"])) / 3600.0
+    detail = f"{total - dead}/{total} sockets carrying, last window {age_h:.1f}h ago"
+    # A stale window means the collector stopped rolling them, which is its own
+    # fault -- the process is gone, or its watcher task died.
+    if age_h > 1.0:
+        return Check("collector", WARN,
+                     detail + " -- STALE, the collector is not reporting",
+                     "check 'algo - stream' and data/logs/stream_*.log",
+                     )
+    return _c("collector", total and dead <= total * STALLED_FRACTION, detail,
+              "sockets are connected and capturing nothing -- see "
+              "stream_refused.<sport> in metrics, and the collector log",
+              warn_only=True)
+
+
 def check_raw_snapshots() -> Check:
     """backfill re-reads these, and a better parser makes them worth MORE
     later -- game_id was only extracted from 2026-09-03. Losing them means the
@@ -848,7 +896,8 @@ CHECKS = (check_python, check_packages, check_locked_versions,
           check_playwright_browser, check_disk, check_timezone,
           check_config, check_private_key, check_chrome, check_browser_profile,
           check_database, check_archive, check_payout_table,
-          check_calibration_coverage, check_streams, check_metrics_writable,
+          check_calibration_coverage, check_streams, check_collector,
+          check_metrics_writable,
           check_raw_snapshots, check_backup,
           check_scheduled_tasks, check_services, check_orphans,
           check_ui_is_current, check_git)

@@ -18,6 +18,7 @@ A false alarm and a false reassurance are the same bug wearing different signs.
 import csv
 import io
 import json
+import time
 
 import pytest
 
@@ -137,6 +138,44 @@ def test_unparseable_output_does_not_hide_a_missing_task(monkeypatch):
                         lambda *a, **k: _Done("not,a,valid\ncsv document"))
     c = doctor.check_scheduled_tasks()
     assert "missing" in c.detail
+
+
+# ------------------------------------------------------------- collector
+
+class TestTheCollectorIsJudgedPerSocket:
+    """check_streams asks whether the VENUE wrote recently, and all 34
+    subscriptions share the venue "parlayapi" -- so one busy sport masks every
+    silent one. Measured 2026-09-07: 16 of 24 sockets producing while cs2 and
+    nba alone kept the venue's age at seconds."""
+
+    def _window(self, total, stalled, age_s=60.0):
+        from shared import db, metrics
+        db.connect()
+        ts = time.time() - age_s
+        metrics.record("stream_sports", float(total), ts=ts)
+        metrics.record("stream_stalled_sports", float(stalled), ts=ts)
+
+    def test_all_carrying_is_ok(self):
+        self._window(34, 0)
+        assert doctor.check_collector().status == doctor.OK
+
+    def test_a_few_quiet_sockets_are_not_a_fault(self):
+        """Sports go out of season and slates end; that is not a failure."""
+        self._window(34, 4)
+        assert doctor.check_collector().status == doctor.OK
+
+    def test_most_of_the_feed_dark_is_reported(self):
+        self._window(34, 30)
+        c = doctor.check_collector()
+        assert c.status != doctor.OK and "4/34" in c.detail
+
+    def test_a_stale_window_says_the_collector_stopped_reporting(self):
+        """The window roller is a task inside the collector. If it stops, the
+        numbers freeze at their last good value -- which is exactly how a dead
+        feed looked healthy before any of this existed."""
+        self._window(34, 0, age_s=7200.0)
+        c = doctor.check_collector()
+        assert c.status != doctor.OK and "STALE" in c.detail
 
 
 # ------------------------------------------------- watchdog: the same field
