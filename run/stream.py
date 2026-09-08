@@ -248,6 +248,12 @@ class Streamer:
         self._board_players: set[str] = set()
         self.onboard: dict[str, int] = {}
         self.rows_for: dict[str, int] = {}
+        # Rows that NAME a player, which is the only population the on-board
+        # count can be a fraction of. Game lines -- h2h, spreads, totals --
+        # carry no player and can never match one, so counting them in the
+        # denominator punishes a sport for having many games: ncaaf read 0.9%
+        # useful on 85,674 rows, most of which were never judgeable.
+        self.player_rows_for: dict[str, int] = {}
         self.write_error: Exception | None = None
         self.by_venue: dict[str, int] = {}
         self.last_at: dict[str, float] = {}
@@ -328,7 +334,10 @@ class Streamer:
         if not sport:
             return
         self.rows_for[sport] = self.rows_for.get(sport, 0) + 1
-        if not player or not self._board_players:
+        if not player:
+            return          # a game line: real capture, not a player row
+        self.player_rows_for[sport] = self.player_rows_for.get(sport, 0) + 1
+        if not self._board_players:
             return
         from shared.names import name_key
         if name_key(player) in self._board_players:
@@ -635,12 +644,16 @@ class Streamer:
                     # The one that says whether the slot is EARNING its place.
                     # Rows captured is not it: a competition can be busy and
                     # carry nobody the board lists.
-                    rows = self.rows_for.get(w.sport, 0)
+                    prows = self.player_rows_for.get(w.sport, 0)
                     on = self.onboard.get(w.sport, 0)
                     metrics.record(f"stream_onboard.{w.sport}", float(on),
                                    ts=at)
+                    metrics.record(f"stream_player_rows.{w.sport}",
+                                   float(prows), ts=at)
+                    # Over PLAYER rows, not all rows -- see player_rows_for.
                     metrics.record(f"stream_useful_pct.{w.sport}",
-                                   100.0 * on / rows if rows else 0.0, ts=at)
+                                   100.0 * on / prows if prows else 0.0,
+                                   ts=at)
                 except Exception:  # noqa: BLE001
                     continue
         except Exception:  # noqa: BLE001 -- metrics must never stop capture
@@ -759,9 +772,9 @@ class Streamer:
             print(f"    {v:<14} {n:,}")
         for w in [*self.ws, *self.retired]:
             closes = sum(w.closes.values())
-            rows = self.rows_for.get(w.sport, 0)
+            prows = self.player_rows_for.get(w.sport, 0)
             on = self.onboard.get(w.sport, 0)
-            useful = f"  on-board {on:,}/{rows:,}" if rows else ""
+            useful = f"  on-board {on:,}/{prows:,} player rows" if prows else ""
             line = (f"  {w.sport:<24} frames={w.frames:,} rows={w.rows:,} "
                     f"published={w.published:,}{useful}")
             if w in self.retired:
@@ -1104,15 +1117,24 @@ def _probe_catalogue():
     return c, {r.get("key") for r in rows if r.get("active")}
 
 
-# Rows a subscription must have carried before "zero board players" is a
-# verdict rather than a small sample. Measured 2026-09-08: tennis_atp carried
+# PLAYER rows a subscription must have carried before "zero board players" is
+# a verdict rather than a small sample. Measured 2026-09-08: tennis_atp carried
 # 6,837 rows and matched nobody; soccer_uefa_youth_league_u19 carried 220 and
 # is simply early in its window.
+#
+# Player rows, because a game line can never match a player: judging on total
+# rows would have condemned soccer_england_efl_cup on 5,736 rows that were
+# mostly h2h and spreads, and spared a prop-heavy competition with fewer.
 MIN_ROWS_TO_JUDGE = 2_000
 
 
 def measured_usefulness() -> dict[str, tuple[float, float]]:
-    """sport -> (rows captured, rows about a board player), most recent window.
+    """sport -> (PLAYER rows captured, rows about a board player).
+
+    Player rows, not all rows. A game line carries no player and can never
+    match one, so judging a sport on its total would condemn whichever sports
+    have the most fixtures -- ncaaf read 0.9% useful across 85,674 rows, most
+    of them h2h and spreads that were never candidates.
 
     The collector records this about itself; reading it back is what lets the
     NEXT resolution be better than the last. Nothing at resolution time can
@@ -1125,13 +1147,13 @@ def measured_usefulness() -> dict[str, tuple[float, float]]:
         from shared import db as _db
         con = _db.connect()
         row = con.execute("SELECT MAX(ts) m FROM metrics "
-                          "WHERE name LIKE 'stream_rows.%'").fetchone()
+                          "WHERE name LIKE 'stream_player_rows.%'").fetchone()
         if not row or not row["m"]:
             return {}
         ts = row["m"]
         rows = {r["name"].split(".", 1)[1]: r["value"] for r in con.execute(
-            "SELECT name, value FROM metrics WHERE name LIKE 'stream_rows.%' "
-            "AND ts = ?", (ts,))}
+            "SELECT name, value FROM metrics WHERE name LIKE "
+            "'stream_player_rows.%' AND ts = ?", (ts,))}
         on = {r["name"].split(".", 1)[1]: r["value"] for r in con.execute(
             "SELECT name, value FROM metrics WHERE name LIKE "
             "'stream_onboard.%' AND ts = ?", (ts,))}

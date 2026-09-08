@@ -169,14 +169,30 @@ class TestASlotHasToEarnItsPlace:
         s._note_usefulness(quote("bovada", player="Aaron Judge", sport=None))
         assert s.rows_for == {}
 
-    def test_game_lines_count_as_volume_not_usefulness(self, s):
-        """h2h and totals carry no player. They are worth capturing and cannot
-        be judged this way."""
+    def test_game_lines_are_captured_but_not_in_the_denominator(self, s):
+        """h2h and totals carry no player, so they can never match one.
+        Counting them against a sport punishes it for having many fixtures:
+        ncaaf read 0.9% useful on 85,674 rows, most of which were spreads and
+        moneylines that were never candidates."""
         s._board_players = {"aaron judge"}
         s._note_usefulness(quote("bovada", player=None, market="h2h",
                                  sport="baseball_mlb"))
-        assert s.rows_for["baseball_mlb"] == 1
+        assert s.rows_for["baseball_mlb"] == 1          # captured
+        assert s.player_rows_for.get("baseball_mlb", 0) == 0   # not judgeable
         assert s.onboard.get("baseball_mlb", 0) == 0
+
+    def test_the_denominator_is_player_rows(self, s):
+        s._board_players = {"aaron judge"}
+        for _ in range(3):
+            s._note_usefulness(quote("bovada", player=None, market="h2h",
+                                     sport="baseball_mlb"))
+        s._note_usefulness(quote("bovada", player="Aaron Judge",
+                                 sport="baseball_mlb"))
+        s._note_usefulness(quote("bovada", player="Nobody At All",
+                                 sport="baseball_mlb"))
+        assert s.rows_for["baseball_mlb"] == 5
+        assert s.player_rows_for["baseball_mlb"] == 2
+        assert s.onboard["baseball_mlb"] == 1           # 50%, not 20%
 
     def test_no_board_loaded_is_not_a_verdict_of_useless(self, s):
         """An unreadable board must not make every sport look worthless."""
