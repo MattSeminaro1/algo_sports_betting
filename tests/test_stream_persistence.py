@@ -61,6 +61,106 @@ def test_log_is_one_of_them():
 
 # ------------------------------------------------ the shutdown drain is bounded
 
+# ------------------------------------- 1013 means two opposite things
+
+class _Closed(Exception):
+    def __init__(self, code):
+        self.code = code
+
+
+class TestResyncIsNotRefusal:
+    """Close 1013 carries "Current snapshot unavailable. Reconnect to
+    reconcile." in BOTH cases, and reading it as one thing was wrong twice.
+
+    On a session that carried frames it is a snapshot rebuild and the message
+    means what it says. On one that never did, it is the key being turned away.
+    The backoffs are opposite -- 2s against 120s -- so conflating them costs
+    either the data or the cap.
+    """
+
+    def _ws(self, session_frames):
+        w = parlay_ws.ParlayWS("baseball_mlb", api_key="k")
+        w.session_frames = session_frames
+        return w
+
+    @pytest.mark.parametrize("frames,expect_short", [(5, True), (0, False)])
+    def test_the_delay_follows_whether_the_session_worked(self, monkeypatch,
+                                                          frames, expect_short):
+        w = self._ws(frames)
+        slept = []
+
+        async def fake_sleep(d):
+            slept.append(d)
+            raise asyncio.CancelledError      # one pass, then stop
+
+        async def boom(deadline=None):
+            raise _Closed(1013)
+
+        monkeypatch.setattr(parlay_ws.asyncio, "sleep", fake_sleep)
+        monkeypatch.setattr(w, "_session", boom)
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(w.run())
+
+        assert slept, "it never backed off at all"
+        # Jitter is 0.8-1.2x, so compare against the band rather than a point.
+        if expect_short:
+            assert slept[0] <= parlay_ws.RESYNC_BACKOFF_S * 1.2
+            assert w.resyncs == 1 and w.cap_hits == 0
+        else:
+            assert slept[0] >= parlay_ws.CAP_BACKOFF_S * 0.8
+            assert w.cap_hits == 1 and w.resyncs == 0
+
+    def test_a_resync_does_not_escalate(self, monkeypatch):
+        """The server asks again on its own schedule; each request is a fresh
+        instruction, not a failure to climb away from. Escalating turned a
+        routine reconnect into a widening gap in that sport."""
+        w = self._ws(5)
+        slept = []
+
+        async def fake_sleep(d):
+            slept.append(d)
+            if len(slept) >= 4:
+                raise asyncio.CancelledError
+
+        async def boom(deadline=None):
+            w.session_frames = 5          # every session carries frames
+            raise _Closed(1013)
+
+        monkeypatch.setattr(parlay_ws.asyncio, "sleep", fake_sleep)
+        monkeypatch.setattr(w, "_session", boom)
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(w.run())
+
+        assert max(slept) <= parlay_ws.RESYNC_BACKOFF_S * 1.2, slept
+
+    def test_an_ordinary_disconnect_still_escalates(self, monkeypatch):
+        """Only 1013-after-frames is exempt; a normal drop still backs off."""
+        w = self._ws(5)
+        slept = []
+
+        async def fake_sleep(d):
+            slept.append(d)
+            if len(slept) >= 4:
+                raise asyncio.CancelledError
+
+        async def boom(deadline=None):
+            raise _Closed(1006)
+
+        monkeypatch.setattr(parlay_ws.asyncio, "sleep", fake_sleep)
+        monkeypatch.setattr(w, "_session", boom)
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(w.run())
+
+        assert slept[-1] > slept[0]
+
+    def test_session_frames_resets_so_a_dead_session_is_not_credited(self):
+        """It counts THIS session. Using the lifetime `frames` would mean a
+        socket that worked once could never be recognised as refused again."""
+        src = pathlib.Path(parlay_ws.__file__).read_text(encoding="utf-8")
+        body = src.split("async def _session", 1)[1][:900]
+        assert "self.session_frames = 0" in body
+
+
 def test_a_conflating_drain_blocks_forever_when_nothing_more_arrives():
     """Why the log does not use a conflating subscription's drain().
 

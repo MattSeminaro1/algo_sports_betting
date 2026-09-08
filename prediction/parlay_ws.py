@@ -26,37 +26,41 @@ The cap is CONCURRENT ("max simultaneous push-stream connections per API key"),
 100 on Business -- not a monthly allowance. Hitting it returns close code 4002
 and refuses NEW connections; existing ones keep streaming.
 
-4002 IS NOT THE ONLY REFUSAL, AND IN PRACTICE IT IS NOT THE ONE YOU GET
-----------------------------------------------------------------------
-Close 1013 "Current snapshot unavailable. Reconnect to reconcile." is what a
-connection actually gets when this key already has a live push-stream session.
-Measured 2026-09-07 with the `algo - stream` collector holding 11 sockets: a
-second process opened two more -- baseball_mlb, which the collector HELD, and
-soccer_england_premier_league, which it did NOT -- and BOTH were refused
-identically, 1013, three times each, taking zero rows. So it is not
-per-(key, sport) contention; the whole additional session is refused.
+1013 MEANS TWO OPPOSITE THINGS, AND THE SESSION TELLS YOU WHICH
+--------------------------------------------------------------
+Close 1013 carries "Current snapshot unavailable. Reconnect to reconcile." in
+both cases, and reading it as one thing has now been wrong twice.
 
-Consequences, both load-bearing:
-  * Only ONE collector process per API key. A hand-run alongside the service
-    measures its own refusal and nothing else -- see run/stream.py's header.
-  * 1013 must NOT be retried on the ordinary exponential schedule, for the same
-    reason 4002 must not: the server reaps a dead client only on its ~30s
-    heartbeat timeout, so a fast retry stacks ghost sessions against the very
-    limit it is waiting on. It gets the long backoff too.
+  * ON A SESSION THAT WAS CARRYING FRAMES it is a snapshot rebuild, and the
+    instruction is meant literally: reconnect, promptly. This is ROUTINE and
+    frequent -- 182 of them in 28 minutes across 24 sockets.
+  * ON A SESSION THAT NEVER CARRIED ONE it is a refusal: this key already has a
+    live push-stream session, or the cap is full. Measured with the collector
+    holding 11 sockets, a second process opened baseball_mlb (HELD) and
+    soccer_england_premier_league (NOT held) and both were turned away
+    identically, taking zero rows -- so the whole additional session is
+    refused, not the duplicated subscription.
+
+`session_frames` is what separates them, and the backoffs are opposite:
+2 seconds for a resync, 120 for a refusal. Getting this backwards cost 120s of
+a sport every time the server asked for a routine reconnect, which is why only
+11-16 of 24 sockets were ever connected at once -- most were sitting out a
+backoff they had been told not to take.
+
+A resync also does not ESCALATE. The server asks again on its own schedule and
+each request is a fresh instruction, not a failure to climb away from.
 
 IT IS NOT A LOW CONNECTION CEILING
 ----------------------------------
 Worth stating because the symptom looks exactly like one. Measured 2026-09-07
 from the collector's log: opening 24 sockets on one key, ALL TWENTY-FOUR
-connected, and the first 1013 arrived afterwards -- on a RECONNECT. So the cap
-is comfortably above the set we dial; what fails is re-entering a slot the
-server has not yet reaped.
+connected. The cap is comfortably above the set we dial.
 
-That is why the backoff matters more than the cap. On the old 1s/2s/4s
-schedule a dropped socket retried inside the reap window, was refused, and
-climbed a ladder it could not finish -- so one ordinary disconnect turned into
-a sport that captured nothing for the rest of the run and looked, from the
-counters, exactly like a sport the feed does not serve.
+ONE COLLECTOR PER KEY
+---------------------
+Follows from the refusal case above. A hand-run alongside the service measures
+its own refusal and nothing else -- see run/stream.py's header, and the lock in
+run.stream that now enforces it.
 
 4002 is therefore not an ordinary failure and must not be retried on the normal
 schedule: it means the cap is already full, and a server only notices a dead
@@ -91,6 +95,12 @@ CAP_BACKOFF_S = 120.0
 # as opposed to a socket that simply dropped. Both need the long backoff.
 # 1013 is the one observed in practice; 4002 is the documented one.
 REFUSAL_CODES = frozenset({4002, 1013})
+# 1013 carries BOTH meanings, told apart by whether the session ever carried a
+# frame -- see run(). On a working session it is a snapshot rebuild and the
+# message says "Reconnect to reconcile", so reconnect, promptly. Jittered by
+# the caller, and short enough that a resync costs a beat rather than a gap.
+RESYNC = 1013
+RESYNC_BACKOFF_S = 2.0
 MAX_BACKOFF_S = 60.0
 # Their heartbeat is every 30s. Two missed heartbeats means the link is gone
 # even if the socket has not noticed.
@@ -126,6 +136,8 @@ class ParlayWS:
         self.by_type: dict[str, int] = {}
         self.last_frame_at: float | None = None
         self.cap_hits = 0
+        self.resyncs = 0
+        self.session_frames = 0
         # Close codes seen, counted. A socket that connects, is closed, and
         # reconnects looks identical to a healthy one in `connected` and in the
         # frame count -- both sample the moment, not the history. Measured
@@ -199,6 +211,7 @@ class ParlayWS:
         t = str(frame.get("type") or "?")
         self.by_type[t] = self.by_type.get(t, 0) + 1
         self.frames += 1
+        self.session_frames += 1
         self.last_frame_at = time.time()
 
         if t == "heartbeat":
@@ -221,6 +234,10 @@ class ParlayWS:
         async with websockets.connect(self.url, max_size=16 * 1024 * 1024,
                                       ping_interval=20, ping_timeout=20) as ws:
             self.connected = True
+            # Reset per SESSION. Whether this session ever carried a frame is
+            # what separates "the server wants a resync" from "the server will
+            # not have us" -- see run().
+            self.session_frames = 0
             self.last_frame_at = time.time()
             print(f"  parlay ws connected: {self.sport}")
             for eid in self.event_ids:
@@ -275,11 +292,29 @@ class ParlayWS:
                 code = getattr(e, "code", None)
                 key = code if code is not None else type(e).__name__
                 self.closes[key] = self.closes.get(key, 0) + 1
-                if code in REFUSAL_CODES:
-                    # The key has no capacity for this session. Retrying soon
-                    # keeps it that way, because our own dead slots are still
-                    # counted until their heartbeat timeout reaps them -- so a
-                    # 1s retry stacks ghosts against the limit it waits on.
+                worked = self.session_frames > 0
+                if code == RESYNC and worked:
+                    # THE SERVER IS ASKING FOR A RECONNECT, not refusing one.
+                    # "Current snapshot unavailable. Reconnect to reconcile."
+                    # arrives on a session that has been happily carrying
+                    # frames -- it is a snapshot rebuild, and the instruction
+                    # in the message is meant literally.
+                    #
+                    # Treating it as a refusal cost 120s of that sport every
+                    # time it happened: measured 2026-09-07, 182 of these in 28
+                    # minutes across 24 sockets, with only 11-16 connected at
+                    # any moment because most were sitting out a backoff they
+                    # had been told not to take.
+                    self.resyncs += 1
+                    delay = RESYNC_BACKOFF_S
+                elif code in REFUSAL_CODES:
+                    # Same code, opposite meaning: a session that never carried
+                    # a frame was not asked to reconcile, it was turned away --
+                    # this key is already streaming elsewhere, or the cap is
+                    # full. Retrying soon keeps it that way, because our own
+                    # dead slots are counted until the ~30s heartbeat reaps
+                    # them, so a fast retry stacks ghosts against the limit it
+                    # is waiting on.
                     self.cap_hits += 1
                     delay = CAP_BACKOFF_S
                     print(f"  parlay ws REFUSED ({code}): this key is already "
@@ -292,8 +327,15 @@ class ParlayWS:
                 # Jitter so that several clients restarting together do not
                 # dial in lockstep.
                 await asyncio.sleep(delay * (0.8 + 0.4 * random.random()))
-                delay = (CAP_BACKOFF_S if code in REFUSAL_CODES
-                         else min(delay * 2, MAX_BACKOFF_S))
+                # The NEXT delay. A resync does not escalate: the server will
+                # ask again on its own schedule and each request is a fresh
+                # instruction, not a failure to climb away from.
+                if code == RESYNC and worked:
+                    delay = RESYNC_BACKOFF_S
+                elif code in REFUSAL_CODES:
+                    delay = CAP_BACKOFF_S
+                else:
+                    delay = min(delay * 2, MAX_BACKOFF_S)
             else:
                 self.connected = False
                 delay = 1.0
