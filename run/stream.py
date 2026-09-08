@@ -119,21 +119,45 @@ STREAM_SPORT_KEY.update({
     "KBO": "baseball_korea_professional_baseball",
     "NPB": "baseball_npb",
 
-    # --- carried by the board, not streamable, and why ---
-    # 290 active soccer_* competition keys and NO roll-up ("soccer" is absent;
-    # only soccer_other exists). The board's 9,482 SOCCER rows span many of
-    # them, so covering it means resolving each row to a competition first --
-    # a real piece of work, not a mapping. Biggest single gap by row count.
+    # --- resolved per competition, not by a single key: see SPLIT_LEAGUES ---
     "SOCCER": None,
-    # No darts key of any kind in the catalogue.
-    "DARTS": None,
-    # Only basketball_fiba_world_cup_women, which is not what the board's FIBA
-    # rows are.
     "FIBA": None,
-    # cricket_ipl / cricket_test_match / cricket_t20_asia_cup_women exist but
-    # returned 0 upcoming events; no roll-up key.
     "CRICKET": None,
+
+    # --- carried by the board, genuinely not streamable ---
+    # No darts key of any kind in the 402-sport catalogue. Not a mapping gap.
+    "DARTS": None,
 })
+
+# Leagues the BOARD treats as one and the FEED splits into competitions.
+#
+# The board says SOCCER; the feed has 297 active soccer_* keys and no roll-up.
+# Mapping cannot bridge that, so these are resolved by EVIDENCE instead: probe
+# each candidate competition's /events (0 credits), and keep the ones whose
+# team names actually appear on our board. Measured 2026-09-07 -- the board's
+# 97 distinct SOCCER team names matched 29 competitions, led by the Champions
+# League (21 teams), the Saudi Pro League (11) and the UEFA Youth League (10).
+#
+# The value: SOCCER is 9,482 board rows, the single largest league we carry,
+# and it was contributing nothing.
+SPLIT_LEAGUES: dict[str, str] = {
+    "SOCCER": "soccer",
+    "TENNIS": "tennis",
+    "LOL": "esports_league",
+    "VAL": "esports_val",
+    "CRICKET": "cricket",
+    "FIBA": "basketball_fiba",
+}
+
+# One shared team name is a coincidence -- "barcelona" appears in a dozen
+# competitions across three continents. Two is a competition.
+MIN_TEAM_OVERLAP = 2
+# Per split league, so one sprawling sport cannot consume the whole budget.
+MAX_KEYS_PER_LEAGUE = 8
+# Resolution costs ~300 free /events calls and the answer changes on the scale
+# of a season, not an hour. Cached to disk so a restart does not re-probe.
+RESOLVE_CACHE = ROOT / "data" / "stream_keys.json"
+RESOLVE_TTL_S = 21_600.0        # 6h
 
 # The cap is CONCURRENT connections, 100 on Business, and one socket is opened
 # per sport. Well clear of it, but a board that suddenly lists fifty leagues
@@ -550,6 +574,122 @@ def sports_for_board(verbose: bool = True) -> list[str]:
         return list(DEFAULT_SPORTS)
 
 
+def board_team_names() -> dict[str, set[str]]:
+    """Base league -> the normalised team names it carries on the board.
+
+    `player_team` and `description` are the two fields a board row uses for
+    the side and the opponent; both are needed, because a competition is only
+    recognised by the teams playing in it.
+    """
+    from shared.names import normalize_name
+
+    from shared.leagues import base_league
+    out: dict[str, set[str]] = {}
+    path = ROOT / "data" / "board_latest.jsonl"
+    if not path.exists():
+        return out
+    try:
+        with path.open(encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                try:
+                    r = json.loads(line)
+                except Exception:  # noqa: BLE001
+                    continue
+                lg = base_league(r.get("league"))
+                if not lg:
+                    continue
+                bucket = out.setdefault(lg, set())
+                for f in ("player_team", "player_team_name", "description"):
+                    name = normalize_name(str(r.get(f) or ""))
+                    if name:
+                        bucket.add(name)
+    except OSError:
+        return {}
+    return out
+
+
+def _competition_teams(client, key: str) -> set[str]:
+    """Normalised team names with an upcoming event in one competition."""
+    from shared.names import normalize_name
+    names = set()
+    for e in client.list_events(key):
+        for f in ("home_team", "away_team"):
+            n = normalize_name(str(e.get(f) or ""))
+            if n:
+                names.add(n)
+    return names
+
+
+def resolve_split_league(client, league: str, prefix: str,
+                         wanted: set[str], active: set[str],
+                         verbose: bool = True) -> list[str]:
+    """Competitions under `prefix` whose teams are actually on our board.
+
+    Probed, not mapped. Every call here costs 0 credits, which is what makes
+    evidence cheaper than a hand-written table that would be wrong by the next
+    transfer window.
+    """
+    import concurrent.futures as cf
+
+    keys = sorted(k for k in active if k and k.startswith(prefix))
+    if not keys or not wanted:
+        return []
+
+    found: list[tuple[int, str, set[str]]] = []
+    with cf.ThreadPoolExecutor(max_workers=12) as ex:
+        futures = {ex.submit(_competition_teams, client, k): k for k in keys}
+        for fut in cf.as_completed(futures):
+            k = futures[fut]
+            try:
+                teams = fut.result()
+            except Exception:  # noqa: BLE001 -- one bad probe is not the league
+                continue
+            hits = teams & wanted
+            if len(hits) >= MIN_TEAM_OVERLAP:
+                found.append((len(hits), k, teams))
+
+    # ALIASES ARE REAL: the catalogue carries soccer_brazil_serie_a AND
+    # soccer_brazil_campeonato, soccer_uefa_champions_league AND
+    # soccer_uefa_champs_league, for the same fixtures. Two sockets on one
+    # competition spends a scarce connection to log every quote twice.
+    found.sort(key=lambda t: (-t[0], t[1]))
+    chosen: list[str] = []
+    taken: list[set[str]] = []
+    for _, key, teams in found:
+        if any(teams and other and
+               len(teams & other) / len(teams | other) >= 0.8
+               for other in taken):
+            continue
+        chosen.append(key)
+        taken.append(teams)
+        if len(chosen) >= MAX_KEYS_PER_LEAGUE:
+            break
+    if verbose and chosen:
+        print(f"  {league}: {len(chosen)} competition(s) from {len(keys)} "
+              f"candidates -- {', '.join(chosen)}", flush=True)
+    return chosen
+
+
+def _load_resolution_cache() -> dict:
+    try:
+        blob = json.loads(RESOLVE_CACHE.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 -- a missing or corrupt cache is a miss
+        return {}
+    if time.time() - float(blob.get("at") or 0) > RESOLVE_TTL_S:
+        return {}
+    return blob.get("leagues") or {}
+
+
+def _save_resolution_cache(leagues: dict) -> None:
+    try:
+        RESOLVE_CACHE.parent.mkdir(parents=True, exist_ok=True)
+        RESOLVE_CACHE.write_text(
+            json.dumps({"at": time.time(), "leagues": leagues}, indent=2),
+            encoding="utf-8")
+    except OSError:
+        pass            # a cache that cannot be written is a slow start, not a fault
+
+
 def _probe_catalogue():
     """The client, and the set of sport keys the feed lists as active.
 
@@ -572,10 +712,40 @@ def _sports_for_board(verbose: bool = True) -> list[str]:
         return list(DEFAULT_SPORTS)
 
     c, active = _probe_catalogue()
+    cache = _load_resolution_cache()
+    resolved_now: dict[str, list[str]] = {}
+    teams = None            # built lazily; only split leagues need it
 
     chosen: list[str] = []
     skipped: list[str] = []
     for lg, n in sorted(counts.items(), key=lambda x: -x[1]):
+        # A league the feed splits into competitions is resolved by which of
+        # them our board's teams actually play in, rather than by one key.
+        if lg in SPLIT_LEAGUES:
+            keys = cache.get(lg)
+            if keys is None:
+                if teams is None:
+                    teams = board_team_names()
+                keys = resolve_split_league(c, lg, SPLIT_LEAGUES[lg],
+                                            teams.get(lg, set()), active,
+                                            verbose)
+                resolved_now[lg] = keys
+            if keys:
+                chosen.extend(keys)
+                continue
+            # Resolution found nothing -- an off-season, or team names the feed
+            # spells differently. Fall back to the roll-up key if the league has
+            # one, so a failed resolve never LOSES coverage we already had.
+            fallback = STREAM_SPORT_KEY.get(lg)
+            if fallback and fallback in active:
+                skipped.append(f"{lg} ({n:,} rows): no competition matched; "
+                               f"falling back to {fallback}")
+                chosen.append(fallback)
+            else:
+                skipped.append(f"{lg} ({n:,} rows): no competition under "
+                               f"{SPLIT_LEAGUES[lg]!r} matched a board team")
+            continue
+
         key = STREAM_SPORT_KEY.get(lg)
         if key is None:
             skipped.append(f"{lg} ({n:,} rows): not carried by the feed"
@@ -594,6 +764,15 @@ def _sports_for_board(verbose: bool = True) -> list[str]:
             skipped.append(f"{lg} ({n:,} rows): {key} has no upcoming events")
             continue
         chosen.append(key)
+
+    if resolved_now:
+        merged = dict(cache)
+        merged.update(resolved_now)
+        _save_resolution_cache(merged)
+
+    # Deduplicate while preserving order: a competition can be reached from two
+    # leagues (the tennis roll-up and a WTA event), and one socket per key.
+    chosen = list(dict.fromkeys(chosen))
 
     if len(chosen) > MAX_STREAMS:
         skipped.append(f"capped at {MAX_STREAMS} of {len(chosen)} streams")

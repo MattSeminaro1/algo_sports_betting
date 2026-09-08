@@ -26,6 +26,24 @@ The cap is CONCURRENT ("max simultaneous push-stream connections per API key"),
 100 on Business -- not a monthly allowance. Hitting it returns close code 4002
 and refuses NEW connections; existing ones keep streaming.
 
+4002 IS NOT THE ONLY REFUSAL, AND IN PRACTICE IT IS NOT THE ONE YOU GET
+----------------------------------------------------------------------
+Close 1013 "Current snapshot unavailable. Reconnect to reconcile." is what a
+connection actually gets when this key already has a live push-stream session.
+Measured 2026-09-07 with the `algo - stream` collector holding 11 sockets: a
+second process opened two more -- baseball_mlb, which the collector HELD, and
+soccer_england_premier_league, which it did NOT -- and BOTH were refused
+identically, 1013, three times each, taking zero rows. So it is not
+per-(key, sport) contention; the whole additional session is refused.
+
+Consequences, both load-bearing:
+  * Only ONE collector process per API key. A hand-run alongside the service
+    measures its own refusal and nothing else -- see run/stream.py's header.
+  * 1013 must NOT be retried on the ordinary exponential schedule, for the same
+    reason 4002 must not: the server reaps a dead client only on its ~30s
+    heartbeat timeout, so a fast retry stacks ghost sessions against the very
+    limit it is waiting on. It gets the long backoff too.
+
 4002 is therefore not an ordinary failure and must not be retried on the normal
 schedule: it means the cap is already full, and a server only notices a dead
 client when a heartbeat times out (~30s), so a fast retry stacks ghost
@@ -55,6 +73,10 @@ WS_BASE = "wss://parlay-api.com/v1/ws/odds"
 # the cap full; wait long enough for the server's heartbeat timeout to reap the
 # dead slots.
 CAP_BACKOFF_S = 120.0
+# Refusals that mean "this key is already streaming elsewhere / no capacity",
+# as opposed to a socket that simply dropped. Both need the long backoff.
+# 1013 is the one observed in practice; 4002 is the documented one.
+REFUSAL_CODES = frozenset({4002, 1013})
 MAX_BACKOFF_S = 60.0
 # Their heartbeat is every 30s. Two missed heartbeats means the link is gone
 # even if the socket has not noticed.
@@ -114,10 +136,13 @@ class ParlayWS:
             book = r.get("bookmaker")
             if not market or not book:
                 continue
-            # venue_id identifies the priced thing, so conflated subscribers
-            # keep the newest quote per book/market/line rather than per sport.
+            # venue_id identifies the priced thing. THE SPORT IS PART OF THAT
+            # IDENTITY: without it every sport collides on keys like
+            # "bovada||h2h|None" -- a game line carries no player -- so a
+            # conflating subscriber keeps ONE of them and silently discards the
+            # rest. Tolerable at four sports, actively wrong at twenty-four.
             line = r.get("line")
-            vid = f"{book}|{player or ''}|{market}|{line}"
+            vid = f"{self.sport}|{book}|{player or ''}|{market}|{line}"
 
             # The feed times the PRICE; the envelope's ingest_ts times US.
             # Keeping them apart is what makes staleness measurable rather
@@ -129,6 +154,12 @@ class ParlayWS:
                 self.bus.publish(make(
                     VENUE, QUOTE, vid,
                     {"book": book, "player": player, "market": market,
+                     # Which subscription this came from. The event log's
+                     # partitions are per VENUE, and all sports share the
+                     # "parlayapi" venue, so without this field a captured row
+                     # cannot be attributed to a sport at all -- "is tennis
+                     # being captured?" was unanswerable from the archive.
+                     "sport": self.sport,
                      "line": _f(line),
                      "over_american": r.get("over_price"),
                      "under_american": r.get("under_price"),
@@ -230,15 +261,16 @@ class ParlayWS:
                 code = getattr(e, "code", None)
                 key = code if code is not None else type(e).__name__
                 self.closes[key] = self.closes.get(key, 0) + 1
-                if code == 4002:
-                    # The cap is full. Retrying soon keeps it full, because our
-                    # own dead slots are still counted until their heartbeat
-                    # timeout reaps them.
+                if code in REFUSAL_CODES:
+                    # The key has no capacity for this session. Retrying soon
+                    # keeps it that way, because our own dead slots are still
+                    # counted until their heartbeat timeout reaps them -- so a
+                    # 1s retry stacks ghosts against the limit it waits on.
                     self.cap_hits += 1
                     delay = CAP_BACKOFF_S
-                    print(f"  parlay ws CONCURRENT CAP (4002). Another client "
-                          f"or a stale connection holds the slots; waiting "
-                          f"{delay:.0f}s rather than retrying into a full cap.")
+                    print(f"  parlay ws REFUSED ({code}): this key is already "
+                          f"streaming, or the cap is full. Waiting {delay:.0f}s "
+                          f"rather than retrying into it.")
                 else:
                     print(f"  parlay ws disconnected "
                           f"({type(e).__name__}: {str(e)[:120]}); "
@@ -246,7 +278,8 @@ class ParlayWS:
                 # Jitter so that several clients restarting together do not
                 # dial in lockstep.
                 await asyncio.sleep(delay * (0.8 + 0.4 * random.random()))
-                delay = min(delay * 2, MAX_BACKOFF_S) if code != 4002 else CAP_BACKOFF_S
+                delay = (CAP_BACKOFF_S if code in REFUSAL_CODES
+                         else min(delay * 2, MAX_BACKOFF_S))
             else:
                 self.connected = False
                 delay = 1.0

@@ -31,6 +31,20 @@ def s():
     return st
 
 
+@pytest.fixture
+def no_cache(monkeypatch, tmp_path):
+    """Keep the resolution cache out of the repo's real data directory.
+
+    Without this a test that patches board_leagues still read the LIVE
+    data/stream_keys.json and got eight real soccer competitions back -- the
+    disk cache is a second input to a function the test thought it had fully
+    stubbed.
+    """
+    from run import stream
+    monkeypatch.setattr(stream, "RESOLVE_CACHE", tmp_path / "stream_keys.json")
+    return tmp_path
+
+
 def quote(book, **payload):
     p = {"book": book, "player": "A", "market": "player_hits", "line": 0.5,
          "over_american": -120, "under_american": 100}
@@ -191,6 +205,83 @@ class TestStallIsJudgedOnAWindow:
         assert s.failed is True
 
 
+class _Client:
+    """Stand-in for ParlayClient: a fixed competition -> teams catalogue."""
+
+    def __init__(self, catalogue):
+        self.catalogue = catalogue
+        self.asked = []
+
+    def list_events(self, key):
+        self.asked.append(key)
+        return [{"home_team": h, "away_team": a}
+                for h, a in self.catalogue.get(key, [])]
+
+
+class TestSplitLeaguesAreResolvedByEvidence:
+    """The board says SOCCER; the feed has 297 soccer_* keys and no roll-up.
+    No mapping can bridge that, so the competitions are found by asking which
+    ones our board's teams actually play in. /events costs 0 credits."""
+
+    def test_a_competition_our_teams_play_in_is_chosen(self):
+        from run.stream import resolve_split_league
+        c = _Client({
+            "soccer_epl": [("Arsenal", "Chelsea"), ("Leeds", "Burnley")],
+            "soccer_chile_primera": [("Colo Colo", "Everton")],
+        })
+        got = resolve_split_league(
+            c, "SOCCER", "soccer", {"arsenal", "chelsea", "leeds"},
+            {"soccer_epl", "soccer_chile_primera"}, verbose=False)
+        assert got == ["soccer_epl"]
+
+    def test_one_shared_name_is_a_coincidence_not_a_competition(self):
+        """'barcelona' is in a dozen competitions on three continents."""
+        from run.stream import resolve_split_league
+        c = _Client({"soccer_ecuador": [("Barcelona SC", "Emelec")]})
+        got = resolve_split_league(c, "SOCCER", "soccer", {"barcelona sc"},
+                                   {"soccer_ecuador"}, verbose=False)
+        assert got == []
+
+    def test_alias_keys_do_not_take_two_sockets_for_one_competition(self):
+        """The catalogue really does carry soccer_brazil_serie_a AND
+        soccer_brazil_campeonato for the same fixtures. Connections are the
+        scarce resource; logging every quote twice spends two of them."""
+        from run.stream import resolve_split_league
+        fixtures = [("Gremio", "Vitoria"), ("Fluminense", "Santos")]
+        c = _Client({"soccer_brazil_serie_a": fixtures,
+                     "soccer_brazil_campeonato": list(fixtures)})
+        got = resolve_split_league(
+            c, "SOCCER", "soccer", {"gremio", "vitoria", "fluminense"},
+            {"soccer_brazil_serie_a", "soccer_brazil_campeonato"},
+            verbose=False)
+        assert len(got) == 1
+
+    def test_a_probe_that_raises_does_not_lose_the_league(self):
+        from run.stream import resolve_split_league
+
+        class Boom(_Client):
+            def list_events(self, key):
+                if key == "soccer_bad":
+                    raise RuntimeError("upstream 503")
+                return super().list_events(key)
+
+        c = Boom({"soccer_epl": [("Arsenal", "Chelsea")]})
+        got = resolve_split_league(c, "SOCCER", "soccer",
+                                   {"arsenal", "chelsea"},
+                                   {"soccer_epl", "soccer_bad"}, verbose=False)
+        assert got == ["soccer_epl"]
+
+    def test_the_per_league_cap_holds(self):
+        from run import stream
+        cat = {f"soccer_c{i}": [(f"T{i}a", f"T{i}b"), ("Arsenal", "Chelsea")]
+               for i in range(20)}
+        c = _Client(cat)
+        got = stream.resolve_split_league(
+            c, "SOCCER", "soccer", {"arsenal", "chelsea"}, set(cat),
+            verbose=False)
+        assert len(got) <= stream.MAX_KEYS_PER_LEAGUE
+
+
 class TestTheBoardChoosesTheSports:
     """The set was a hardcoded four while the board carried seventeen base
     leagues. TENNIS (785 rows), CS2 (400), UFC, NHL, KBO and NPB all had live
@@ -247,7 +338,8 @@ class TestTheBoardChoosesTheSports:
         monkeypatch.setattr(stream, "board_leagues", dict)
         assert stream.sports_for_board(verbose=False) == list(DEFAULT_SPORTS)
 
-    def test_a_board_that_maps_to_nothing_also_falls_back(self, monkeypatch):
+    def test_a_board_that_maps_to_nothing_also_falls_back(self, monkeypatch,
+                                                          no_cache):
         """The asymmetry that would have killed the service: an UNREADABLE
         board fell back to four sports, while a readable board mapping to
         nothing returned [] and main() turned that into SystemExit."""
@@ -256,6 +348,7 @@ class TestTheBoardChoosesTheSports:
                             lambda: {"SOCCER": 9482, "DARTS": 76})
         monkeypatch.setattr(stream, "_probe_catalogue",
                             lambda: (None, set()))
+        monkeypatch.setattr(stream, "board_team_names", dict)
         assert stream.sports_for_board(verbose=False) == list(DEFAULT_SPORTS)
 
     @pytest.mark.parametrize("boom", [
