@@ -69,6 +69,36 @@ class TestHeartbeats:
         liveness. They still update the last-seen clock."""
         assert s.log_heartbeats is False
 
+    def test_but_one_gets_through_per_venue_per_interval(self, s):
+        """venue_freshness judges a venue by its newest EVENT, so dropping
+        every heartbeat meant an idle-but-healthy collector wrote nothing at
+        all and aged toward "late" on its own -- firing the alerting that
+        supervision just switched on, against eleven good sockets.
+
+        This is the difference between "no prices are moving" and "nothing is
+        connected", which is precisely what that check has to tell apart.
+        """
+        from run.stream import LIVENESS_S
+        t = 1_000_000.0
+        assert s._liveness_due("parlayapi", t) is True      # first one passes
+        assert s._liveness_due("parlayapi", t + 1) is False  # then throttled
+        assert s._liveness_due("parlayapi", t + LIVENESS_S - 1) is False
+        assert s._liveness_due("parlayapi", t + LIVENESS_S) is True
+
+    def test_the_throttle_is_per_venue(self, s):
+        t = 1_000_000.0
+        assert s._liveness_due("parlayapi", t) is True
+        assert s._liveness_due("kalshi_weather", t) is True
+
+    def test_the_interval_leaves_room_under_the_late_threshold(self):
+        """VENUE_CADENCE puts parlayapi at every_s=3600 and LATE_FACTOR=2, so
+        liveness has to be well inside two hours or it defeats its purpose."""
+        from shared import eventlog
+
+        from run.stream import LIVENESS_S
+        cad = eventlog.VENUE_CADENCE["parlayapi"]
+        assert LIVENESS_S < cad["every_s"] * eventlog.LATE_FACTOR / 2
+
     def test_but_can_be_turned_on(self):
         assert Streamer(["x"], log_heartbeats=True).log_heartbeats is True
 
@@ -103,6 +133,64 @@ class TestDefaults:
         assert "GB free" in line
 
 
+class _WS:
+    """Stand-in for ParlayWS with just the counters `stalled` reads."""
+
+    def __init__(self, sport, published=0, closes=0):
+        self.sport = sport
+        self.published = published
+        self.closes = {1013: closes} if closes else {}
+
+
+class TestStallIsJudgedOnAWindow:
+    """Cumulative counters were wrong in both directions over a long run, and
+    this collector is now a service that never restarts."""
+
+    def test_a_quiet_sport_is_not_stalled(self, s):
+        """boxing_boxing takes frames and has no props to send. It stays
+        CONNECTED, which is what separates it from a stalled socket."""
+        s.ws = [_WS("boxing_boxing", published=0, closes=0)]
+        assert s.stalled == []
+        assert s.failed is False
+
+    def test_a_socket_that_reconnects_and_captures_nothing_is_stalled(self, s):
+        s.ws = [_WS("baseball_mlb", published=0, closes=4)]
+        assert s.stalled == ["baseball_mlb"]
+
+    def test_transient_errors_spread_across_windows_are_not_a_stall(self, s):
+        """A quiet sport plus three network blips over a week read as
+        CAPTURED NOTHING under cumulative counting -- and, being the only
+        socket, made the whole run fail."""
+        w = _WS("boxing_boxing", published=0, closes=3)
+        s.ws = [w]
+        assert s.stalled == ["boxing_boxing"]     # cumulative view
+        s._window["boxing_boxing"] = (0, 3)       # ...roll the window
+        assert s.stalled == []                    # and the blips age out
+
+    def test_a_sport_that_dies_after_publishing_is_still_caught(self, s):
+        """`published == 0` could never flag this: the count never returns to
+        zero, so a sport that worked on day one was immune afterwards."""
+        w = _WS("baseball_mlb", published=5_000, closes=9)
+        s.ws = [w]
+        s._window["baseball_mlb"] = (5_000, 6)    # published nothing since
+        assert s.stalled == ["baseball_mlb"]
+
+    def test_only_a_wholly_dead_run_fails(self, s):
+        s.ws = [_WS("a", closes=4), _WS("b", published=10)]
+        assert s.stalled == ["a"] and s.failed is False
+        s.ws = [_WS("a", closes=4), _WS("b", closes=4)]
+        assert s.failed is True
+
+    def test_no_sockets_is_not_a_failure(self, s):
+        s.ws = []
+        assert s.stalled == [] and s.failed is False
+
+    def test_the_disk_cases_still_fail(self, s):
+        s.ws = [_WS("a", published=10)]
+        s.halted = True
+        assert s.failed is True
+
+
 class TestTheBoardChoosesTheSports:
     """The set was a hardcoded four while the board carried seventeen base
     leagues. TENNIS (785 rows), CS2 (400), UFC, NHL, KBO and NPB all had live
@@ -135,11 +223,72 @@ class TestTheBoardChoosesTheSports:
                 continue      # a single soccer competition; see SOCCER below
             assert STREAM_SPORT_KEY.get(lg) == cfg["sport_key"], lg
 
+    def test_every_board_league_is_accounted_for(self):
+        """The direction the change was actually about.
+
+        LEAGUES-is-a-subset was already pinned; nothing pinned that a league
+        the BOARD carries is either mapped or explicitly recorded as
+        unstreamable. An unlisted one is reported "unmapped" on a stdout that,
+        under Task Scheduler, goes nowhere -- so it would be lost silently.
+        """
+        from run.stream import STREAM_SPORT_KEY
+        seen_on_the_board = {
+            "NFL", "SOCCER", "MLB", "TENNIS", "CS2", "CFB", "NBA", "NHL",
+            "DARTS", "FIBA", "LOL", "KBO", "NPB", "UFC", "VAL", "CRICKET",
+            "BOXING",
+        }
+        missing = sorted(seen_on_the_board - set(STREAM_SPORT_KEY))
+        assert not missing, (
+            f"on the 2026-09-07 board and not accounted for: {missing}")
+
     def test_no_board_to_read_falls_back_rather_than_streaming_nothing(
             self, monkeypatch):
         from run import stream
         monkeypatch.setattr(stream, "board_leagues", dict)
         assert stream.sports_for_board(verbose=False) == list(DEFAULT_SPORTS)
+
+    def test_a_board_that_maps_to_nothing_also_falls_back(self, monkeypatch):
+        """The asymmetry that would have killed the service: an UNREADABLE
+        board fell back to four sports, while a readable board mapping to
+        nothing returned [] and main() turned that into SystemExit."""
+        from run import stream
+        monkeypatch.setattr(stream, "board_leagues",
+                            lambda: {"SOCCER": 9482, "DARTS": 76})
+        monkeypatch.setattr(stream, "_probe_catalogue",
+                            lambda: (None, set()))
+        assert stream.sports_for_board(verbose=False) == list(DEFAULT_SPORTS)
+
+    @pytest.mark.parametrize("boom", [
+        RuntimeError("ParlayAPI /sports unreachable: getaddrinfo failed"),
+        RuntimeError("No ParlayAPI key."),
+    ])
+    def test_a_failed_probe_never_takes_the_collector_down(self, monkeypatch,
+                                                           boom):
+        """The task is AtLogOn with RestartCount 3 / 1 minute. A DNS lookup
+        losing the race with the network stack coming up would exhaust the
+        restarts inside four minutes and leave the task Ready until the next
+        logon -- for a collector whose premise is that an hour not captured is
+        gone forever."""
+        from run import stream
+
+        def explode():
+            raise boom
+        monkeypatch.setattr(stream, "board_leagues", lambda: {"MLB": 10})
+        monkeypatch.setattr(stream, "_probe_catalogue", explode)
+        assert stream.sports_for_board(verbose=False) == list(DEFAULT_SPORTS)
+
+    def test_a_torn_board_write_does_not_raise(self, monkeypatch, tmp_path):
+        """The per-line try caught json.loads but not the DECODE, which
+        happens in the file iterator, so one bad byte raised
+        UnicodeDecodeError straight out of board_leagues."""
+        from run import stream
+        d = tmp_path / "data"
+        d.mkdir()
+        (d / "board_latest.jsonl").write_bytes(
+            b'{"league": "NFL"}\n\xff\xfe not utf-8 at all\n'
+            b'{"league": "MLB"}\n')
+        monkeypatch.setattr(stream, "ROOT", tmp_path)
+        assert stream.board_leagues() == {"NFL": 1, "MLB": 1}
 
     def test_period_variants_collapse_into_one_connection(self, monkeypatch,
                                                           tmp_path):

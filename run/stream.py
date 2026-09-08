@@ -41,6 +41,23 @@ and it sent nothing at this hour. Re-check during a live slate before relying
 on it; if PrizePicks stays absent, the board scrape remains the only source of
 the line side and the two have to be joined by timestamp.
 
+DO NOT HAND-RUN THIS WHILE THE SERVICE IS UP
+--------------------------------------------
+One subscription per (API key, sport). A second collector on the same key gets
+close code 1013 "Current snapshot unavailable. Reconnect to reconcile." on
+every sport the first one already holds, reconnects, and is refused again --
+so it reports those sports as capturing nothing while the SERVICE is capturing
+them perfectly well.
+
+Measured 2026-09-07: a hand-run alongside `algo - stream` reported seven sports
+"CAPTURED NOTHING", including baseball_mlb -- while the event log showed the
+service banking 17,249 MLB prop rows in the same half hour. The reaping is also
+slow: the server only notices a dead client on its ~30s heartbeat timeout, so
+even back-to-back hand-runs contend with their own previous sockets.
+
+To diagnose a sport for real: stop `algo - stream` first, or accept that every
+1013 you see is your own other connection.
+
 RUNS ANYWHERE
 -------------
 No browser, no DataDome, no residential IP, no PrizePicks session. A websocket
@@ -61,6 +78,7 @@ import sys
 import time
 from pathlib import Path
 
+from batch_pickem.league_markets import LEAGUES as _LEAGUES
 from prediction.parlay_ws import ParlayWS
 from shared.bus import Bus
 from shared.envelope import HEARTBEAT, QUOTE
@@ -80,13 +98,14 @@ DEFAULT_SPORTS = ("baseball_mlb", "americanfootball_nfl",
 # A None is a league the FEED does not carry, recorded with its reason so the
 # same probe is not run twice -- the same discipline league_markets.py keeps
 # for leagues with no book reference.
+# Capture is a superset of pricing: the seven priced leagues come FROM
+# league_markets.LEAGUES rather than being restated here (this file would have
+# been the third copy of that mapping), and the rest are leagues worth banking
+# history for even though nothing can price them yet.
 STREAM_SPORT_KEY: dict[str, str | None] = {
-    "MLB": "baseball_mlb",
-    "NFL": "americanfootball_nfl",
-    "CFB": "americanfootball_ncaaf",
-    "NBA": "basketball_nba",
-    "NHL": "icehockey_nhl",
-    "WNBA": "basketball_wnba",
+    lg: cfg["sport_key"] for lg, cfg in _LEAGUES.items() if cfg.get("sport_key")
+}
+STREAM_SPORT_KEY.update({
     # Roll-up keys ("all competitions"), which is what the board means by these
     # names. 189 upcoming tennis events against 39 per-tour keys.
     "TENNIS": "tennis",
@@ -114,12 +133,36 @@ STREAM_SPORT_KEY: dict[str, str | None] = {
     # cricket_ipl / cricket_test_match / cricket_t20_asia_cup_women exist but
     # returned 0 upcoming events; no roll-up key.
     "CRICKET": None,
-}
+})
 
 # The cap is CONCURRENT connections, 100 on Business, and one socket is opened
 # per sport. Well clear of it, but a board that suddenly lists fifty leagues
 # should not silently dial fifty sockets against a shared limit.
 MAX_STREAMS = 24
+
+# How often to recompute the sport set while running. The task trigger is
+# AtLogOn with no time limit, so in normal operation this process NEVER
+# restarts -- "picked up on the next restart" meant "frozen for the machine's
+# uptime", which is a week here. The board is rewritten by the 17:00 scrape and
+# esports slates appear hours ahead, so a set chosen at logon goes stale the
+# same day. Both calls the recompute makes cost 0 credits.
+REFRESH_S = 3600.0
+
+# A sport is stalled if it published NOTHING across a window in which it was
+# closed this many times. Windowed, not cumulative: a genuinely quiet sport
+# (boxing_boxing takes frames and has no props) plus three transient network
+# errors spread over a week is not a fault, and cumulative counters could never
+# flag a sport that published on day one and died on day two.
+STALL_WINDOW_S = 900.0
+STALL_CLOSES = 3
+
+# One liveness envelope per venue per interval, even though heartbeats are not
+# logged. venue_freshness reads the newest EVENT, so an idle-but-healthy
+# collector wrote nothing and aged toward "late" on its own -- the alerting
+# this supervision just turned on would fire overnight against a perfectly
+# good connection. Cheap: a handful of rows an hour, not the gigabytes that
+# logging every heartbeat would cost.
+LIVENESS_S = 600.0
 # Stop writing below this much free disk. A collector that fills the disk takes
 # the machine down with it, and on a 30GB free-tier VM that is a real ceiling
 # rather than a theoretical one.
@@ -143,6 +186,17 @@ class Streamer:
         self.last_at: dict[str, float] = {}
         self.ws: list[ParlayWS] = []
         self.halted = False
+        # sport -> its socket task, so the set can change while running.
+        self._tasks: dict[str, asyncio.Task] = {}
+        # Sockets dropped by a refresh. Kept only so report() can still account
+        # for what they captured before the sport left the board.
+        self.retired: list[ParlayWS] = []
+        # sport -> (published, closes) at the last stall check. Starting at
+        # (0, 0) makes the first window behave exactly like a cumulative count,
+        # which is what a short hand-run wants; the watcher then rolls it.
+        self._window: dict[str, tuple[int, int]] = {}
+        # venue -> when a liveness envelope was last written for it.
+        self._live_written: dict[str, float] = {}
 
     # ---- consumer ----
 
@@ -154,7 +208,8 @@ class Streamer:
                 # Liveness, not market data. Kept out of the log by default so
                 # a quiet overnight slate does not write gigabytes of nothing.
                 self.last_at[env.venue] = time.time()
-                continue
+                if not self._liveness_due(env.venue):
+                    continue
             if self.halted:
                 self.dropped_disk += 1
                 continue
@@ -175,6 +230,23 @@ class Streamer:
             self.written += 1
             self.by_venue[env.venue] = self.by_venue.get(env.venue, 0) + 1
             self.last_at[env.venue] = time.time()
+
+    def _liveness_due(self, venue: str, now: float | None = None) -> bool:
+        """Should this heartbeat be written despite heartbeats being off?
+
+        One per venue per LIVENESS_S. Dropping every heartbeat meant an
+        idle-but-healthy collector wrote no event at all, and venue_freshness
+        judges a venue by its newest EVENT -- so the freshness alerting that
+        supervision just switched on would fire overnight against eleven
+        perfectly good sockets. This is the difference between "no prices are
+        moving" and "nothing is connected", which is exactly what that check
+        exists to tell apart.
+        """
+        now = time.time() if now is None else now
+        if now - self._live_written.get(venue, 0.0) < LIVENESS_S:
+            return False
+        self._live_written[venue] = now
+        return True
 
     async def _disk_guard(self, every: float = 60.0) -> None:
         """Stop writing before the disk is full, and say so.
@@ -224,19 +296,92 @@ class Streamer:
             await asyncio.sleep(every)
             print(self.status_line(), flush=True)
 
+    # ---- keeping the set current ----
+
+    def _open(self, sport: str) -> None:
+        w = ParlayWS(sport, bus=self.bus)
+        self.ws.append(w)
+        # ParlayWS.run() already reconnects with capped jittered backoff, so a
+        # dropped socket heals without help from here.
+        self._tasks[sport] = asyncio.create_task(w.run(), name=f"ws-{sport}")
+
+    async def _close(self, sport: str) -> None:
+        task = self._tasks.pop(sport, None)
+        if task is not None:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+        for w in list(self.ws):
+            if w.sport == sport:
+                self.ws.remove(w)
+                self.retired.append(w)
+        self._window.pop(sport, None)
+
+    async def _refresh(self, every: float = REFRESH_S) -> None:
+        """Recompute the sport set and add or drop sockets to match.
+
+        The task runs AtLogOn with no time limit, so without this the set is
+        frozen for the machine's uptime -- a week here. A sport with no
+        upcoming events at logon (esports slates are announced hours ahead) was
+        dropped and never reconsidered, and the 17:00 scrape's new board was
+        never read.
+        """
+        while True:
+            await asyncio.sleep(every)
+            try:
+                wanted = set(await asyncio.to_thread(sports_for_board, False))
+            except Exception as e:  # noqa: BLE001 -- never kill the collector
+                print(f"  refresh failed ({type(e).__name__}: {str(e)[:120]}); "
+                      f"keeping the current {len(self._tasks)} stream(s)",
+                      flush=True)
+                continue
+            if not wanted:
+                continue
+            current = set(self._tasks)
+            for sport in sorted(wanted - current):
+                print(f"  + {sport} came into season", flush=True)
+                self._open(sport)
+            for sport in sorted(current - wanted):
+                print(f"  - {sport} left the board", flush=True)
+                await self._close(sport)
+
+    async def _stall_watch(self, every: float = STALL_WINDOW_S) -> None:
+        """Roll the stall window, and make the result visible off-process.
+
+        report() prints to a stdout that, under Task Scheduler, goes nowhere --
+        so a metric is the only way the stall shows up anywhere a human or the
+        doctor will look.
+        """
+        while True:
+            await asyncio.sleep(every)
+            stalled = self.stalled
+            if stalled:
+                print(f"  !! capturing nothing: {', '.join(stalled)}",
+                      flush=True)
+            for w in self.ws:
+                self._window[w.sport] = (w.published, sum(w.closes.values()))
+            try:
+                from shared import metrics
+                metrics.record("stream_stalled_sports", float(len(stalled)))
+                metrics.record("stream_sports", float(len(self.ws)))
+            except Exception:  # noqa: BLE001 -- metrics must never stop capture
+                pass
+
     # ---- lifecycle ----
 
     async def run(self, seconds: float | None = None,
                   status_every: float = 300.0) -> None:
         tasks = [asyncio.create_task(self._log_consumer(), name="eventlog"),
                  asyncio.create_task(self._disk_guard(), name="disk"),
+                 asyncio.create_task(self._stall_watch(), name="stall"),
                  asyncio.create_task(self._status(status_every), name="status")]
+        # Only worth re-deriving the set for an unbounded session; a --hours
+        # run is short enough that the set it started with is the set it ends
+        # with, and a refresh would just spend probes.
+        if seconds is None:
+            tasks.append(asyncio.create_task(self._refresh(), name="refresh"))
         for s in self.sports:
-            w = ParlayWS(s, bus=self.bus)
-            self.ws.append(w)
-            # ParlayWS.run() already reconnects with capped jittered backoff,
-            # so a dropped socket heals without help from here.
-            tasks.append(asyncio.create_task(w.run(), name=f"ws-{s}"))
+            self._open(s)
 
         print(f"streaming {len(self.sports)} sport(s) -> "
               f"{(ROOT / 'data' / 'events')}", flush=True)
@@ -252,10 +397,11 @@ class Streamer:
         except (asyncio.CancelledError, KeyboardInterrupt):
             pass
         finally:
-            for t in tasks:
+            for t in [*tasks, *self._tasks.values()]:
                 t.cancel()
             with contextlib.suppress(asyncio.CancelledError):
-                await asyncio.gather(*tasks, return_exceptions=True)
+                await asyncio.gather(*tasks, *self._tasks.values(),
+                                     return_exceptions=True)
             self.log.close()
 
     @property
@@ -267,14 +413,32 @@ class Streamer:
         that reconnects forever and banks zero rows, which `connected` cannot
         show because it samples the moment rather than the history.
 
-        Measured 2026-09-07: MLB, NFL, NCAAF and tennis each cycled on 1013
-        "Current snapshot unavailable. Reconnect to reconcile." and published
-        zero rows in 90 seconds, while the run printed 11/11 connected and
-        exited 0. The old hardcoded default set led with baseball_mlb, so this
-        was already true and nothing said so.
+        Measured 2026-09-07: sports cycling on close 1013 "Current snapshot
+        unavailable" published zero rows in 90 seconds while the run printed
+        11/11 connected and exited 0.
+
+        ONE SUBSCRIBER PER KEY, so this is only meaningful for the supervised
+        collector. A hand-run alongside the service is refused every sport the
+        service already holds and will report most of them stalled -- see the
+        module docstring. That is what a first reading of these counters got
+        wrong: baseball_mlb was reported as capturing nothing while the service
+        was banking 17,249 MLB prop rows in the same half hour.
+
+        WINDOWED, not cumulative. `_window` holds each sport's counts at the
+        last check and starts at (0, 0), so a short hand-run reads exactly like
+        a lifetime count while a long-lived service is judged on the last
+        window only. Cumulative counts were wrong in both directions over a
+        week: a quiet sport plus three transient network errors eventually
+        looked stalled, and a sport that published on day one could never be
+        flagged after dying on day two, because `published` never returns to 0.
         """
-        return sorted(w.sport for w in self.ws
-                      if w.published == 0 and sum(w.closes.values()) >= 3)
+        out = []
+        for w in self.ws:
+            pub0, closes0 = self._window.get(w.sport, (0, 0))
+            if (w.published == pub0
+                    and sum(w.closes.values()) - closes0 >= STALL_CLOSES):
+                out.append(w.sport)
+        return sorted(out)
 
     @property
     def failed(self) -> bool:
@@ -305,10 +469,12 @@ class Streamer:
             print(f"  WRITE FAILED  : {self.write_error!r}")
         for v, n in sorted(self.by_venue.items(), key=lambda x: -x[1]):
             print(f"    {v:<14} {n:,}")
-        for w in self.ws:
+        for w in [*self.ws, *self.retired]:
             closes = sum(w.closes.values())
             line = (f"  {w.sport:<24} frames={w.frames:,} rows={w.rows:,} "
                     f"published={w.published:,}")
+            if w in self.retired:
+                line += "  [dropped: left the board]"
             if closes:
                 codes = ", ".join(f"{k}x{n}" for k, n in sorted(
                     w.closes.items(), key=lambda kv: -kv[1]))
@@ -333,14 +499,23 @@ def board_leagues() -> dict[str, int]:
     path = ROOT / "data" / "board_latest.jsonl"
     if not path.exists():
         return counts
-    with path.open(encoding="utf-8") as fh:
-        for line in fh:
-            try:
-                lg = base_league(json.loads(line).get("league"))
-            except Exception:  # noqa: BLE001 -- one bad line is not the board
-                continue
-            if lg:
-                counts[lg] = counts.get(lg, 0) + 1
+    # errors="replace", and the open itself guarded. The per-line try caught
+    # json.loads but NOT the decode, which happens in the iterator: a torn
+    # write or one bad byte raised UnicodeDecodeError straight out of here. On
+    # Windows the open can also lose to the 17:00 scrape holding the file.
+    try:
+        with path.open(encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                try:
+                    lg = base_league(json.loads(line).get("league"))
+                except Exception:  # noqa: BLE001 -- one bad line is not the board
+                    continue
+                if lg:
+                    counts[lg] = counts.get(lg, 0) + 1
+    except OSError as e:
+        print(f"could not read the board ({e}); "
+              f"the caller will fall back", flush=True)
+        return {}
     return counts
 
 
@@ -355,9 +530,40 @@ def sports_for_board(verbose: bool = True) -> list[str]:
     would connect and carry nothing, and it would still hold a slot against
     the concurrent cap. That is how LoL and Valorant fall out today -- both are
     on the board, both are real keys, and both had 0 events at 2026-09-07.
+
+    NEVER RAISES, AND NEVER RETURNS EMPTY
+    -------------------------------------
+    It is the first thing the collector does, the task trigger is AtLogOn, and
+    the task is registered RestartCount 3 / RestartInterval 1 minute. So a DNS
+    lookup that loses the race with the network stack coming up -- or a missing
+    key, or a board that maps to nothing -- would exhaust the restarts inside
+    four minutes and leave the task Ready until the next logon. For a collector
+    whose whole premise is that an hour not captured is gone forever, failing
+    to start is the worst available outcome; dialling the default four is a bad
+    day, not a lost one.
+    """
+    try:
+        return _sports_for_board(verbose)
+    except Exception as e:  # noqa: BLE001 -- see the docstring: never fatal
+        print(f"could not compute the sport set ({type(e).__name__}: "
+              f"{str(e)[:160]}); falling back to the default set", flush=True)
+        return list(DEFAULT_SPORTS)
+
+
+def _probe_catalogue():
+    """The client, and the set of sport keys the feed lists as active.
+
+    Split out so the failure this must survive -- no key, or DNS not up yet at
+    logon -- can be exercised without a network.
     """
     from shared.feeds.parlayapi import ParlayClient
+    c = ParlayClient()
+    data, _ = c._get("/sports")
+    rows = data if isinstance(data, list) else (data.get("data") or [])
+    return c, {r.get("key") for r in rows if r.get("active")}
 
+
+def _sports_for_board(verbose: bool = True) -> list[str]:
     counts = board_leagues()
     if not counts:
         if verbose:
@@ -365,10 +571,7 @@ def sports_for_board(verbose: bool = True) -> list[str]:
                   flush=True)
         return list(DEFAULT_SPORTS)
 
-    c = ParlayClient()
-    data, _ = c._get("/sports")
-    rows = data if isinstance(data, list) else (data.get("data") or [])
-    active = {r.get("key") for r in rows if r.get("active")}
+    c, active = _probe_catalogue()
 
     chosen: list[str] = []
     skipped: list[str] = []
@@ -401,6 +604,15 @@ def sports_for_board(verbose: bool = True) -> list[str]:
               f"streaming {len(chosen)}", flush=True)
         for s in skipped:
             print(f"  skip {s}", flush=True)
+    if not chosen:
+        # A readable board that maps to nothing used to return [], and main()
+        # turned that into SystemExit -- so an UNREADABLE board fell back to
+        # four sports while a readable one killed the process. The asymmetry
+        # was the bug.
+        if verbose:
+            print("nothing on the board maps to a live feed key; "
+                  "falling back to the default set", flush=True)
+        return list(DEFAULT_SPORTS)
     return chosen
 
 

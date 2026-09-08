@@ -395,7 +395,13 @@ def leg_detail(player: str, stat: str, line: float) -> dict:
 #
 # A league configured in LEAGUES is now streamable by construction, so the next
 # one cannot be added in one place only.
-_SPORT_KEY = {lg: cfg["sport_key"] for lg, cfg in LEAGUES.items()}
+#
+# .get(), not ["sport_key"]: this runs at IMPORT time, so a future LEAGUES
+# entry without the key would be an ImportError for the whole UI service --
+# and for shared/alerts.py, which imports this module inside its functions.
+# Deriving must not make the page more fragile than the copy it replaced.
+_SPORT_KEY = {lg: cfg["sport_key"] for lg, cfg in LEAGUES.items()
+              if cfg.get("sport_key")}
 _refresh_lock = threading.Lock()
 
 

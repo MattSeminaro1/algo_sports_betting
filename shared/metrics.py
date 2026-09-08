@@ -159,9 +159,10 @@ def sample_all(ts: float | None = None) -> dict:
     # "stream age" would report the freshest and hide the dead one.
     #
     # `streams_late` counts only SUPERVISED venues past twice their own
-    # interval. Against one global threshold parlayapi is permanently over and
-    # the series is a flat 1 that means "as configured" -- an alert that never
-    # clears is an alert nobody reads.
+    # interval, because one global threshold makes any venue on a slower
+    # cadence permanently over -- a flat 1 meaning "as configured", and an
+    # alert that never clears is an alert nobody reads. (parlayapi was the
+    # example until 2026-09-07, when "algo - stream" started supervising it.)
     # GUARDED PER VENUE, not once around the loop. It used to be the latter,
     # so the "one bad venue must not cost the sweep" promise was the opposite
     # of what the code did: one malformed event line raised out of

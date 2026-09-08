@@ -392,10 +392,11 @@ def check_streams() -> Check:
     stream's expectation, and a WebSocket that should write every few seconds
     looks fine an hour after it died.
 
-    An UNSUPERVISED venue is reported apart from the fault. parlayapi has no
-    scheduled task and has run once ever; its silence is a configuration gap,
-    not a failure, and raising it hourly as a fault is how a check teaches you
-    to skip past it.
+    An UNSUPERVISED venue is reported apart from the fault: nothing starts it,
+    so its silence is a configuration gap rather than a failure, and raising it
+    hourly as a fault is how a check teaches you to skip past it. parlayapi was
+    the standing example until 2026-09-07, when "algo - stream" began
+    supervising it -- it is now held to its cadence like any other feed.
     """
     try:
         from shared import eventlog
