@@ -240,6 +240,14 @@ class Streamer:
         self.unchanged = 0
         # venue_id -> ((line, over, under), when it was last written)
         self._last_quote: dict[str, tuple] = {}
+        # Board players, and how many rows each sport captured for one. A
+        # subscription can be busy and useless: soccer_uefa_champs_league
+        # published 332 players of whom 28 were on the board (8%), while its
+        # alias soccer_uefa_champions_league published 81 of whom 47 were (58%).
+        # Team-name overlap chose between them and could not see that.
+        self._board_players: set[str] = set()
+        self.onboard: dict[str, int] = {}
+        self.rows_for: dict[str, int] = {}
         self.write_error: Exception | None = None
         self.by_venue: dict[str, int] = {}
         self.last_at: dict[str, float] = {}
@@ -300,6 +308,52 @@ class Streamer:
             self.written += 1
             self.by_venue[env.venue] = self.by_venue.get(env.venue, 0) + 1
             self.last_at[env.venue] = time.time()
+            self._note_usefulness(env)
+
+    def _note_usefulness(self, env) -> None:
+        """Was this row about a player we could actually bet?
+
+        Rows captured is the wrong measure of a subscription's worth. The
+        archive exists to answer "what were the books saying about THIS leg",
+        and a competition full of players the board never lists answers nothing
+        -- while still costing a connection that is the scarce resource here.
+
+        Cheap by construction: one dict lookup per written row, against a set
+        built once per board.
+        """
+        if env.kind != QUOTE:
+            return
+        p = env.payload or {}
+        sport, player = p.get("sport"), p.get("player")
+        if not sport:
+            return
+        self.rows_for[sport] = self.rows_for.get(sport, 0) + 1
+        if not player or not self._board_players:
+            return
+        from shared.names import name_key
+        if name_key(player) in self._board_players:
+            self.onboard[sport] = self.onboard.get(sport, 0) + 1
+
+    def load_board_players(self) -> int:
+        """Every player name the board lists, normalised for comparison."""
+        from shared.names import name_key
+        names: set[str] = set()
+        path = ROOT / "data" / "board_latest.jsonl"
+        if not path.exists():
+            return 0
+        try:
+            with path.open(encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    try:
+                        who = json.loads(line).get("player_display_name")
+                    except Exception:  # noqa: BLE001
+                        continue
+                    if who:
+                        names.add(name_key(who))
+        except OSError:
+            return 0
+        self._board_players = names
+        return len(names)
 
     def _worth_writing(self, env, now: float | None = None) -> bool:
         """Is this quote NEW, or the same fact written down again?
@@ -455,6 +509,9 @@ class Streamer:
                 continue
             if not ranked:
                 continue
+            # The 17:00 scrape rewrites the board, so the player set this
+            # matches against goes stale exactly when the slate turns over.
+            self.load_board_players()
             now = time.time()
             current = set(self._tasks)
             # A sport demoted for carrying nothing is not re-dialled while its
@@ -575,6 +632,15 @@ class Streamer:
                     # back long before the next status line.
                     metrics.record(f"stream_resyncs.{w.sport}",
                                    float(getattr(w, "resyncs", 0)), ts=at)
+                    # The one that says whether the slot is EARNING its place.
+                    # Rows captured is not it: a competition can be busy and
+                    # carry nobody the board lists.
+                    rows = self.rows_for.get(w.sport, 0)
+                    on = self.onboard.get(w.sport, 0)
+                    metrics.record(f"stream_onboard.{w.sport}", float(on),
+                                   ts=at)
+                    metrics.record(f"stream_useful_pct.{w.sport}",
+                                   100.0 * on / rows if rows else 0.0, ts=at)
                 except Exception:  # noqa: BLE001
                     continue
         except Exception:  # noqa: BLE001 -- metrics must never stop capture
@@ -595,6 +661,10 @@ class Streamer:
             tasks.append(asyncio.create_task(self._refresh(), name="refresh"))
         for s in self.sports:
             self._open(s)
+
+        n = self.load_board_players()
+        print(f"  {n:,} board players to match captured rows against",
+              flush=True)
 
         print(f"streaming {len(self.sports)} sport(s) -> "
               f"{(ROOT / 'data' / 'events')}", flush=True)
@@ -689,8 +759,11 @@ class Streamer:
             print(f"    {v:<14} {n:,}")
         for w in [*self.ws, *self.retired]:
             closes = sum(w.closes.values())
+            rows = self.rows_for.get(w.sport, 0)
+            on = self.onboard.get(w.sport, 0)
+            useful = f"  on-board {on:,}/{rows:,}" if rows else ""
             line = (f"  {w.sport:<24} frames={w.frames:,} rows={w.rows:,} "
-                    f"published={w.published:,}")
+                    f"published={w.published:,}{useful}")
             if w in self.retired:
                 line += "  [dropped: left the board]"
             if closes:
@@ -1031,6 +1104,18 @@ def _probe_catalogue():
     return c, {r.get("key") for r in rows if r.get("active")}
 
 
+def _has_events(client, key: str) -> bool:
+    """Does this sport have anything scheduled? 0 credits, and never raises.
+
+    A key can be `active` in the catalogue and have no fixture at all -- that
+    is a property of the sport, not of the slate.
+    """
+    try:
+        return bool(client.list_events(key))
+    except Exception:  # noqa: BLE001 -- a failed probe is not a verdict
+        return False
+
+
 def _sports_for_board(verbose: bool = True) -> list[str]:
     counts = board_leagues()
     if not counts:
@@ -1064,11 +1149,21 @@ def _sports_for_board(verbose: bool = True) -> list[str]:
             # Resolution found nothing -- an off-season, or team names the feed
             # spells differently. Fall back to the roll-up key if the league has
             # one, so a failed resolve never LOSES coverage we already had.
+            #
+            # But hold it to the SAME bar as every other key: upcoming events,
+            # not merely listed as active. `active` is a property of the sport
+            # in the catalogue, not of whether anything is scheduled -- so
+            # esports_lol was taking a connection while having no fixture to
+            # send, which is precisely the waste the reallocation exists to
+            # undo, dialled deliberately.
             fallback = STREAM_SPORT_KEY.get(lg)
-            if fallback and fallback in active:
+            if fallback and fallback in active and _has_events(c, fallback):
                 skipped.append(f"{lg} ({n:,} rows): no competition matched; "
                                f"falling back to {fallback}")
                 chosen.append(fallback)
+            elif fallback and fallback in active:
+                skipped.append(f"{lg} ({n:,} rows): no competition matched, "
+                               f"and {fallback} has no upcoming events")
             else:
                 skipped.append(f"{lg} ({n:,} rows): no competition under "
                                f"{SPLIT_LEAGUES[lg]!r} matched a board team")

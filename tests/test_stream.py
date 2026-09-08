@@ -132,6 +132,69 @@ class TestTheSameFactIsNotWrittenTwice:
         assert len(s._last_quote) <= 6
 
 
+class TestASlotHasToEarnItsPlace:
+    """Rows captured is the wrong measure of a subscription's worth. Measured
+    2026-09-08 over half an hour: soccer_uefa_champs_league published 332
+    players of whom 28 were on the board (8%), while its ALIAS
+    soccer_uefa_champions_league published 81 of whom 47 were (58%). Both were
+    dialled, and team-name overlap -- what the resolver ranks on -- could not
+    tell them apart."""
+
+    def test_a_row_about_a_board_player_counts(self, s):
+        s._board_players = {"aaron judge"}
+        s._note_usefulness(quote("bovada", player="Aaron Judge",
+                                 sport="baseball_mlb"))
+        assert s.onboard["baseball_mlb"] == 1
+        assert s.rows_for["baseball_mlb"] == 1
+
+    def test_a_row_about_someone_else_counts_only_as_volume(self, s):
+        s._board_players = {"aaron judge"}
+        s._note_usefulness(quote("bovada", player="Some Reserve",
+                                 sport="soccer_uefa_champs_league"))
+        assert s.onboard.get("soccer_uefa_champs_league", 0) == 0
+        assert s.rows_for["soccer_uefa_champs_league"] == 1
+
+    def test_the_board_spelling_does_not_have_to_match_exactly(self, s):
+        """PrizePicks and the books disagree on accents and suffixes, which is
+        what name_key exists for. Comparing raw strings would report every
+        soccer competition as useless."""
+        from shared.names import name_key
+        s._board_players = {name_key("Ronald Acuña Jr.")}
+        s._note_usefulness(quote("bovada", player="Ronald Acuna",
+                                 sport="baseball_mlb"))
+        assert s.onboard["baseball_mlb"] == 1
+
+    def test_a_row_with_no_sport_is_not_attributed(self, s):
+        s._board_players = {"aaron judge"}
+        s._note_usefulness(quote("bovada", player="Aaron Judge", sport=None))
+        assert s.rows_for == {}
+
+    def test_game_lines_count_as_volume_not_usefulness(self, s):
+        """h2h and totals carry no player. They are worth capturing and cannot
+        be judged this way."""
+        s._board_players = {"aaron judge"}
+        s._note_usefulness(quote("bovada", player=None, market="h2h",
+                                 sport="baseball_mlb"))
+        assert s.rows_for["baseball_mlb"] == 1
+        assert s.onboard.get("baseball_mlb", 0) == 0
+
+    def test_no_board_loaded_is_not_a_verdict_of_useless(self, s):
+        """An unreadable board must not make every sport look worthless."""
+        s._board_players = set()
+        s._note_usefulness(quote("bovada", player="Aaron Judge",
+                                 sport="baseball_mlb"))
+        assert s.rows_for["baseball_mlb"] == 1
+        assert s.onboard.get("baseball_mlb", 0) == 0
+
+    def test_the_board_is_reread_when_it_is_rescraped(self):
+        """The 17:00 scrape rewrites the board, so the player set goes stale
+        exactly when the slate turns over."""
+        import inspect
+
+        from run import stream
+        assert "load_board_players" in inspect.getsource(stream.Streamer._refresh)
+
+
 class TestHeartbeats:
     def test_they_are_not_logged_by_default(self, s):
         """A quiet overnight slate would otherwise write gigabytes of
