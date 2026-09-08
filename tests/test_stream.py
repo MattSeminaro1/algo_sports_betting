@@ -205,6 +205,75 @@ class TestStallIsJudgedOnAWindow:
         assert s.failed is True
 
 
+class TestASlotGoesToWhateverWillUseIt:
+    """Connections are the scarce resource -- the cap is per API key and the
+    refusal is a whole-session 1013 -- so a subscription carrying nothing is
+    not free, it competes with one that would carry something.
+
+    Which keys those are cannot be decided in advance: measured 2026-09-07 the
+    `tennis` roll-up published ZERO rows over twenty minutes while
+    tennis_atp_us_open published 1,955 and tennis_other 1,380.
+    """
+
+    def _drive(self, s, barren):
+        import asyncio
+        asyncio.run(s._reallocate(barren))
+
+    def test_one_empty_window_is_not_enough(self, s):
+        s.ws = [_WS("tennis")]
+        s._tasks = {"tennis": None}
+        s.bench = ["tennis_atp_us_open"]
+        self._drive(s, ["tennis"])
+        assert s.bench == ["tennis_atp_us_open"]      # still waiting
+
+    def test_two_empty_windows_hands_the_slot_over(self, s, monkeypatch):
+        opened = []
+        monkeypatch.setattr(s, "_open", lambda sport: opened.append(sport))
+        s.ws = [_WS("tennis")]
+        s._tasks = {"tennis": None}
+        s.bench = ["tennis_atp_us_open"]
+        self._drive(s, ["tennis"])
+        self._drive(s, ["tennis"])
+        assert opened == ["tennis_atp_us_open"]
+        # Benched, not discarded -- its season may start.
+        assert "tennis" in s.bench
+
+    def test_a_sport_that_produces_is_forgiven(self, s, monkeypatch):
+        opened = []
+        monkeypatch.setattr(s, "_open", lambda sport: opened.append(sport))
+        s.ws = [_WS("baseball_mlb")]
+        s._tasks = {"baseball_mlb": None}
+        s.bench = ["tennis_atp"]
+        self._drive(s, ["baseball_mlb"])       # one quiet window...
+        self._drive(s, [])                     # ...then it publishes
+        self._drive(s, ["baseball_mlb"])       # quiet again, but the count reset
+        assert opened == []
+
+    def test_a_demoted_sport_is_not_handed_straight_back(self, s, monkeypatch):
+        """_refresh recomputes from /events, which says NFL has 38 upcoming
+        games even on a Tuesday when no props are moving. Without a cooldown
+        the two loops fight and the slot churns."""
+        monkeypatch.setattr(s, "_open", lambda sport: None)
+        s.ws = [_WS("americanfootball_nfl")]
+        s._tasks = {"americanfootball_nfl": None}
+        s.bench = ["soccer_spain_la_liga"]
+        self._drive(s, ["americanfootball_nfl"])
+        self._drive(s, ["americanfootball_nfl"])
+        import time as _t
+        assert s._cooldown.get("americanfootball_nfl", 0) > _t.time()
+
+    def test_nothing_happens_with_an_empty_bench(self, s, monkeypatch):
+        """Dropping a barren socket for nothing would LOSE coverage."""
+        closed = []
+        monkeypatch.setattr(s, "_open", lambda sport: closed.append(sport))
+        s.ws = [_WS("tennis")]
+        s._tasks = {"tennis": None}
+        s.bench = []
+        self._drive(s, ["tennis"])
+        self._drive(s, ["tennis"])
+        assert s._tasks == {"tennis": None} and closed == []
+
+
 class _Client:
     """Stand-in for ParlayClient: a fixed competition -> teams catalogue."""
 

@@ -180,6 +180,15 @@ REFRESH_S = 3600.0
 STALL_WINDOW_S = 900.0
 STALL_CLOSES = 3
 
+# Consecutive empty windows before a socket loses its slot to a candidate on
+# the bench. Two, so a genuinely quiet half hour is not enough to lose a sport.
+BARREN_WINDOWS = 2
+# ...and how long a demoted sport is not re-dialled. Without this the hourly
+# refresh hands it straight back and the slot churns instead of being used:
+# _refresh recomputes from /events, which says NFL has 38 upcoming games even
+# on a Tuesday when no props are moving.
+DEMOTE_COOLDOWN_S = 7200.0
+
 # One liveness envelope per venue per interval, even though heartbeats are not
 # logged. venue_freshness reads the newest EVENT, so an idle-but-healthy
 # collector wrote nothing and aged toward "late" on its own -- the alerting
@@ -221,6 +230,14 @@ class Streamer:
         self._window: dict[str, tuple[int, int]] = {}
         # venue -> when a liveness envelope was last written for it.
         self._live_written: dict[str, float] = {}
+        # Candidates waiting for a connection slot, best first.
+        self.bench: list[str] = []
+        # sport -> consecutive windows in which it published nothing.
+        self._barren: dict[str, int] = {}
+        # sport -> don't re-dial before this time. A demoted sport must not be
+        # handed straight back by the next hourly refresh, or the two loops
+        # fight and the slot churns instead of being used.
+        self._cooldown: dict[str, float] = {}
 
     # ---- consumer ----
 
@@ -353,21 +370,67 @@ class Streamer:
         while True:
             await asyncio.sleep(every)
             try:
-                wanted = set(await asyncio.to_thread(sports_for_board, False))
+                ranked = await asyncio.to_thread(sports_for_board, False)
             except Exception as e:  # noqa: BLE001 -- never kill the collector
                 print(f"  refresh failed ({type(e).__name__}: {str(e)[:120]}); "
                       f"keeping the current {len(self._tasks)} stream(s)",
                       flush=True)
                 continue
-            if not wanted:
+            if not ranked:
                 continue
+            now = time.time()
             current = set(self._tasks)
-            for sport in sorted(wanted - current):
-                print(f"  + {sport} came into season", flush=True)
-                self._open(sport)
-            for sport in sorted(current - wanted):
+            # A sport demoted for carrying nothing is not re-dialled while its
+            # cooldown holds, but it stays on the bench so its season can start.
+            eligible = [s for s in ranked
+                        if self._cooldown.get(s, 0.0) <= now]
+            for sport in list(self._cooldown):
+                if self._cooldown[sport] <= now:
+                    self._cooldown.pop(sport, None)
+
+            keep = eligible[:MAX_STREAMS]
+            self.bench = [s for s in eligible[MAX_STREAMS:] if s not in keep]
+
+            for sport in sorted(current - set(ranked)):
                 print(f"  - {sport} left the board", flush=True)
                 await self._close(sport)
+            for sport in keep:
+                if sport not in self._tasks and len(self._tasks) < MAX_STREAMS:
+                    print(f"  + {sport} came into season", flush=True)
+                    self._open(sport)
+
+    async def _reallocate(self, barren: list[str]) -> None:
+        """Give a dead socket's slot to a candidate that might use it.
+
+        Connections are the scarce resource -- the cap is per API key and the
+        refusal is a whole-session 1013 -- so a subscription carrying nothing
+        is not free, it is a competitor to one that would carry something.
+
+        BARREN IS NOT THE SAME AS STALLED. A stalled socket is being closed; a
+        barren one may be perfectly connected to a sport with no games on. Both
+        are wasting a slot, which is what this cares about. Two consecutive
+        empty windows, so a genuinely quiet half hour is not enough.
+        """
+        if not self.bench:
+            return
+        for sport in barren:
+            self._barren[sport] = self._barren.get(sport, 0) + 1
+        for sport in list(self._barren):
+            if sport not in barren:
+                self._barren.pop(sport, None)      # it produced; forgiven
+
+        for sport, n in sorted(self._barren.items(), key=lambda kv: -kv[1]):
+            if n < BARREN_WINDOWS or not self.bench:
+                continue
+            replacement = self.bench.pop(0)
+            print(f"  ~ {sport} carried nothing for {n} windows; "
+                  f"its slot goes to {replacement}", flush=True)
+            await self._close(sport)
+            self._barren.pop(sport, None)
+            self._cooldown[sport] = time.time() + DEMOTE_COOLDOWN_S
+            # To the back of the bench, not discarded: its season may start.
+            self.bench.append(sport)
+            self._open(replacement)
 
     async def _stall_watch(self, every: float = STALL_WINDOW_S) -> None:
         """Roll the stall window, and make the result visible off-process.
@@ -382,12 +445,25 @@ class Streamer:
             if stalled:
                 print(f"  !! capturing nothing: {', '.join(stalled)}",
                       flush=True)
+            barren = [w.sport for w in self.ws
+                      if w.published == self._window.get(w.sport, (0, 0))[0]]
             for w in self.ws:
                 self._window[w.sport] = (w.published, sum(w.closes.values()))
+            await self._reallocate(barren)
             try:
                 from shared import metrics
                 metrics.record("stream_stalled_sports", float(len(stalled)))
                 metrics.record("stream_sports", float(len(self.ws)))
+                # PER SPORT, not just the count. "9 of 24 stalled" cannot say
+                # whether the nine are refused by a connection ceiling or are
+                # simply sports with no games on, and those call for opposite
+                # responses -- lower the cap, or spend the slot elsewhere.
+                for w in self.ws:
+                    metrics.record(f"stream_rows.{w.sport}", float(w.published))
+                    metrics.record(f"stream_closes.{w.sport}",
+                                   float(sum(w.closes.values())))
+                    metrics.record(f"stream_refused.{w.sport}",
+                                   float(w.cap_hits))
             except Exception:  # noqa: BLE001 -- metrics must never stop capture
                 pass
 
@@ -775,12 +851,12 @@ def _sports_for_board(verbose: bool = True) -> list[str]:
     chosen = list(dict.fromkeys(chosen))
 
     if len(chosen) > MAX_STREAMS:
-        skipped.append(f"capped at {MAX_STREAMS} of {len(chosen)} streams")
-        chosen = chosen[:MAX_STREAMS]
+        skipped.append(f"{len(chosen) - MAX_STREAMS} beyond the cap of "
+                       f"{MAX_STREAMS} held on the bench")
 
     if verbose:
         print(f"board has {len(counts)} base league(s); "
-              f"streaming {len(chosen)}", flush=True)
+              f"{len(chosen)} candidate stream(s)", flush=True)
         for s in skipped:
             print(f"  skip {s}", flush=True)
     if not chosen:
@@ -795,6 +871,21 @@ def _sports_for_board(verbose: bool = True) -> list[str]:
     return chosen
 
 
+def stream_plan(verbose: bool = True) -> tuple[list[str], list[str]]:
+    """(what to dial now, what is waiting for a slot).
+
+    Ranked by board rows, so the cap truncates the least valuable candidates.
+    The overflow is kept rather than discarded because a socket that turns out
+    to carry nothing should hand its slot to the next candidate -- see
+    Streamer._stall_watch. Which keys those are cannot be decided in advance:
+    measured 2026-09-07, the `tennis` roll-up published ZERO rows over twenty
+    minutes while tennis_atp_us_open published 1,955 and tennis_other 1,380,
+    and no property of the catalogue predicts that.
+    """
+    ranked = sports_for_board(verbose)
+    return ranked[:MAX_STREAMS], ranked[MAX_STREAMS:]
+
+
 def list_in_season() -> None:
     """Sports with events in the last 24h, so a stream has something to carry."""
     from shared.feeds.parlayapi import ParlayClient
@@ -805,12 +896,15 @@ def list_in_season() -> None:
     # Mark what `--sports auto` would ACTUALLY open today, not a static tuple.
     # The old marker pointed at DEFAULT_SPORTS, which is now only the fallback,
     # so the listing would have advertised a set the collector no longer uses.
-    chosen = set(sports_for_board(verbose=False))
+    dialled, bench = stream_plan(verbose=False)
+    chosen, waiting = set(dialled), set(bench)
     print(f"{len(active)} active of {len(rows)} sports")
     for r in sorted(active, key=lambda r: (r.get("group") or "", r.get("key"))):
-        mark = " *" if r.get("key") in chosen else "  "
-        print(f" {mark} {r.get('key'):<38} {r.get('title')}")
-    print(f"\n * = {len(chosen)} stream(s) `--sports auto` opens right now")
+        key = r.get("key")
+        mark = " *" if key in chosen else (" ." if key in waiting else "  ")
+        print(f" {mark} {key:<38} {r.get('title')}")
+    print(f"\n * = {len(chosen)} stream(s) `--sports auto` opens right now"
+          f"\n . = {len(waiting)} on the bench, waiting for a slot")
 
 
 def main() -> int:
@@ -833,14 +927,16 @@ def main() -> int:
         list_in_season()
         return 0
 
+    bench: list[str] = []
     if args.sports.strip().lower() == "auto":
-        sports = sports_for_board()
+        sports, bench = stream_plan()
     else:
         sports = [s.strip() for s in args.sports.split(",") if s.strip()]
     if not sports:
         raise SystemExit("no sports given")
 
     s = Streamer(sports, log_heartbeats=args.heartbeats)
+    s.bench = bench
     try:
         asyncio.run(s.run(seconds=args.hours * 3600 if args.hours else None,
                           status_every=args.status_every))
