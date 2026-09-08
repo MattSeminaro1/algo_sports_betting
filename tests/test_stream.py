@@ -205,6 +205,136 @@ class TestStallIsJudgedOnAWindow:
         assert s.failed is True
 
 
+class TestOnlyOneCollectorPerKey:
+    """Two collectors do not split the work -- the refusal is per API key and
+    covers the whole session, so they take turns being rejected with 1013.
+
+    Measured 2026-09-07: one Start-ScheduledTask left two processes running
+    `-m run.stream --sports auto` and the log filled with REFUSED on every
+    socket. The task was registered MultipleInstances=IgnoreNew and it happened
+    anyway, because that counts task instances -- an orphan from an earlier
+    registration is not one.
+    """
+
+    def test_the_second_one_is_refused(self, monkeypatch, tmp_path):
+        from run import stream
+        monkeypatch.setattr(stream, "LOCK_PATH", tmp_path / "stream.lock")
+        first = stream.acquire_single_instance()
+        try:
+            with pytest.raises(stream.AlreadyStreaming):
+                stream.acquire_single_instance()
+        finally:
+            first.close()
+
+    def test_the_lock_frees_when_the_holder_goes(self, monkeypatch, tmp_path):
+        """An OS lock, not a PID file: a service is KILLED rather than exited,
+        and a stale PID file would need clearing by hand before capture could
+        resume."""
+        from run import stream
+        monkeypatch.setattr(stream, "LOCK_PATH", tmp_path / "stream.lock")
+        stream.acquire_single_instance().close()
+        stream.acquire_single_instance().close()      # must not raise
+
+    def test_it_records_who_holds_it(self, monkeypatch, tmp_path):
+        import os
+
+        from run import stream
+        lock = tmp_path / "stream.lock"
+        monkeypatch.setattr(stream, "LOCK_PATH", lock)
+        fh = stream.acquire_single_instance()
+        try:
+            assert f"pid={os.getpid()}" in lock.read_text(encoding="utf-8")
+        finally:
+            fh.close()
+
+
+class TestTheCollectorSaysThingsSomewhereReadable:
+    """Task Scheduler gives a bare python.exe action no console and no
+    redirection, so every line the collector printed went to a discarded pipe
+    -- subscription changes, refusals, the stall warning, and report() itself.
+    And it cannot simply be re-run by hand to see them: a second session on
+    this API key is refused wholesale with 1013."""
+
+    def test_the_service_runs_through_a_logging_wrapper(self):
+        import pathlib
+        root = pathlib.Path(__file__).resolve().parents[1]
+        installer = (root / "install_tasks.ps1").read_text(encoding="utf-8")
+        block = installer.split('"algo - stream"', 1)[1][:400]
+        assert "run_stream.cmd" in block, (
+            "the collector is back to a bare python.exe action; its output "
+            "goes nowhere")
+
+    def test_the_wrapper_logs_monthly_not_daily(self):
+        """One continuous process runs for weeks, and the sequence worth
+        reading -- a socket going quiet, then losing its slot -- spans days."""
+        import pathlib
+        root = pathlib.Path(__file__).resolve().parents[1]
+        src = (root / "run_stream.cmd").read_text(encoding="utf-8")
+        assert "stream_%MONTH%.log" in src
+        assert "-u" in src, "unbuffered, or a service that never exits never flushes"
+
+
+class TestTheWindowSweepIsReadable:
+    """A metric family written at one timestamp per sample is the convention
+    every panel here depends on -- see test_stream_health's note on
+    stream_age_h. Broken, the panel shows one sport and looks healthy."""
+
+    def test_every_socket_lands_at_the_same_timestamp(self, s, monkeypatch):
+        """24 sockets wrote 72 rows at 72 distinct stamps, so the panel query
+        `ts = (SELECT MAX(ts) ...)` returned exactly ONE sport. Measured
+        against the live database before this was fixed."""
+        seen = []
+        import shared.metrics as m
+        monkeypatch.setattr(m, "record",
+                            lambda n, v, ts=None: seen.append((n, v, ts)))
+        s.ws = [_WS("baseball_mlb", published=10),
+                _WS("tennis_other", published=20),
+                _WS("esports_cs2", published=30)]
+        s.bench = ["mma_ufc"]
+        s._record_window(["tennis_other"])
+
+        stamps = {ts for _, _, ts in seen}
+        assert len(stamps) == 1 and None not in stamps
+        names = {n for n, _, _ in seen}
+        for sport in ("baseball_mlb", "tennis_other", "esports_cs2"):
+            assert f"stream_rows.{sport}" in names
+            assert f"stream_closes.{sport}" in names
+        assert ("stream_benched", 1.0, next(iter(stamps))) in seen
+
+    def test_a_metrics_failure_never_stops_capture(self, s, monkeypatch):
+        import shared.metrics as m
+
+        def boom(*a, **k):
+            raise RuntimeError("database is locked")
+        monkeypatch.setattr(m, "record", boom)
+        s.ws = [_WS("baseball_mlb")]
+        s._record_window([])          # must not raise
+
+    def test_one_bad_socket_does_not_cost_the_others_their_series(
+            self, s, monkeypatch):
+        """With one try around the loop, the first socket that raised ended
+        the sweep and every sport after it lost its series -- while the panel
+        kept showing the last good value, green because measurement had
+        stopped rather than because anything was healthy."""
+        seen = []
+        import shared.metrics as m
+        monkeypatch.setattr(m, "record",
+                            lambda n, v, ts=None: seen.append(n))
+
+        class Broken(_WS):
+            @property
+            def closes(self):
+                raise AttributeError("half-built socket")
+
+            @closes.setter
+            def closes(self, v):
+                pass
+
+        s.ws = [Broken("bad_one"), _WS("baseball_mlb", published=10)]
+        s._record_window([])
+        assert "stream_rows.baseball_mlb" in seen
+
+
 class TestASlotGoesToWhateverWillUseIt:
     """Connections are the scarce resource -- the cap is per API key and the
     refusal is a whole-session 1013 -- so a subscription carrying nothing is

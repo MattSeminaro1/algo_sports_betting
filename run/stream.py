@@ -450,22 +450,50 @@ class Streamer:
             for w in self.ws:
                 self._window[w.sport] = (w.published, sum(w.closes.values()))
             await self._reallocate(barren)
-            try:
-                from shared import metrics
-                metrics.record("stream_stalled_sports", float(len(stalled)))
-                metrics.record("stream_sports", float(len(self.ws)))
-                # PER SPORT, not just the count. "9 of 24 stalled" cannot say
-                # whether the nine are refused by a connection ceiling or are
-                # simply sports with no games on, and those call for opposite
-                # responses -- lower the cap, or spend the slot elsewhere.
-                for w in self.ws:
-                    metrics.record(f"stream_rows.{w.sport}", float(w.published))
+            self._record_window(stalled)
+
+    def _record_window(self, stalled: list[str]) -> None:
+        """One sweep of the collector's own health, at ONE timestamp.
+
+        record() defaults ts to time.time() PER CALL, so 24 sockets wrote 72
+        rows at 72 distinct stamps -- and the panel convention in this repo
+        reads a family with `ts = (SELECT MAX(ts) ... WHERE name LIKE ...)`,
+        which then returns exactly one sport. Measured: the sweep recorded 24
+        sockets and the query could see one of them.
+
+        tests/test_stream_health.py already warns about this shape for
+        stream_age_h ("correct today, and silently drops venues the moment that
+        stops being true"). The same rule binds any metric family.
+        """
+        try:
+            from shared import metrics
+            at = time.time()
+            metrics.record("stream_stalled_sports", float(len(stalled)), ts=at)
+            metrics.record("stream_sports", float(len(self.ws)), ts=at)
+            metrics.record("stream_benched", float(len(self.bench)), ts=at)
+            # PER SPORT, not just the count. "9 of 24 stalled" cannot say
+            # whether the nine are refused by a connection ceiling or are
+            # simply sports with no games on, and those call for opposite
+            # responses -- lower the cap, or spend the slot elsewhere.
+            for w in self.ws:
+                # GUARDED PER SOCKET, not once around the loop. With one try
+                # outside it, the first socket that raised ended the sweep and
+                # every sport after it silently lost its series -- while the
+                # panel kept showing the last good value, green because
+                # measurement had stopped rather than because anything was
+                # healthy. shared/metrics.py carries this same comment for the
+                # same reason; it is worth having twice.
+                try:
+                    metrics.record(f"stream_rows.{w.sport}",
+                                   float(w.published), ts=at)
                     metrics.record(f"stream_closes.{w.sport}",
-                                   float(sum(w.closes.values())))
+                                   float(sum(w.closes.values())), ts=at)
                     metrics.record(f"stream_refused.{w.sport}",
-                                   float(w.cap_hits))
-            except Exception:  # noqa: BLE001 -- metrics must never stop capture
-                pass
+                                   float(getattr(w, "cap_hits", 0)), ts=at)
+                except Exception:  # noqa: BLE001
+                    continue
+        except Exception:  # noqa: BLE001 -- metrics must never stop capture
+            pass
 
     # ---- lifecycle ----
 
@@ -586,6 +614,73 @@ class Streamer:
                   "is not a quiet sport --")
             print("     a quiet sport stays connected. Check the close code "
                   "above.")
+
+
+LOCK_PATH = ROOT / "data" / "stream.lock"
+# Far past any content the file will ever hold, so the lock never overlaps the
+# bytes a reader wants. See acquire_single_instance.
+_LOCK_BYTE = 4096
+
+
+class AlreadyStreaming(RuntimeError):
+    pass
+
+
+def acquire_single_instance():
+    """Refuse to be the second collector on this API key.
+
+    TWO COLLECTORS DESTROY EACH OTHER. The refusal is per key and covers the
+    whole session -- close 1013, "Current snapshot unavailable" -- so a second
+    process does not split the work, it takes turns being rejected with the
+    first. Measured 2026-09-07: a hand-run alongside the service reported seven
+    sports "CAPTURED NOTHING", baseball_mlb among them, while the service was
+    banking 17,249 MLB prop rows in the same half hour.
+
+    The scheduler cannot prevent that, because the second collector is usually
+    not a second TASK instance -- it is someone running the module by hand to
+    see what is wrong, which is the natural response to a capture problem and
+    makes the problem worse. A process that must be unique enforces it itself.
+
+    (Two `python.exe` entries for this module in the process list are NORMAL:
+    the venv's python.exe is a launcher stub and the real interpreter is its
+    child. That pair is one collector, and mistaking it for two sent this on a
+    detour.)
+
+    An OS-level file lock, not a PID file: the kernel releases it when this
+    process dies however it dies, so a killed collector -- which is how a
+    service always ends -- leaves nothing stale behind to clear by hand.
+    """
+    LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
+    fh = open(LOCK_PATH, "r+" if LOCK_PATH.exists() else "w+")  # noqa: SIM115
+    try:
+        if os.name == "nt":
+            import msvcrt
+            # A SENTINEL BYTE PAST THE CONTENT, not byte 0. Windows byte-range
+            # locks block reads of the locked bytes, so locking the start makes
+            # the file's own "who holds this" line unreadable -- including to
+            # the second collector, which needs it to say who won.
+            fh.seek(_LOCK_BYTE)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        try:
+            fh.seek(0)
+            who = fh.read(200).strip() or "an unknown process"
+        except OSError:
+            who = "an unknown process"
+        fh.close()
+        raise AlreadyStreaming(
+            f"another collector already holds {LOCK_PATH.name} ({who}). "
+            f"Two collectors on one API key refuse each other with 1013; "
+            f"this one is exiting so the running one keeps capturing.") from None
+    fh.seek(0)
+    fh.truncate()
+    fh.write(f"pid={os.getpid()} "
+             f"started={datetime.datetime.now():%Y-%m-%d %H:%M:%S}\n")
+    fh.flush()
+    return fh
 
 
 def board_leagues() -> dict[str, int]:
@@ -927,6 +1022,17 @@ def main() -> int:
         list_in_season()
         return 0
 
+    # BEFORE any probing or dialling. A second collector that gets as far as
+    # opening sockets has already started refusing the first one.
+    try:
+        lock = acquire_single_instance()
+    except AlreadyStreaming as e:
+        print(f"not starting: {e}", flush=True)
+        # Exit 0: another collector IS capturing, which is the desired state.
+        # Non-zero here would make the doctor report a healthy system as broken
+        # and burn the task's three restarts fighting a process that is fine.
+        return 0
+
     bench: list[str] = []
     if args.sports.strip().lower() == "auto":
         sports, bench = stream_plan()
@@ -948,6 +1054,8 @@ def main() -> int:
         pass
     finally:
         s.report()
+        with contextlib.suppress(Exception):
+            lock.close()        # the OS frees it anyway; this is just tidy
     # The status is read from the Streamer, not returned through the coroutine,
     # so it survives every way the run can end.
     return 1 if s.failed else 0

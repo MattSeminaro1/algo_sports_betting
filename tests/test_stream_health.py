@@ -478,7 +478,9 @@ def test_parlayapi_is_supervised_now_that_a_task_starts_it():
     root = pathlib.Path(__file__).resolve().parents[1]
     installer = (root / "install_tasks.ps1").read_text(encoding="utf-8")
     assert '"algo - stream"' in installer
-    assert "run.stream" in installer
+    # It runs through run_stream.cmd rather than python.exe directly, so its
+    # output reaches data\logs instead of a discarded pipe.
+    assert "run_stream.cmd" in installer
 
 
 def test_an_unsupervised_venue_is_never_late(events, tmp_path, dormant):

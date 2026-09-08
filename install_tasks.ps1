@@ -68,7 +68,8 @@ $Tasks = @(
   # `--sports auto` re-reads the board each start, so a league coming into
   # season is picked up on the next restart rather than needing an edit here.
   @{ Name = "algo - stream"
-     Args = "-m run.stream --sports auto"
+     Cmd  = Join-Path $Root "run_stream.cmd"
+     Args = "--sports auto"
      Desc = "ParlayAPI websocket collector: every quote into the event log" }
 )
 
@@ -171,7 +172,13 @@ if (-not (Test-Path $Py)) { throw "no venv python at $Py" }
 $failed = @()
 
 foreach ($t in $Tasks) {
-  $action = New-ScheduledTaskAction -Execute $Py -Argument $t.Args -WorkingDirectory $Root
+  # A service may name a .cmd wrapper instead of running python directly, to
+  # get its stdout into data\logs. Task Scheduler gives a bare python.exe
+  # action no console and no redirection, so everything the process says is
+  # written to a discarded pipe -- which for the collector meant its
+  # subscription changes and refusal messages were unreadable.
+  $exe = if ($t.Cmd) { $t.Cmd } else { $Py }
+  $action = New-ScheduledTaskAction -Execute $exe -Argument $t.Args -WorkingDirectory $Root
   $trigger = New-ScheduledTaskTrigger -AtLogOn -User $User
   # RestartCount/Interval is the supervision: the agent daemon replaces itself
   # with execv after patching its own code, and a patch bad enough to fail at

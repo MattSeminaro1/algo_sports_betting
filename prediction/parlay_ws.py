@@ -44,6 +44,20 @@ Consequences, both load-bearing:
     heartbeat timeout, so a fast retry stacks ghost sessions against the very
     limit it is waiting on. It gets the long backoff too.
 
+IT IS NOT A LOW CONNECTION CEILING
+----------------------------------
+Worth stating because the symptom looks exactly like one. Measured 2026-09-07
+from the collector's log: opening 24 sockets on one key, ALL TWENTY-FOUR
+connected, and the first 1013 arrived afterwards -- on a RECONNECT. So the cap
+is comfortably above the set we dial; what fails is re-entering a slot the
+server has not yet reaped.
+
+That is why the backoff matters more than the cap. On the old 1s/2s/4s
+schedule a dropped socket retried inside the reap window, was refused, and
+climbed a ladder it could not finish -- so one ordinary disconnect turned into
+a sport that captured nothing for the rest of the run and looked, from the
+counters, exactly like a sport the feed does not serve.
+
 4002 is therefore not an ordinary failure and must not be retried on the normal
 schedule: it means the cap is already full, and a server only notices a dead
 client when a heartbeat times out (~30s), so a fast retry stacks ghost
