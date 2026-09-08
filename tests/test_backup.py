@@ -23,6 +23,32 @@ def _seed():
     outcomestore.record("g1", "p2", "hits", 0.0, "mlb_statsapi")
 
 
+@pytest.fixture()
+def small_repo(tmp_path, monkeypatch):
+    """A miniature source tree for backup.run to copy FROM.
+
+    `run(to, ...)` names the destination; the source is always backup.ROOT, so
+    every end-to-end test here mirrored the LIVE archive into tmp_path. That
+    was cheap while data/events held a few megabytes a day.
+
+    It is not cheap now. Once the collector went from 4 hardcoded sports to 34
+    resolved ones, that tree became 1.6 GB, and six tests copying it wrote
+    ~10 GB per suite run -- 20 GB of pytest temp directories, and the machine
+    losing 14 GB of free space in a night, which is how this was found.
+
+    The tests still exercise the real mirror, verify and prune logic. They just
+    do it against a tree whose size is the test's business rather than however
+    much the collector captured overnight.
+    """
+    src = tmp_path / "repo"
+    for rel in ("data/raw", "data/events", "data/reports"):
+        d = src / rel
+        d.mkdir(parents=True)
+        (d / "sample.json").write_text('{"ok": true}', encoding="utf-8")
+    monkeypatch.setattr(backup, "ROOT", src)
+    return src
+
+
 class TestPriorityOrdering:
     def test_raw_payloads_come_before_everything(self):
         """An interrupted run should leave the things that cannot be rebuilt,
@@ -164,19 +190,27 @@ class TestPrune:
 
 
 class TestEndToEnd:
-    def test_a_full_run_verifies(self, tmp_path):
+    def test_a_full_run_verifies(self, tmp_path, small_repo):
         _seed()
         r = backup.run(tmp_path, keep=7, verbose=False)
         assert r["verify"]["ok"] is True
         assert r["db"]["bytes"] > 0
 
-    def test_it_is_recorded_in_the_run_log(self, tmp_path):
+    def test_every_declared_tree_is_actually_copied(self, tmp_path, small_repo):
+        """The trees are the point of the backup, so a fixture that made them
+        small must not also make them absent."""
+        backup.run(tmp_path, keep=7, verbose=False)
+        dest = next(tmp_path.glob("????-??-??"))
+        for rel, _ in backup.TREES:
+            assert (dest / rel / "sample.json").exists(), rel
+
+    def test_it_is_recorded_in_the_run_log(self, tmp_path, small_repo):
         from shared import runlog
         backup.run(tmp_path, keep=7, verbose=False)
         last = runlog.last("backup")
         assert last and last["status"] == "ok"
 
-    def test_latest_reports_the_newest_snapshot(self, tmp_path):
+    def test_latest_reports_the_newest_snapshot(self, tmp_path, small_repo):
         backup.run(tmp_path, keep=7, verbose=False)
         got = backup.latest(tmp_path)
         assert got and got["has_db"] and got["age_h"] < 1
@@ -197,14 +231,14 @@ class TestDoctorIntegration:
         monkeypatch.setattr(backup, "configured_path", lambda: tmp_path)
         assert doctor.check_backup().status == doctor.WARN
 
-    def test_a_fresh_backup_passes(self, monkeypatch, tmp_path):
+    def test_a_fresh_backup_passes(self, monkeypatch, tmp_path, small_repo):
         from run import doctor
         _seed()
         backup.run(tmp_path, keep=7, verbose=False)
         monkeypatch.setattr(backup, "configured_path", lambda: tmp_path)
         assert doctor.check_backup().status == doctor.OK
 
-    def test_a_stale_backup_warns(self, monkeypatch, tmp_path):
+    def test_a_stale_backup_warns(self, monkeypatch, tmp_path, small_repo):
         from run import doctor
         _seed()
         backup.run(tmp_path, keep=7, verbose=False)
