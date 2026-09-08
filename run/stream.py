@@ -196,6 +196,15 @@ DEMOTE_COOLDOWN_S = 7200.0
 # good connection. Cheap: a handful of rows an hour, not the gigabytes that
 # logging every heartbeat would cost.
 LIVENESS_S = 600.0
+
+# How often an UNCHANGED quote is written down again. Long enough that the
+# 72.9% of rows which repeat the previous price stop costing disk, short enough
+# that "the price held at 18:42" is still answerable from the archive and a
+# dead feed still looks different from a still market.
+REPEAT_KEEPALIVE_S = 600.0
+# Ceiling on the seen-quotes table. ~11k priced things are live at once; this
+# is slack for a busy slate, and clearing costs one redundant row per key.
+MAX_TRACKED_QUOTES = 200_000
 # Stop writing below this much free disk. A collector that fills the disk takes
 # the machine down with it, and on a 30GB free-tier VM that is a real ceiling
 # rather than a theoretical one.
@@ -214,6 +223,10 @@ class Streamer:
         self.started = time.time()
         self.written = 0
         self.dropped_disk = 0
+        # Quotes identical to the last one written for the same priced thing.
+        self.unchanged = 0
+        # venue_id -> ((line, over, under), when it was last written)
+        self._last_quote: dict[str, tuple] = {}
         self.write_error: Exception | None = None
         self.by_venue: dict[str, int] = {}
         self.last_at: dict[str, float] = {}
@@ -251,6 +264,9 @@ class Streamer:
                 self.last_at[env.venue] = time.time()
                 if not self._liveness_due(env.venue):
                     continue
+            elif not self._worth_writing(env):
+                self.unchanged += 1
+                continue
             if self.halted:
                 self.dropped_disk += 1
                 continue
@@ -271,6 +287,46 @@ class Streamer:
             self.written += 1
             self.by_venue[env.venue] = self.by_venue.get(env.venue, 0) + 1
             self.last_at[env.venue] = time.time()
+
+    def _worth_writing(self, env, now: float | None = None) -> bool:
+        """Is this quote NEW, or the same fact written down again?
+
+        Measured 2026-09-07 over five minutes of live capture: 72,269 rows, of
+        which 52,708 -- 72.9% -- were byte-identical to the previous quote for
+        the same priced thing. Same line, same over price, same under price.
+        The feed re-sends state on every snapshot, and every resync re-sends
+        the whole book as `initial_state`.
+
+        That was 7.9 of the collector's 10.8 GB/day carrying no information,
+        against 49.5 GB free -- four days to the disk floor.
+
+        THIS IS NOT THE FILTERING THIS MODULE REFUSES TO DO. Nothing is dropped
+        for being the wrong SOURCE: every book, every market and every DFS site
+        still lands. What is dropped is writing the same fact twice in a row,
+        which no backtest can distinguish from writing it once.
+
+        And not dropped forever: an unchanged quote is re-logged every
+        REPEAT_KEEPALIVE_S, so "the price held at 18:42" stays answerable and a
+        dead feed still looks different from a still market. That distinction
+        is the whole reason the liveness heartbeat exists a few lines up.
+
+        The BUS is untouched -- pickem_ui prices from it live and must see
+        every frame. Only what reaches the disk is thinned.
+        """
+        if env.kind != QUOTE:
+            return True
+        now = time.time() if now is None else now
+        p = env.payload or {}
+        sig = (p.get("line"), p.get("over_american"), p.get("under_american"))
+        prev = self._last_quote.get(env.venue_id)
+        if prev is not None and prev[0] == sig and now - prev[1] < REPEAT_KEEPALIVE_S:
+            return False
+        # Bounded: a long-running collector across many slates would otherwise
+        # grow this without limit. Clearing costs one redundant row per key.
+        if len(self._last_quote) > MAX_TRACKED_QUOTES:
+            self._last_quote.clear()
+        self._last_quote[env.venue_id] = (sig, now)
+        return True
 
     def _liveness_due(self, venue: str, now: float | None = None) -> bool:
         """Should this heartbeat be written despite heartbeats being off?
@@ -591,6 +647,11 @@ class Streamer:
         print("\n" + "=" * 62)
         print(f"streamed {mins:.1f} minutes")
         print(f"  events logged : {self.written:,}")
+        if self.unchanged:
+            total = self.written + self.unchanged
+            print(f"  unchanged     : {self.unchanged:,} "
+                  f"({100.0 * self.unchanged / max(total, 1):.0f}% of quotes "
+                  f"repeated a price already on disk)")
         if self.dropped_disk:
             print(f"  DROPPED (disk): {self.dropped_disk:,}")
         if self.write_error is not None:

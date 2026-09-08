@@ -77,6 +77,61 @@ class TestNothingIsFilteredAtCapture:
         assert "is_dfs_flat_payout" in src
 
 
+class TestTheSameFactIsNotWrittenTwice:
+    """Measured over five minutes of live capture: 72,269 rows, 52,708 of them
+    (72.9%) byte-identical to the previous quote for the same priced thing.
+    That was 7.9 of the collector's 10.8 GB/day carrying no information,
+    against 49.5 GB free -- four days to the disk floor."""
+
+    def test_an_unchanged_quote_is_not_rewritten(self, s):
+        e = quote("bovada")
+        assert s._worth_writing(e, now=1000.0) is True
+        assert s._worth_writing(e, now=1001.0) is False
+
+    def test_a_changed_price_always_writes(self, s):
+        assert s._worth_writing(quote("bovada", over_american=-120),
+                                now=1000.0) is True
+        assert s._worth_writing(quote("bovada", over_american=-135),
+                                now=1001.0) is True
+
+    def test_a_changed_line_always_writes(self, s):
+        assert s._worth_writing(quote("bovada", line=0.5), now=1000.0) is True
+        assert s._worth_writing(quote("bovada", line=1.5), now=1001.0) is True
+
+    def test_the_price_that_held_is_still_recorded_periodically(self, s):
+        """Otherwise a still market and a dead feed look identical in the
+        archive, which is the distinction the whole liveness heartbeat above
+        exists to preserve."""
+        from run.stream import REPEAT_KEEPALIVE_S
+        e = quote("bovada")
+        assert s._worth_writing(e, now=1000.0) is True
+        assert s._worth_writing(e, now=1000.0 + REPEAT_KEEPALIVE_S - 1) is False
+        assert s._worth_writing(e, now=1000.0 + REPEAT_KEEPALIVE_S) is True
+
+    def test_different_books_are_different_things(self, s):
+        assert s._worth_writing(quote("bovada"), now=1000.0) is True
+        assert s._worth_writing(quote("draftkings"), now=1000.0) is True
+
+    def test_non_quotes_are_never_suppressed(self, s):
+        from shared.envelope import HEARTBEAT, make
+        hb = make("parlayapi", HEARTBEAT, "baseball_mlb", {"at": 1.0})
+        assert s._worth_writing(hb, now=1000.0) is True
+        assert s._worth_writing(hb, now=1000.0) is True
+
+    def test_the_dfs_books_are_still_kept(self, s):
+        """The suppression is about repetition, NOT about source. Every book,
+        market and DFS site still lands -- that filter belongs at use."""
+        assert s._worth_writing(quote("prizepicks", is_dfs_flat_payout=True),
+                                now=1000.0) is True
+
+    def test_the_table_cannot_grow_without_bound(self, s, monkeypatch):
+        from run import stream
+        monkeypatch.setattr(stream, "MAX_TRACKED_QUOTES", 5)
+        for i in range(40):
+            s._worth_writing(quote(f"book{i}"), now=1000.0 + i)
+        assert len(s._last_quote) <= 6
+
+
 class TestHeartbeats:
     def test_they_are_not_logged_by_default(self, s):
         """A quiet overnight slate would otherwise write gigabytes of

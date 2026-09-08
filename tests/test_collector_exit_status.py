@@ -46,12 +46,25 @@ def streamer(monkeypatch):
     return s
 
 
+_seq = iter(range(1, 1_000_000))
+
+
 def env(venue="parlayapi"):
+    """A DISTINCT quote each time.
+
+    The collector suppresses a quote identical to the last one written for the
+    same priced thing -- 72.9% of live rows are exactly that -- so five copies
+    of one envelope now reach the writer once, and a test about drop-counting
+    would be measuring the deduplicator instead.
+    """
     import time
 
     from shared.envelope import QUOTE, Envelope
 
-    return Envelope(venue=venue, kind=QUOTE, venue_id="m1", payload={},
+    n = next(_seq)
+    return Envelope(venue=venue, kind=QUOTE, venue_id=f"m{n}",
+                    payload={"line": 0.5, "over_american": -100 - n,
+                             "under_american": 100},
                     source_ts=time.time(), ingest_ts=time.time())
 
 
