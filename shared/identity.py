@@ -749,7 +749,57 @@ def split_player(player_id: str, source: str, source_key: str, league: str,
 
 # ---------- inspection ----------
 
-def conflicts(kind: str | None = None, limit: int = 100) -> list:
+def prune_conflicts() -> list[str]:
+    """Drop conflicts that the crosswalk has since learned how to resolve.
+
+    A conflict is a snapshot of what was unknowable AT THE MOMENT it was
+    recorded, and nothing ever re-checked it. So a team that another source
+    taught us minutes later stayed on the list forever, and the watchdog raised
+    it every night at 18:30.
+
+    Measured 2026-09-08: both outstanding conflicts were "Tigers (CFB)", and
+    one of them -- source_key `mizz` -- had been resolvable to cfb:mizz since
+    nine minutes after it was recorded, because parlayapi supplied the
+    abbreviation the PrizePicks row lacked. Only `mem` (Memphis) is genuinely
+    still unknown.
+
+    That matters more than the tidiness: an alert that fires on an already
+    solved problem is how the alert stops being read, and this one shares its
+    push with two real findings.
+
+    Returns the source_keys cleared, so a caller can say what it healed.
+    """
+    con = db.connect()
+    rows = con.execute("SELECT kind, source, source_key, name, league "
+                       "FROM identity_conflicts").fetchall()
+    cleared = []
+    for r in rows:
+        if r["kind"] != "team":
+            # Players are resolved by split_player, a deliberate human act.
+            # Re-checking one would be guessing at exactly the thing the
+            # conflict exists to refuse to guess at.
+            continue
+        if find_team(r["league"], name=r["name"], abbr=r["source_key"]):
+            cleared.append(r["source_key"])
+    if cleared:
+        with db.write_lock:
+            con.executemany(
+                "DELETE FROM identity_conflicts WHERE kind='team' "
+                "AND source_key=?", [(k,) for k in cleared])
+            con.commit()
+    return cleared
+
+
+def conflicts(kind: str | None = None, limit: int = 100,
+              prune: bool = True) -> list:
+    """Outstanding ambiguities. Prunes the ones that no longer are.
+
+    Pruning on read, and on by default, because every caller wants the CURRENT
+    list -- the watchdog, the doctor and the UI were all reporting conflicts
+    that had resolved themselves. Pass prune=False for a raw look at the table.
+    """
+    if prune:
+        prune_conflicts()
     q = ("SELECT * FROM identity_conflicts "
          + ("WHERE kind=? " if kind else "")
          + "ORDER BY seen DESC, last_ts DESC LIMIT ?")

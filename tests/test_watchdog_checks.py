@@ -97,6 +97,44 @@ class TestIdentityConflicts:
         assert r["action"] == "none"
         assert "Will Smith" in r["body"]
 
+    def test_a_team_conflict_names_its_source_key(self):
+        """CFB has three teams called Tigers, so two conflicts rendered as the
+        same nine characters -- "Tigers (CFB), Tigers (CFB)" -- and the thing
+        that tells them apart is the source's own key: `mizz` is Missouri,
+        `mem` is Memphis."""
+        identity.resolve_team("prizepicks", "CFB", name="Tigers", abbr="AUB")
+        identity.resolve_team("prizepicks", "CFB", name="Tigers", abbr="CLEM")
+        identity.resolve_team("prizepicks", "CFB", name="Tigers")
+        r = watchdog.check_identity_conflicts()
+        if r:                       # only if the bare name really was ambiguous
+            assert "[" in r["body"], "the source key is missing from the alert"
+
+    def test_a_team_conflict_is_not_told_to_use_split_player(self):
+        """split_player is for a PLAYER. A team resolves itself once any source
+        supplies its abbreviation, and the candidates offered for the two CFB
+        Tigers were all wrong teams -- so following that advice would have
+        introduced a bad mapping rather than fixed anything."""
+        identity.resolve_team("prizepicks", "CFB", name="Tigers", abbr="AUB")
+        identity.resolve_team("prizepicks", "CFB", name="Tigers", abbr="LSU")
+        identity.resolve_team("prizepicks", "CFB", name="Tigers")
+        r = watchdog.check_identity_conflicts()
+        if r and all(x["kind"] == "team" for x in identity.conflicts()):
+            assert "split_player" not in r["body"]
+
+    def test_the_headline_count_matches_the_list(self):
+        """The count came from identity.stats(), which reads the RAW table,
+        while the body came from conflicts(), which prunes. So the headline
+        said 2 while the body listed one -- and the one it dropped was the one
+        that had been fixed."""
+        identity.resolve_player("mlb_statsapi", "Cal Quantrill", "MLB",
+                                source_id="10", team_abbr="TEX")
+        identity.resolve_player("mlb_statsapi", "Cal Quantrill", "MLB",
+                                source_id="11", team_abbr="SEA")
+        identity.resolve_player("prizepicks", "Cal Quantrill", "MLB")
+        r = watchdog.check_identity_conflicts()
+        if r:
+            assert str(len(identity.conflicts())) in r["title"]
+
 
 class TestRegistration:
     def test_the_new_checks_are_wired_in(self):

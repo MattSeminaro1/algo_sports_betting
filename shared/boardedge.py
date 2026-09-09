@@ -42,6 +42,51 @@ MIN_GAMES = 20
 FLAG_Z = 2.0
 
 
+# A flash rate below this many graded flashes is arithmetic on noise, and the
+# thing it would replace -- a 0.75 constant -- is at least stable. Flashes are
+# rare and single-use, so this bar is reached slowly and on purpose.
+MIN_FLASHES = 30
+
+
+def flash_hit_rate(league: str | None = None) -> dict | None:
+    """How often a flash-sale line was actually beaten.
+
+    The number daily.py falls back to FLASH_DEFAULT_PROB for. A flash is priced
+    off the gap between the ordinary line and the discounted one, and until
+    2026-09-08 the discounted line was never stored -- `is_promo` recorded that
+    a discount existed, not what it was -- so this could not be computed at all
+    and every non-MLB flash was published at a guessed 0.75.
+
+    Graded against the FLASH line, not `over_hit`, which is computed against
+    the ordinary one. That difference is the entire point: a flash is a
+    discount, and grading it at the undiscounted line measures a bet nobody
+    placed.
+
+    POOLED unless a league is named, and thin by construction. The lesson from
+    correlation lifts applies -- a per-league flash rate on four samples is a
+    number that will not replicate.
+    """
+    sql = ("SELECT COUNT(*) n, "
+           "       SUM(CASE WHEN g.value > b.flash_line THEN 1 ELSE 0 END) hits "
+           "FROM graded_legs g JOIN board b USING(projection_id) "
+           "WHERE b.flash_line IS NOT NULL AND g.value IS NOT NULL "
+           "  AND g.is_push = 0")
+    args: tuple = ()
+    if league:
+        sql += " AND b.league = ?"
+        args = (league,)
+    try:
+        r = db.connect().execute(sql, args).fetchone()
+    except Exception:  # noqa: BLE001 -- an unmigrated database is not a rate
+        return None
+    n = int(r["n"] or 0)
+    if not n:
+        return None
+    hits = int(r["hits"] or 0)
+    return {"n": n, "hits": hits, "rate": hits / n,
+            "thin": n < MIN_FLASHES, "league": league or "ALL"}
+
+
 def _z(rate: float | None, games: int) -> float | None:
     """Deviation from a coin flip, in standard errors, counting GAMES."""
     if rate is None or not games:

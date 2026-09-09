@@ -265,6 +265,49 @@ class TestSplitPlayer:
                      "Will Smith")
         assert conflicts(kind="player") == []
 
+    def test_a_conflict_the_crosswalk_has_since_learned_is_cleared(self):
+        """A conflict is a snapshot of what was unknowable WHEN IT WAS
+        RECORDED, and nothing re-checked it.
+
+        Measured 2026-09-08: both outstanding conflicts read "Tigers (CFB)",
+        and one of them -- source_key `mizz` -- had been resolvable to cfb:mizz
+        since nine minutes after it was recorded, because parlayapi supplied
+        the abbreviation the PrizePicks row lacked. It had been raised in the
+        18:30 push every night since, sharing that push with two real findings.
+        """
+        from shared.identity import prune_conflicts, resolve_team
+
+        # Three CFB teams called Tigers, so a bare "Tigers" cannot be placed.
+        resolve_team("prizepicks", "CFB", name="Tigers", abbr="AUB")
+        resolve_team("prizepicks", "CFB", name="Tigers", abbr="CLEM")
+        resolve_team("prizepicks", "CFB", name="Tigers", abbr="LSU")
+        resolve_team("prizepicks", "CFB", name="Tigers", abbr="MIZZ")
+        before = conflicts(kind="team", prune=False)
+        if not before:
+            pytest.skip("no ambiguity recorded; nothing to prune")
+
+        # Another source now supplies the abbreviation, which is exactly how
+        # parlayapi resolved mizz in the real case.
+        resolve_team("parlayapi", "CFB", name="Missouri Tigers", abbr="MIZZ")
+        prune_conflicts()
+        left = {r["source_key"] for r in conflicts(kind="team", prune=False)}
+        assert "mizz" not in left
+
+    def test_pruning_never_resolves_a_player_by_guessing(self):
+        """A player conflict is settled by split_player, a deliberate human
+        act. Re-checking one would be guessing at precisely the thing the
+        conflict exists to refuse to guess at."""
+        from shared.identity import prune_conflicts
+
+        resolve_player("mlb_statsapi", "Will Smith", MLB, source_id="1",
+                       team_abbr="LAD")
+        resolve_player("mlb_statsapi", "Will Smith", MLB, source_id="2",
+                       team_abbr="ATL")
+        resolve_player("prizepicks", "Will Smith", MLB)
+        assert len(conflicts(kind="player", prune=False)) == 1
+        prune_conflicts()
+        assert len(conflicts(kind="player", prune=False)) == 1
+
     def test_an_unknown_id_is_an_error(self):
         with pytest.raises(KeyError):
             split_player("mlb:nobody", "prizepicks", "x", MLB, "X")

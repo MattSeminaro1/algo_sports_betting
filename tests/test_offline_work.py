@@ -305,7 +305,7 @@ def test_the_run_is_still_updated_when_mining_fails(monkeypatch):
 # the task, so Stop-ScheduledTask left the collector running unsupervised. It
 # logs itself with --log instead. See install_tasks.ps1.
 WRAPPERS = ["run_account.cmd", "run_coverage_audit.cmd", "run_daily.cmd",
-            "run_weather.cmd"]
+            "run_weather.cmd", "run_watchdog.cmd"]
 
 
 @pytest.mark.parametrize("name", WRAPPERS)

@@ -283,16 +283,36 @@ def check_identity_conflicts() -> dict | None:
     """
     from shared import identity
 
-    n = identity.stats()["conflicts"]
-    if n:
-        rows = identity.conflicts(limit=3)
-        who = ", ".join(f"{r['name']} ({r['league']})" for r in rows)
-        return {"issue": "identity_conflicts", "action": "none",
-                "title": f"{n} unresolved identit{'y' if n == 1 else 'ies'}",
-                "body": (f"Ambiguous without guessing: {who}. Those rows are "
-                         f"never graded. Resolve with identity.split_player, "
-                         f"or ignore -- nothing is wrong, only missing.")}
-    return None
+    # COUNTED FROM THE PRUNED LIST, not identity.stats(), which reads the raw
+    # table: stats() ran before conflicts() pruned, so the headline said "2"
+    # while the body listed one, and the one it dropped was the one that had
+    # been fixed.
+    rows = identity.conflicts()
+    n = len(rows)
+    if not n:
+        return None
+
+    # WITH THE SOURCE KEY. Both outstanding conflicts on 2026-09-08 rendered as
+    # "Tigers (CFB)" -- the same nine characters twice -- because CFB has three
+    # teams called Tigers and the thing that tells them apart is the source's
+    # own key. `mizz` is Missouri and `mem` is Memphis, and neither appears in
+    # the candidate list the resolver offered.
+    who = ", ".join(f"{r['name']} [{r['source_key']}] ({r['league']})"
+                    for r in rows[:3])
+    # split_player is for a PLAYER. A team conflict is resolved by teaching the
+    # crosswalk the abbreviation, which any source carrying both name and abbr
+    # does on its next scrape -- suggesting the wrong function sends you to
+    # pick among candidates that, for these two, were all wrong.
+    kinds = {r["kind"] for r in rows}
+    how = ("Resolve with identity.split_player"
+           if kinds == {"player"} else
+           "A team resolves itself once any source supplies its abbreviation; "
+           "a player needs identity.split_player")
+    return {"issue": "identity_conflicts", "action": "none",
+            "title": f"{n} unresolved identit{'y' if n == 1 else 'ies'}",
+            "body": (f"Ambiguous without guessing: {who}. Those rows are "
+                     f"never graded. {how}, or ignore -- nothing is wrong, "
+                     f"only missing.")}
 
 
 # Closing lines are collected once a day and CANNOT be recovered later: the

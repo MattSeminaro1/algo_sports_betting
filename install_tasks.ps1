@@ -90,9 +90,11 @@ $Jobs = @(
      Cmd  = Join-Path $Root "run_account.cmd"
      At   = "09:00"
      Desc = "Balances, entries, two live ledger months, then mine wagers" },
+  # Through a wrapper, so its findings reach data\logs rather than a discarded
+  # pipe. The alerts table belongs to another path, so before this the only
+  # record of an 18:30 push was the phone that received it.
   @{ Name = "algo - watchdog"
-     Cmd  = Join-Path $Root ".venv\Scripts\python.exe"
-     Arg  = "-m run.watchdog"
+     Cmd  = Join-Path $Root "run_watchdog.cmd"
      At   = "18:30"
      Desc = "Alerts when the batch, settlement or account polling goes quiet" },
   # 03:00 local, which is safely past the 19:00-local UTC date rollover the

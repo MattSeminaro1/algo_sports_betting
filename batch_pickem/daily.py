@@ -1141,7 +1141,19 @@ def section_promos(date: str) -> str:
         league = fl.get("league")
         team = (fl.get("player_team") or "").upper()
         flash_line = fl.get("flash_sale_line_score") or fl.get("line_score")
-        # probability the flash leg hits (model when MLB, else default)
+        # Probability the flash leg hits, best source first:
+        #   1. the distribution model -- MLB only, the one league with a stat
+        #      series behind it;
+        #   2. the MEASURED rate flashes have actually been beaten at, now that
+        #      board.flash_line records the discounted line;
+        #   3. FLASH_DEFAULT_PROB, a constant.
+        #
+        # Step 2 exists because step 3 was silently doing the work for every
+        # non-MLB flash: the Alcaraz tennis flash on 2026-09-08 was published at
+        # "+42% EV", a figure computed entirely from 0.75. The pooled rate will
+        # be thin for a long while -- flashes are rare and single-use -- so it
+        # only displaces the constant once there are MIN_FLASHES of them, and
+        # says which it used either way.
         p_flash = None
         if league == "MLB":
             series = api.stat_series(name, fl.get("stat_type") or "")
@@ -1150,8 +1162,18 @@ def section_promos(date: str) -> str:
                 lp = line_probability(series, float(flash_line))
                 if lp:
                     p_flash = lp.prob_over
-        src = "model" if p_flash is not None else f"default {FLASH_DEFAULT_PROB}"
-        p_flash = p_flash if p_flash is not None else FLASH_DEFAULT_PROB
+        src = "model"
+        if p_flash is None:
+            from shared import boardedge
+            measured = boardedge.flash_hit_rate()
+            if measured and not measured["thin"]:
+                p_flash = measured["rate"]
+                src = f"measured {measured['n']} flashes"
+            else:
+                p_flash = FLASH_DEFAULT_PROB
+                have = measured["n"] if measured else 0
+                src = (f"default {FLASH_DEFAULT_PROB} -- only {have} graded "
+                       f"flash(es) on record, need {boardedge.MIN_FLASHES}")
 
         lines.append(f"\n  FLASH: {name} ({league}) {fl.get('stat_type')} "
                      f"{fl.get('line_score')} -> {flash_line}  "

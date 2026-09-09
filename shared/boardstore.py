@@ -75,7 +75,20 @@ CREATE TABLE IF NOT EXISTS board(
     -- over was takeable. Demons split into two unrelated populations on it --
     -- over-only demons hit 9.1% and both-sides demons 27.7% -- so the tier's
     -- headline rate described neither half of itself.
-    wager_sides   TEXT
+    wager_sides   TEXT,
+    -- The discounted line a flash sale offered, when one did. `is_promo` says
+    -- a discount EXISTED; it does not say what it was, and the difference is
+    -- everything: a flash is priced off the gap between `line` and this.
+    --
+    -- Without it there is no flash history at all, so the probability a flash
+    -- leg hits can never be measured and daily.py falls back to
+    -- FLASH_DEFAULT_PROB -- a hardcoded 0.75 that the reported EV is then
+    -- arithmetic on. On 2026-09-08 the Alcaraz tennis flash (23.5 -> 16.5) was
+    -- published at "+42% EV" derived entirely from that constant.
+    --
+    -- Flashes are rare and single-use, so the sample only ever grows by being
+    -- captured as it happens. Nothing recovers the ones already missed.
+    flash_line    REAL
 );
 -- Every lookup is by player and stat; the line then picks among the rows,
 -- which is why it is the third column rather than a separate index.
@@ -90,6 +103,7 @@ db.register(_SCHEMA)
 db.ensure_column("board", "player_id", "TEXT")
 db.ensure_column("board", "game_id", "TEXT")
 db.ensure_column("board", "wager_sides", "TEXT")
+db.ensure_column("board", "flash_line", "REAL")
 db.connect().execute(
     "CREATE INDEX IF NOT EXISTS ix_board_ids ON board(player_id, game_id)")
 
@@ -175,8 +189,29 @@ def _row_tuple(r: dict, source: str, ids: tuple = (None, None),
         r.get("status"), r.get("start_time"),
         1 if r.get("is_promo") else 0, source,
         time.time() if observed_ts is None else float(observed_ts),
-        ids[0], ids[1], _wager_sides(r),
+        ids[0], ids[1], _wager_sides(r), _flash_line(r),
     )
+
+
+def _flash_line(r: dict) -> float | None:
+    """The discounted line, or None when this row is not a flash.
+
+    Read defensively because a flash is exactly the row you cannot re-fetch:
+    the payload has carried the field as a number and as a string, and a value
+    equal to the ordinary line is not a discount at all.
+    """
+    raw = r.get("flash_sale_line_score")
+    if raw is None or raw == "":
+        return None
+    try:
+        flash = float(raw)
+    except (TypeError, ValueError):
+        return None
+    try:
+        base = float(r.get("line_score"))
+    except (TypeError, ValueError):
+        return flash
+    return None if flash == base else flash
 
 
 def _wager_sides(r: dict) -> str | None:
@@ -223,7 +258,7 @@ def upsert(rows, source: str = "live", observed_ts: float | None = None) -> int:
     con = _connect()
     with _write_lock:
         con.executemany(
-            """INSERT INTO board VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """INSERT INTO board VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                ON CONFLICT(projection_id) DO UPDATE SET
                  -- COALESCE like the ids below: a scrape whose payload omitted
                  -- the field must not erase what an earlier one recorded.
@@ -239,7 +274,13 @@ def upsert(rows, source: str = "live", observed_ts: float | None = None) -> int:
                  -- resolve (schedule not synced yet, resolver hiccup) must not
                  -- erase an id an earlier one established.
                  player_id=COALESCE(excluded.player_id, board.player_id),
-                 game_id=COALESCE(excluded.game_id, board.game_id)""",
+                 game_id=COALESCE(excluded.game_id, board.game_id),
+                 -- COALESCE for the same reason, and it matters more here:
+                 -- a flash is withdrawn when it sells out, so the very next
+                 -- scrape carries the ordinary line again. Overwriting would
+                 -- erase the discount minutes after seeing it, which is the
+                 -- only moment it was ever visible.
+                 flash_line=COALESCE(excluded.flash_line, board.flash_line)""",
             vals)
         con.commit()
     return len(vals)
