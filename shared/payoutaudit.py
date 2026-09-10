@@ -24,6 +24,11 @@ WHAT THE LADDER MEANS
 `ladder[0][0]` equals amount_to_win / amount_bet on all 59 entries, which is
 what pins the reading down.
 
+PrizePicks sends this ladder two ways. Newer entries carry the list of rungs
+above. Older ones carry a dict keyed by miss count with a bare multiplier:
+`{"0": 6.0, "1": 3.0}`. `_normalize_ladder` folds both into the list form, so
+everything below only ever sees `[[6.0], [3.0], ...]`.
+
 The rungs below the top are not consolation prizes for a LOST leg -- they are
 where a PUSHED leg lands you. A leg that ties the line is removed and the entry
 is re-priced as the smaller entry, so a 3-pick quoted at 6.0x pays 3.0x and
@@ -56,6 +61,38 @@ from shared import accountstore, db  # noqa: F401
 MIN_ENTRIES = 5
 
 
+def _normalize_ladder(raw) -> list[list[float]] | None:
+    """Fold PrizePicks' two payout-ladder encodings into one list-of-rungs form.
+
+    Newer entries store a list: `[[6.0], [3.0, 0, 0], [1.5, 0, 0]]`. Older ones
+    store a dict keyed by miss count with a bare multiplier: `{"0": 6.0,
+    "1": 3.0}`. Both mean the same thing -- rung i is the payout after i legs
+    are gone -- and every caller here was written for the list. Returns rungs as
+    `[[mult], ...]`, or None if nothing usable is present.
+    """
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except (ValueError, TypeError):
+            return None
+    if isinstance(raw, dict):
+        try:
+            raw = [v for _, v in sorted((int(k), v) for k, v in raw.items())]
+        except (ValueError, TypeError):
+            return None
+    if not isinstance(raw, list):
+        return None
+    out: list[list[float]] = []
+    for rung in raw:
+        if isinstance(rung, (list, tuple)):
+            out.append([float(x) for x in rung])
+        elif rung is None:
+            out.append([])
+        else:
+            out.append([float(rung)])
+    return out or None
+
+
 def quotes(include_protected: bool = False,
            include_promo: bool = False) -> list[dict]:
     """Every entry whose quoted multiplier can be recovered.
@@ -77,12 +114,7 @@ def quotes(include_protected: bool = False,
             continue
         if r["promo_tag"] and not include_promo:
             continue
-        ladder = None
-        if r["payout_ladder"]:
-            try:
-                ladder = json.loads(r["payout_ladder"])
-            except (ValueError, TypeError):
-                ladder = None
+        ladder = _normalize_ladder(r["payout_ladder"]) if r["payout_ladder"] else None
         quoted = None
         if ladder and ladder[0]:
             quoted = float(ladder[0][0])
@@ -268,9 +300,8 @@ def flex_corroboration() -> dict:
     multi = 0
     for r in con.execute(
             "SELECT payout_ladder FROM entries WHERE payout_ladder IS NOT NULL"):
-        try:
-            lad = json.loads(r["payout_ladder"])
-        except (ValueError, TypeError):
+        lad = _normalize_ladder(r["payout_ladder"])
+        if not lad:
             continue
         if any(sum(1 for v in sub if v) > 1 for sub in lad):
             multi += 1

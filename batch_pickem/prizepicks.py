@@ -23,7 +23,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from playwright.sync_api import BrowserContext, Page, sync_playwright
+from playwright.sync_api import (BrowserContext, Error as PlaywrightError, Page,
+                                 sync_playwright)
 
 APP_URL = "https://app.prizepicks.com/"
 API_BASE = "https://api.prizepicks.com"
@@ -148,19 +149,30 @@ class PrizePicksScraper:
         page = self.page
         last = ""
         for i in range(1, attempts + 1):
-            result = page.evaluate(
-                """async ([url, ms]) => {
-                    const ctl = new AbortController();
-                    const t = setTimeout(() => ctl.abort(), ms);
-                    try {
-                        const r = await fetch(url, {credentials: 'include', signal: ctl.signal});
-                        return {status: r.status, body: await r.text()};
-                    } catch (e) {
-                        return {status: -1, body: 'fetch error: ' + e};
-                    } finally { clearTimeout(t); }
-                }""",
-                [url, fetch_timeout_ms],
-            )
+            try:
+                result = page.evaluate(
+                    """async ([url, ms]) => {
+                        const ctl = new AbortController();
+                        const t = setTimeout(() => ctl.abort(), ms);
+                        try {
+                            const r = await fetch(url, {credentials: 'include', signal: ctl.signal});
+                            return {status: r.status, body: await r.text()};
+                        } catch (e) {
+                            return {status: -1, body: 'fetch error: ' + e};
+                        } finally { clearTimeout(t); }
+                    }""",
+                    [url, fetch_timeout_ms],
+                )
+            except PlaywrightError as e:
+                # The page navigated out from under the evaluate -- routine
+                # during an interactive sign-in, where pp_account.login() polls
+                # this in a loop while the user is clicking through the login
+                # flow. Raise the type every caller already treats as a
+                # transient miss rather than letting the raw Playwright error
+                # escape and kill the poll.
+                raise ScrapeError(
+                    f"page navigated during fetch for {url}: {str(e)[:100]}"
+                ) from e
             status = result["status"]
             if status == 200:
                 try:
