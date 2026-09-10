@@ -59,6 +59,28 @@ PLAYER_FIELDS = [
     "combo",
 ]
 
+# PrizePicks sends TWO name fields on a new_player and does not always fill the
+# one this parser was built on. `display_name` comes through as "" for a large
+# minority of players while `name` still carries "Sam Darnold" -- the same
+# record, one field populated and one blank.
+#
+# Nothing downstream survives that. Every consumer keys on
+# `player_display_name` (match.py, price_tiers.py, correlation.py,
+# settle_board.py, daily.py), so a blank name is a row that cannot be matched
+# to a book, cannot enter a play, and cannot be printed. It does not error --
+# it silently disappears, which is why it went unnoticed.
+#
+# Found 2026-09-09 from "why did Sam Darnold over 0.5 rush yards not show up":
+# it was scraped (goblin, under_or_over) and blanked here. That day 3,696 of
+# 23,329 rows were affected -- 15.8% of the board, 2,618 of them NFL, and
+# EVERY quarterback prop in the SEA/NE game. NFL is one of three leagues that
+# cost credits to price, so this was deleting a chunk of the best-covered
+# league from every report.
+#
+# All 3,696 had a usable `name`. Prefer display_name, fall back to name; a row
+# with neither keeps its None rather than inventing a label.
+NAME_FALLBACK_FIELD = "name"
+
 
 def _index_included(payload: dict[str, Any]) -> dict[tuple[str, str], dict]:
     return {
@@ -89,6 +111,9 @@ def normalize_page(payload: dict[str, Any], league_name: str) -> list[dict[str, 
         player_attrs = included.get(player_key, {}).get("attributes", {}) if player_key else {}
         for f in PLAYER_FIELDS:
             row[f"player_{f}"] = player_attrs.get(f)
+        if not str(row.get("player_display_name") or "").strip():
+            row["player_display_name"] = (
+                player_attrs.get(NAME_FALLBACK_FIELD) or None)
 
         # Convenience flags for downstream EV logic
         row["tier"] = attrs.get("odds_type") or "standard"
