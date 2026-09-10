@@ -49,6 +49,7 @@ const PAGES = [
   {href:"/coverage",     label:"Coverage"},
   {href:"/health",       label:"Health"},
   {href:"/ops",          label:"Ops"},
+  {href:"/docs",         label:"Docs"},
 ];
 
 function renderNav(){

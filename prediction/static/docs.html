@@ -1,0 +1,428 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Docs</title>
+<link rel="stylesheet" href="/static/app.css">
+<style>
+  /* Doc-specific: the rest of the app is dashboards, this one page is prose. */
+  .doc{max-width:760px}
+  .doc h2{font-size:14px;margin:22px 0 4px;letter-spacing:.03em}
+  .doc h3{font-size:13px;margin:16px 0 4px;color:var(--fg)}
+  .doc p{margin:6px 0}
+  .doc ul,.doc ol{margin:6px 0;padding-left:20px}
+  .doc li{margin:3px 0}
+  .doc code{background:var(--bg);border:1px solid var(--line);border-radius:4px;
+            padding:0 4px;font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace}
+  .doc dl{margin:6px 0}
+  .doc dt{font-weight:600;margin-top:8px}
+  .doc dd{margin:1px 0 0;color:var(--dim)}
+  .doc .f{display:block;background:var(--bg);border:1px solid var(--line);
+          border-radius:8px;padding:8px 10px;margin:6px 0;
+          font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace}
+  .doc table{margin:8px 0}
+  .doc td,.doc th{padding:5px 10px 5px 0}
+  .doc .toc a{display:inline-block;margin:2px 10px 2px 0;font-size:12px}
+  .doc .lead{color:var(--dim);font-size:13px}
+  .doc h2::before{content:"# ";color:var(--dim)}
+</style>
+<nav id="nav"></nav>
+<h1>Docs</h1>
+<div class="sub">what every page does, the maths behind the numbers, and how the pipeline fits together</div>
+
+<div class="doc">
+
+<div class="card toc">
+  <a href="#what">What this is</a>
+  <a href="#pages">The pages</a>
+  <a href="#rhythm">The daily rhythm</a>
+  <a href="#calc">The calculations</a>
+  <a href="#arch">Architecture</a>
+  <a href="#where">Where things run</a>
+  <a href="#wrong">When something's wrong</a>
+  <a href="#says">What the archive says today</a>
+</div>
+
+<div class="card" id="what">
+<h2>What this is</h2>
+<p>Three capabilities, one shared brain. Every one reduces to the same question
+&mdash; <em>what is this actually worth, and what is the market charging?</em>
+&mdash; so the probability machinery is shared and only the venue differs.</p>
+<ol>
+  <li><strong>PrizePicks pick'em batches</strong> &mdash; live and the focus of this UI.</li>
+  <li><strong>Kalshi</strong> prediction markets &mdash; price client built.</li>
+  <li><strong>DKEx / sportsbook exchange</strong> &mdash; in progress.</li>
+</ol>
+<p>Capability 1's pipeline: <strong>scrape the PrizePicks board</strong> &rarr;
+<strong>match each line to sharp sportsbook props and devig</strong> &rarr;
+<strong>score every leg</strong> &rarr; <strong>optimise full entries,
+correlation-aware</strong>. Everything else &mdash; the archive, the
+measurement layer, the dashboards &mdash; exists to answer whether those prices
+have been <em>right</em>.</p>
+<p class="lead">The system is designed to be sceptical of itself. It never says
+&ldquo;place this bet&rdquo; until a rule has backtested against the graded
+archive, and today every entry shape it can price loses money. That is the
+system working, not failing &mdash; see <a href="#says">What the archive says</a>.</p>
+</div>
+
+<div class="card" id="pages">
+<h2>The pages</h2>
+
+<h3>Slip</h3>
+<p>Live monitoring of a slip you are building in the PrizePicks app. The
+<strong>bridge</strong> (a browser extension &rarr; <code>127.0.0.1:8788</code>)
+captures whatever slip is on your screen; this page reads it once a second and
+prices each leg against the book consensus.</p>
+<ul>
+  <li>Each leg shows the no-vig probability of the side you picked, per book and
+    pooled, plus the age of the freshest quote behind it.</li>
+  <li>Opening a slip <strong>starts a live feed</strong> for that leg's sport,
+    so the next tick prices from memory instead of a snapshot. Swapping a
+    period leg for a full-game one on the same sport re-prices instantly.</li>
+  <li><strong>Fetch fresh book prices</strong> spends API credits to pull a
+    real-time refresh &mdash; use it right before you lock an entry, not while
+    browsing.</li>
+  <li>The <code>bar</code> figure is the per-leg probability each leg needs for
+    the whole entry to break even at the displayed multiplier.</li>
+</ul>
+
+<h3>Recommendations</h3>
+<p>A whole-board sweep &mdash; thousands of legs against the book consensus &mdash;
+run server-side and delivered as two things that must be read together:</p>
+<ul>
+  <li>The <strong>measured</strong> card: what actually happened across the
+    graded archive, by tier. Shown <em>first</em>, on purpose.</li>
+  <li>The <strong>candidates</strong>: the best single legs and the slips whose
+    breakeven multiplier the app is beating tonight.</li>
+</ul>
+<p>Only <strong>standard-tier, line-matched, multi-book</strong> legs are
+priced. Demon and goblin are excluded because their multiplier is not in the
+feed and EV is not computable (an early build priced three demon UNDERs at
++416% EV &mdash; every probability right, the multiplier fiction).</p>
+
+<h3>Performance</h3>
+<p>Money in, money out, over a window you choose with the range chips. Deposits,
+withdrawals, entries placed, entries won, realised ROI. The
+<strong>confidence band</strong> draws a 90% bootstrap interval to scale with
+the model's prediction and the observed ROI marked on the same axis &mdash; the
+point of the picture is the <em>width</em>: &ldquo;+22%&rdquo; reads as a fact,
+a 94-point-wide bar through it reads as what it actually is. The cumulative
+P&amp;L sparkline sits below.</p>
+
+<h3>Coverage</h3>
+<p>The PrizePicks board against the ParlayAPI market catalogue, from both
+directions:</p>
+<dl>
+  <dt>By league</dt><dd>what of <em>my</em> board can I price? league &rarr; stat &rarr; market</dd>
+  <dt>By sport</dt><dd>what do the <em>books</em> quote that I am not using? sport &rarr; market &rarr; stat</dd>
+</dl>
+<p>The second grows coverage: a market with nine books and 9,000 snapshots that
+nothing maps to is either an opportunity or a prop PrizePicks does not offer,
+and you cannot tell which without seeing it. The 08:00 coverage audit works
+this list automatically and commits its own mapping changes.</p>
+
+<h3>Health</h3>
+<p>Three questions in the order they fail, each invisible from the layer above:</p>
+<dl>
+  <dt>Running</dt><dd>per-job age and status. A scheduled task that silently stopped is the failure this whole layer exists for &mdash; nothing errors, the archive just quietly stops growing.</dd>
+  <dt>Working</dt><dd>failures, and runs killed mid-flight. An orphan run &mdash; started, never finished &mdash; is the only trace of a process that a reboot or a closed lid killed before it could fail.</dd>
+  <dt>Growing</dt><dd>row counts and freshness. A job can run, exit 0, and write nothing. Only the data disproves a green tick.</dd>
+</dl>
+<p><strong>Streams</strong> are judged on <em>silence</em> &mdash; a websocket
+that reconnected an hour ago and delivered nothing since looks identical to a
+healthy one in a run log. This panel reads the <code>quotes</code> table (the
+UI's own live-pricing feed, which only runs while a slip is on screen). It is
+<em>not</em> the archival collector &mdash; that one runs continuously into the
+event log and is checked by <code>run.doctor</code> instead.</p>
+<p>The page links to Datasette and Grafana using whatever hostname you reached
+it on.</p>
+
+<h3>Ops</h3>
+<p>Type an instruction; it runs unattended on the host, commits to
+<code>main</code>, and pushes. Nobody reviews it first. It comes in through the
+UI rather than over ntfy because a public topic cannot authenticate the
+sender, and free text with commit access needs a token behind it. Also restarts
+the agent daemon.</p>
+
+<h3>Explore &mdash; Datasette <span class="note">(separate app, port 8790)</span></h3>
+<p>Point-and-click over <code>board.db</code>: facet by tier, league or date,
+filter without SQL, permalink any query, export CSV/JSON. Every canned analysis
+from <code>run.query --examples</code> is there under <strong>Queries</strong>.
+<strong>Query the views, not the raw tables</strong> &mdash; <code>v_graded_legs</code>
+has the lookahead guard built in; a hand-written <code>board JOIN outcomes</code>
+silently includes lines priced during the game and inflates every number.</p>
+
+<h3>Grafana <span class="note">(separate app, port 3000)</span></h3>
+<p>The same data <em>over time</em>. Health is a snapshot; Grafana is the shape.
+Archive growth, freshness sawtooths with the watchdog threshold drawn on,
+job-duration drift, tier hit rates, coverage per slate. This is where a number
+that quietly stopped moving becomes obvious. Three dashboards: pipeline health,
+betting record, model quality.</p>
+</div>
+
+<div class="card" id="rhythm">
+<h2>The daily rhythm</h2>
+<p>All automatic. You do not run these. Central time.</p>
+<div class="wrap"><table>
+<tr><th>Time</th><th>Job</th><th>What it does</th></tr>
+<tr><td>00:05 +hourly</td><td>sample metrics</td><td>time-series sample of growth, freshness, failures</td></tr>
+<tr><td>03:00</td><td>compact events</td><td>gzips finished tick partitions (~14.5&times;)</td></tr>
+<tr><td>04:00</td><td>backup</td><td>verified copy of raw payloads, event log, database (no-ops until <code>backup_path</code> is set)</td></tr>
+<tr><td>08:00</td><td>coverage audit</td><td>studies mappings, tests, commits its own changes, pushes</td></tr>
+<tr><td>09:00</td><td>account batch</td><td>balances, entries, two ledger months, mine wagers</td></tr>
+<tr><td>10:00</td><td><strong>sync games</strong></td><td>MLB schedule &rarr; games + teams. Nothing links before this</td></tr>
+<tr><td>10:20</td><td><strong>settle outcomes</strong></td><td>final box scores &rarr; the actual stat values</td></tr>
+<tr><td>10:30</td><td><strong>digest</strong></td><td>the morning push to your phone &mdash; leads with whatever is wrong</td></tr>
+<tr><td>17:00</td><td><strong>daily scan</strong></td><td>scrape board &rarr; match against books &rarr; report &rarr; push</td></tr>
+<tr><td>17:10</td><td><strong>snapshot lines</strong></td><td>the book consensus, frozen. <strong>Must run pre-game</strong></td></tr>
+<tr><td>18:30</td><td>watchdog</td><td>alerts when the batch, settlement or account polling goes quiet</td></tr>
+</table></div>
+<p>Always-on services: the <strong>bridge</strong> (slip capture),
+<strong>UI</strong>, <strong>agent daemon</strong> (runs Ops instructions),
+<strong>stream collector</strong> (every quote into the event log),
+<strong>Datasette</strong>, <strong>Grafana</strong>.</p>
+<p><strong>The order is not stylistic.</strong> A board row scraped before
+<code>sync_games</code> stores with a null game and grades to nothing until a
+later scrape links it. <code>snapshot_lines</code> after first pitch stores
+<em>nothing</em>, silently, forever &mdash; <code>matched_latest.jsonl</code> is
+overwritten by the next run and the pre-game consensus is gone.</p>
+</div>
+
+<div class="card" id="calc">
+<h2>The calculations</h2>
+
+<h3>American odds &rarr; probability</h3>
+<span class="f">p = 100 / (odds + 100)      for +odds
+p = &minus;odds / (&minus;odds + 100)     for &minus;odds</span>
+<p>A two-sided price implies <code>p_over + p_under &gt; 1</code>. The excess is
+the book's margin (the <em>vig</em> / overround).</p>
+
+<h3>Devig &mdash; recovering the fair probability</h3>
+<dl>
+  <dt>multiplicative <span class="note">(default)</span></dt><dd>each side keeps its share of the total implied probability: <code>p_fair = p_raw / (p_over + p_under)</code>.</dd>
+  <dt>additive</dt><dd>subtract half the overround from each side.</dd>
+  <dt>power</dt><dd>solve for exponent <em>k</em> so <code>p_over^k + p_under^k = 1</code>; accounts for favourite&ndash;longshot bias, best on lopsided lines.</dd>
+</dl>
+<p>The devig is a probability <strong>at its own line</strong>. Against a
+different rung it is not a probability at all, which is why a leg the book did
+not price at PrizePicks' number (<code>line_match = 0</code>) cannot be used.</p>
+
+<h3>Consensus</h3>
+<p>Multiple books, one number: the fair probabilities are pooled (median) across
+books that quoted both sides. One book is a quote, not a consensus &mdash;
+dispersion is undefined for a single source, so single-book legs are flagged,
+not priced.</p>
+
+<h3>Expected value</h3>
+<span class="f">EV = p &times; M &minus; 1</span>
+<p>where <em>M</em> is the total-return multiplier (a 3-pick at 6.0&times;
+returns $60 on a $10 entry). An <em>M</em> that is 7% high moves every
+recommendation 7 points in the flattering direction, all at once, silently
+&mdash; which is why the payout table is audited.</p>
+<p>For <strong>flex</strong> entries (partial payouts), the distribution over
+&ldquo;number of legs correct&rdquo; is Poisson-binomial, computed exactly with
+an O(n&sup2;) DP. Under independence that is the pmf; a pairwise-correlation
+adjustment can be supplied.</p>
+<p><strong>The per-leg bar for a 3-pick is 55.03%, not 50%.</strong> Three coin
+flips at 6.0&times; return 0.75. A &ldquo;fair&rdquo; standard line is a coin
+flip by design, so the standard board is structurally &minus;25% before any
+edge.</p>
+
+<h3>Payout multipliers</h3>
+<div class="wrap"><table>
+<tr><th>Legs</th><td>1</td><td>2</td><td>3</td><td>4</td><td>5</td><td>6</td></tr>
+<tr><th>POWER_MULT</th><td>1.5&times;</td><td>3.0&times;</td><td>6.0&times;</td><td>10&times;</td><td>20&times;</td><td>37.5&times;</td></tr>
+</table></div>
+<p>Measured from the API's own <code>payouts</code> field on placed wagers, not
+from screenshots. Rung 1 is not an entry you can place &mdash; it is what a
+larger entry becomes after legs void, and it <em>pays</em> rather than
+refunding. PrizePicks sends the ladder two ways (a list of rungs, or a dict
+keyed by miss count); both are normalised to one shape before use.</p>
+<p><strong>Current audit finding:</strong> the priced table runs
+<strong>optimistic</strong> &mdash; about +3.7% on EV overall, +6.1% on
+3-picks &mdash; measured against the multipliers actually quoted to this
+account. Conservative is survivable; optimistic is how a losing board looks
+playable, so only that direction warns.</p>
+
+<h3>Correlation</h3>
+<p>Real legs are not independent &mdash; same-game overs move together. The
+recommender measures same-game joint hit rates from season game logs (MLB via
+<code>statsapi</code>; WNBA, tennis and Dota2 have their own free-data
+providers; other leagues are treated as independent).</p>
+<ul>
+  <li>Estimates are <strong>shrunk toward independence</strong> (k = 30
+    pseudo-games) to resist small-sample flukes.</li>
+  <li>The joint is <strong>capped at min(p<sub>A</sub>, p<sub>B</sub>)</strong>.</li>
+  <li>PrizePicks reduces the payout for a same-game lineup by a hidden amount,
+    so every correlated entry prints its <strong>breakeven multiplier</strong>:
+    if the app shows a payout &ge; breakeven the entry is +EV at our
+    probabilities; if below, pass. Their hidden adjustment becomes a checkable
+    number.</li>
+</ul>
+<p>The entry optimiser then picks a set of entries that <strong>share no
+players at all</strong> &mdash; overlapping entries lose together when the
+shared leg misses, so stacking them multiplies exposure while looking like
+diversification.</p>
+
+<h3>Tier baselines</h3>
+<dl>
+  <dt>standard &rarr; vs 50%</dt><dd>a standard line is meant to be a coin flip and the payout assumes it.</dd>
+  <dt>goblin &rarr; vs 0.732</dt><dd><code>IMPLIED_GOBLIN_PROB</code>, derived from house-edge algebra, never observed. A deviation means either goblins are mispriced or that constant is wrong &mdash; the EV table settles it by inverting the <em>measured</em> rate.</dd>
+  <dt>demon &rarr; no baseline</dt><dd>its multiplier varies per projection and is not in the feed (<code>adjusted_odds</code> is a boolean flag). A constant there would read like a measurement and be nothing of the kind.</dd>
+</dl>
+
+<h3>Sample size is counted in games, not legs</h3>
+<p>Nine hitters in one low-scoring game miss together. 112 legs from a single
+game is one observation wearing a large <em>n</em>, and a z-score computed over
+it invents confidence out of correlation &mdash; wrong in the direction that
+manufactures findings. Book calibration needs 30+ distinct games before it will
+judge, and says so when it has fewer.</p>
+
+<h3>What cannot be priced</h3>
+<ul>
+  <li><strong>demon and goblin</strong> &mdash; multiplier unknown.</li>
+  <li><strong>single-book quotes</strong> &mdash; a quote, not a consensus.</li>
+  <li><strong>lines the book did not price</strong> (<code>line_match = 0</code>).</li>
+  <li><strong>one-sided quotes</strong> &mdash; cannot be devigged.</li>
+</ul>
+</div>
+
+<div class="card" id="arch">
+<h2>Architecture</h2>
+
+<h3>The two rules everything rests on</h3>
+<dl>
+  <dt>Store the value, never the verdict</dt>
+  <dd>An <code>outcomes</code> row holds <code>Busch, hits, 1</code> &mdash; not
+    <code>won</code>. Store the value and every line grades retroactively: both
+    sides, every rung, demon and goblin tiers, any rule invented later. Store a
+    verdict and the information is gone.</dd>
+  <dt>Resolve identity once, on write</dt>
+  <dd><code>identity.py</code> maps <em>(source, its key) &rarr; an internal
+    id</em> at write time, so every read joins on a key that is exact by
+    construction. It <strong>refuses rather than guesses</strong>: two known
+    players, names match, team does not separate them &rarr; returns
+    <code>None</code> and files both candidates in <code>identity_conflicts</code>.
+    A wrong link is permanent and invisible; a missing one you can see and
+    repair.</dd>
+</dl>
+
+<h3>Point-in-time discipline</h3>
+<p>Every store takes an <code>observed_ts</code> &mdash; when the data was
+<em>seen</em>, not when it was filed. The join that matters:</p>
+<span class="f">WHERE b.updated &lt; CAST(strftime('%s', g.commence_time) AS REAL)</span>
+<p>A board row refreshed <em>during</em> a game is priced against an outcome
+that already happened. Include it and the model looks brilliant in testing and
+loses money live, with the arithmetic correct the whole way.
+<code>v_graded_legs</code> carries this clause so you cannot forget it. (The
+<code>CAST</code> is load-bearing &mdash; <code>b.updated</code> is REAL and
+<code>strftime</code> returns TEXT, so without it the comparison is silently
+false for every row.)</p>
+
+<h3>The stores</h3>
+<dl>
+  <dt>boardstore</dt><dd>the PrizePicks board, carrying identity ids. A ~36-hour cache, not history.</dd>
+  <dt>linestore</dt><dd>closing book lines, <strong>frozen at first pitch</strong> &mdash; it refuses a quote timestamped after its game started.</dd>
+  <dt>outcomestore</dt><dd>what actually happened: the value, never a verdict.</dd>
+  <dt>quotestore</dt><dd><code>quotes</code> = current state, one row per (player, market, line, book), upserted. Every price change overwrites the one before it. Feeds live slip pricing.</dd>
+  <dt>eventlog</dt><dd>append-only tick history, gzipped Hive-partitioned JSONL (<code>date=&hellip;/venue=&hellip;/</code>). Gigabytes, not megabytes. SQLite cannot open it; DuckDB reads it in place.</dd>
+</dl>
+
+<h3>Two streaming systems &mdash; do not confuse them</h3>
+<div class="wrap"><table>
+<tr><th></th><th>archival collector</th><th>UI live feed</th></tr>
+<tr><td>process</td><td><code>run.stream</code> (always on)</td><td>inside the UI, per-slip</td></tr>
+<tr><td>purpose</td><td>permanent tick history for backtests</td><td>price your active slip</td></tr>
+<tr><td>writes to</td><td><code>data/events/*.jsonl</code></td><td><code>quotes</code> table</td></tr>
+<tr><td>runs when</td><td>continuously, ~20&ndash;25 sports</td><td>only while a slip is on screen</td></tr>
+<tr><td>shown in Health &rarr; Streams</td><td>no</td><td>yes</td></tr>
+</table></div>
+<p>The collector captures <strong>every source unfiltered</strong> &mdash;
+sportsbooks, prediction markets, and the DFS books (PrizePicks, Sleeper)
+included. Filtering PrizePicks out is a <em>pricing</em> decision (valuing a
+PrizePicks line against itself is circular); applying it on the capture path
+would throw away the other half of every future backtest. The PrizePicks line
+at 18:42 is exactly what the book price at 18:42 has to be compared against.</p>
+
+<h3>board.db vs the event log</h3>
+<p><code>board.db</code> is current state, measured in megabytes, and is
+<em>derived</em> &mdash; <code>run.backfill</code> rebuilds games, boards and
+outcomes from <code>data/raw</code>. The event log is append-only ticks,
+measured in gigabytes, and is <strong>write-once-or-lose-forever</strong>:
+ParlayAPI sells no player-prop tick history at any price, so an hour not
+captured never existed. <code>data/raw</code> and the event log are the only
+irreplaceable things here.</p>
+
+<h3>The measurement pipeline</h3>
+<span class="f">10:00  sync_games       schedule    &rarr; games + teams
+17:00  daily (scan)     scrape      &rarr; board rows + matched_latest.jsonl
+17:10  snapshot_lines   matched     &rarr; closing_lines   (pre-game only)
+10:20  settle_outcomes  box scores  &rarr; outcomes         (next morning)
+ &mdash;    measure          all of it   &rarr; hit rates, calibration, EV</span>
+<p>Games come from the MLB schedule and nothing else, because a board row names
+the opponent but not the venue &mdash; <code>TB</code> vs <code>NYM</code> reads
+identically whoever is hosting &mdash; and a game built from that has a 50/50
+orientation that becomes a duplicate the moment the real schedule arrives the
+other way round.</p>
+</div>
+
+<div class="card" id="where">
+<h2>Where things run</h2>
+<div class="wrap"><table>
+<tr><th>Port</th><th>Service</th><th>Task</th></tr>
+<tr><td>8788</td><td>slip-capture bridge</td><td>algo - bridge</td></tr>
+<tr><td>8789</td><td>this UI</td><td>algo - ui</td></tr>
+<tr><td>8790</td><td>Datasette</td><td>algo - explore</td></tr>
+<tr><td>3000</td><td>Grafana</td><td>algo - dashboards</td></tr>
+<tr><td>&mdash;</td><td>agent daemon (Ops)</td><td>algo - agent daemon</td></tr>
+<tr><td>&mdash;</td><td>stream collector</td><td>algo - stream</td></tr>
+</table></div>
+<p>All bound to loopback. From a phone, one hostname and one certificate via
+<code>tailscale serve</code>:</p>
+<span class="f">https://&lt;box&gt;.ts.net/           the UI
+https://&lt;box&gt;.ts.net/explore    Datasette
+https://&lt;box&gt;.ts.net/grafana    Grafana</span>
+<p>The UI runs with <code>--auth</code>: even on loopback a device must pair
+once with a token (open <code>/pair</code> on the box for the QR). Datasette and
+Grafana ship no auth of their own &mdash; the tailnet <em>is</em> the boundary.</p>
+<p><strong>No password exists anywhere in this project.</strong> The scraper
+reuses a Chrome profile you signed into once; the profile is the credential.
+Never put a PrizePicks password in a config file.</p>
+</div>
+
+<div class="card" id="wrong">
+<h2>When something's wrong</h2>
+<span class="f">python -m run.doctor              # preflight checks, each with its own fix
+python -m run.watchdog --dry-run  # what has gone quiet
+python -m run.query --example failures
+python -m run.query --example orphans   # jobs killed mid-run</span>
+<p><strong>doctor first, always.</strong> <code>FAIL</code> blocks the pipeline;
+<code>WARN</code> means degraded. Every failure prints what to do.</p>
+<dl>
+  <dt>Board went stale</dt><dd>the scrape failed; the report is on yesterday's lines. Self-heals at the next 17:00 run. If it persists two days: <code>python -m batch_pickem.scrape --league MLB</code> and watch the Chrome window &mdash; a login page means the profile lost its session, sign in by hand.</dd>
+  <dt>A job stopped</dt><dd><code>run.query --example job_health</code>. <code>LATE</code> means it has not run &mdash; check Task Scheduler and that the box is not sleeping.</dd>
+  <dt>Rebuild from scratch</dt><dd><code>python -m run.backfill</code> &mdash; rebuilds from <code>data/raw</code>. Safe to re-run.</dd>
+</dl>
+</div>
+
+<div class="card" id="says">
+<h2>What the archive says today</h2>
+<span class="f">standard   ~50% over    (a coin flip, within noise)
+goblin     ~66% over    (well below the ~73% the payout implies)
+demon      ~19% over    (multiplier not in the feed)
+
+2-pick standard      breakeven ~4.0x   pays 3.0x
+3-pick standard      breakeven ~8.1x   pays 6.0x
+3-pick + 1 goblin    breakeven ~6.1x   pays 3.5x</span>
+<p>Every entry shape currently loses, roughly &minus;26% to &minus;43%. That is
+not a bug &mdash; it is the system working. The point of the archive is to find
+where that is <em>wrong</em>, and a handful of slates is not enough to know.</p>
+<p><strong>Alerts are off</strong> and refuse to turn themselves on. A rule that
+says &ldquo;place this bet&rdquo; must first replay against the graded archive
+and clear the 55.03% a 3-pick needs, over both a leg count <em>and</em> a game
+count. Re-run <code>python -m run.alerts --check</code> every few weeks &mdash;
+it will eventually say a rule is ready, or show you it never becomes ready.
+Both are useful answers.</p>
+</div>
+
+</div>
+<script src="/static/shell.js"></script>
