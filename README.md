@@ -245,7 +245,7 @@ three-section report saved to `data/reports/daily_<date>.txt`:
 ## Remote access over Tailscale — **working, over HTTPS**
 
 The pick'em UI is reachable from the phone anywhere, not just at home, at
-<https://desktop-p53n379.tail16be59.ts.net>. `tailscale serve` terminates TLS
+<https://mattspc.tail16be59.ts.net>. `tailscale serve` terminates TLS
 on the tailnet and proxies to `127.0.0.1:8789`, so the UI binds loopback again:
 the LAN cannot reach the port at all, and the token no longer rides over plain
 HTTP. Verified: an unauthenticated GET at that URL gets a 401.

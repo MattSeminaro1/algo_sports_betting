@@ -28,7 +28,7 @@ $User = "$env:USERDOMAIN\$env:USERNAME"
 # would switch off on the one path that is remotely reachable.
 # Requires `tailscale serve --bg 8789` once; it persists across reboots.
 $Bind  = "127.0.0.1"
-$TsUrl = "https://desktop-p53n379.tail16be59.ts.net"
+$TsUrl = "https://mattspc.tail16be59.ts.net"
 
 # NO COLONS IN TASK NAMES. Task Scheduler treats ':' as a namespace separator
 # and rejects the name with a bare "The parameter is incorrect" -- which says

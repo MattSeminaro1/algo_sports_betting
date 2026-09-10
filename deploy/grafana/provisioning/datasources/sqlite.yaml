@@ -19,7 +19,7 @@ datasources:
     jsonData:
       # Absolute, because Grafana runs as a service with its own working
       # directory and a relative path would resolve somewhere surprising.
-      path: C:\algo_sports_betting\data\board.db
+      path: C:\Users\matts\algo_sports_betting\data\board.db
       # Never let a dashboard panel wedge the box. Same ceiling Datasette and
       # the retired UI query box used.
       timeoutSeconds: 8

@@ -17,5 +17,5 @@ providers:
     updateIntervalSeconds: 30
     allowUiUpdates: true
     options:
-      path: C:\algo_sports_betting\deploy\grafana\dashboards
+      path: C:\Users\matts\algo_sports_betting\deploy\grafana\dashboards
       foldersFromFilesStructure: false
