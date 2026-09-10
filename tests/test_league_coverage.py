@@ -378,7 +378,7 @@ class TestUnpriceableLeaguesAreRecorded:
         assert "2026-09-06" in why, f"{league} reason was not re-probed"
         assert "consensus" in why.lower()
 
-    @pytest.mark.parametrize("league", ["KBO", "NPB", "LoL", "VAL", "MLBLIVE"])
+    @pytest.mark.parametrize("league", ["KBO", "NPB", "LOL", "VAL", "MLBLIVE"])
     def test_leagues_absent_from_todays_packet_keep_their_older_reason(
             self, league):
         """The other half of the rule above, and the more important half.
@@ -962,7 +962,7 @@ class TestTheEighthOfSeptemberAuditGrewNothingUnpriceable:
         assert "consensus" in why.lower()
 
     @pytest.mark.parametrize("league", [
-        "EPL", "UFC", "KBO", "NPB", "LoL", "VAL", "MLBLIVE"])
+        "EPL", "UFC", "KBO", "NPB", "LOL", "VAL", "MLBLIVE"])
     def test_leagues_absent_from_todays_packet_are_not_restamped(self, league):
         """EPL and UFC were in the 2026-09-06 packet and are NOT in today's --
         no board rows, so no candidate sports, so nothing about them was
@@ -985,3 +985,167 @@ class TestMappingContract:
     def test_a_missing_stat_is_none_not_an_error(self):
         assert map_stat_for("CFB", "Quidditch Points") is None
         assert map_stat_for("CFB", None) is None
+
+
+class TestNFLStatsAddedToTheBoardOnTheTenth:
+    """Five stats new to the NFL board since the 2026-09-08 packet.
+
+    Four have no candidate market of any shape in today's packet. The fifth,
+    Tackles+Ast, has a near miss -- player_tackles_and_assists, 1,357
+    snapshots -- that fails on two independent grounds: it does not normalise,
+    so index_props drops it before this map is ever read, and its only book is
+    sleeper, a DFS flat-payout app _usable() excludes as circular.
+    """
+
+    @pytest.mark.parametrize("stat", [
+        "Completion Percentage", "Completions in First 10 Pass Attempts",
+        "Rush Yards Per Carry", "Rush Yards in First 5 Attempts"])
+    def test_stats_with_no_candidate_market_at_all(self, stat):
+        assert stat.lower() in NFL_MAP
+        assert map_stat_for("NFL", stat) is None
+
+    def test_tackles_and_ast_has_a_near_miss_that_still_fails(self):
+        assert "tackles+ast" in NFL_MAP
+        assert map_stat_for("NFL", "Tackles+Ast") is None
+        assert normalize_market("player_tackles_and_assists", 50.5) is None
+        assert "sleeper" not in CONSENSUS_BOOKS
+
+    def test_the_new_nones_added_no_market_to_the_request_list(self):
+        assert markets_for("NFL") == [
+            "player_kicking_points", "player_pass_attempts",
+            "player_pass_completions", "player_pass_interceptions",
+            "player_pass_tds", "player_pass_yds", "player_reception_yds",
+            "player_receptions", "player_rush_attempts", "player_rush_yds",
+            "player_sacks"]
+
+
+class TestTTIsTheOddEvenParityTrapOnAConsensusBook:
+    """TT's first appearance in a packet, 2026-09-10.
+
+    table_tennis's only canonical market is player_points, labelled "Odd/Even
+    Total Points" -- and for the first time in this file's history that market
+    sits on an actual CONSENSUS_BOOKS member, bovada. Every earlier appearance
+    of this trap (recorded under TENNIS) was on a non-consensus book, so the
+    rejection could ride on the books alone. Here it cannot: bovada is real,
+    so what rejects the market is rule 2 -- Odd/Even is a parity market, not
+    an over/under, and there is nothing to devig regardless of who quotes it.
+    """
+
+    def test_it_would_pass_the_namespace_and_the_book_test(self):
+        assert normalize_market("player_points", 50.5) == "player_points"
+        assert "bovada" in CONSENSUS_BOOKS
+
+    def test_tt_stays_unconfigured_on_market_shape_not_the_book(self):
+        assert "TT" in NO_BOOK_REFERENCE
+        assert "TT" not in LEAGUES
+        assert "odd/even" in NO_BOOK_REFERENCE["TT"].lower()
+        assert map_stat_for("TT", "Total Points") is None
+        assert map_stat_for("TT", "1st Game Total Points") is None
+        assert markets_for("TT") == []
+
+    def test_the_basketball_points_key_that_legitimately_owns_the_name_stays_untouched(self):
+        """The same key, player_points, prices real basketball elsewhere in
+        this file -- the collision must not scare anyone into unmapping it."""
+        assert map_stat_for("NBA", "Points") == "player_points"
+
+
+class TestLOLKeyWasUnreachableUnderTheOldCasing:
+    """Renamed from "LoL" 2026-09-10 -- the identical bug run/stream.py fixed
+    in STREAM_SPORT_KEY on 2026-09-07, one file over.
+
+    base_league() upper-cases the board league name before any lookup reaches
+    this module, so every caller that read NO_BOOK_REFERENCE with the board's
+    own casing was doing NO_BOOK_REFERENCE.get("LOL") and missing a dict that
+    had the reason filed under "LoL" the whole time. The record existed and
+    nothing could read it -- the same silent-miss shape as a feed-namespace
+    mapping error, just in the league name instead of the market key.
+    """
+
+    def test_the_old_mixed_case_key_is_gone(self):
+        assert "LoL" not in NO_BOOK_REFERENCE
+
+    def test_the_board_casing_is_now_reachable(self):
+        assert "LOL" in NO_BOOK_REFERENCE
+        assert NO_BOOK_REFERENCE["LOL"]
+        assert "consensus" in NO_BOOK_REFERENCE["LOL"].lower()
+
+    def test_lol_stays_unconfigured(self):
+        assert "LOL" not in LEAGUES
+        assert map_stat_for("LOL", "MAPS 1-3 Kills") is None
+        assert map_stat_for("LOL", "MAPS 1-3 Kills (Combo)") is None
+        assert markets_for("LOL") == []
+
+    def test_the_composite_stat_would_also_fail_rule_one(self):
+        """MAPS 1-3 Kills (Combo) sums two players' kills -- the same
+        multi-player objection that keeps MLB's combined-pitcher-strikeouts
+        stat unmapped, independent of the book question."""
+        assert map_stat_for("LOL", "MAPS 1-3 Kills (Combo)") is None
+
+
+class TestTheTenthOfSeptemberAuditGrewNothingUnpriceable:
+    """Same guard as the 2026-09-04/06/08 blocks, re-armed for today.
+
+    Everything changed on 2026-09-10 was a None, a NO_BOOK_REFERENCE entry for
+    a league that was never configured, a comment, or a rename of an
+    unreachable dict key to a reachable one. So every configured league must
+    request exactly the markets it requested before.
+    """
+
+    def test_mlb_nfl_and_cfb_request_lists_are_byte_identical(self):
+        assert markets_for("CFB") == [
+            "player_kicking_points", "player_pass_completions",
+            "player_pass_tds", "player_pass_yds", "player_reception_yds",
+            "player_receptions", "player_rush_yds"]
+        assert markets_for("NFL") == [
+            "player_kicking_points", "player_pass_attempts",
+            "player_pass_completions", "player_pass_interceptions",
+            "player_pass_tds", "player_pass_yds", "player_reception_yds",
+            "player_receptions", "player_rush_attempts", "player_rush_yds",
+            "player_sacks"]
+        assert markets_for("MLB") == sorted({m for m in MLB_MAP.values() if m})
+        assert markets_for("WORLD CUP") == [
+            "player_assists", "player_shots", "player_shots_on_target"]
+
+    def test_no_league_moved_between_the_two_piles(self):
+        assert not (set(LEAGUES) & set(NO_BOOK_REFERENCE))
+        assert set(LEAGUES) == {"MLB", "WNBA", "WORLD CUP", "NFL", "NBA",
+                                "NHL", "CFB"}
+
+    def test_every_unmapped_stat_in_a_configured_league_is_on_the_record(self):
+        """All five stats the 2026-09-10 packet added to the NFL board's
+        unmapped pile are now explicit Nones. CFB's unmapped list that day had
+        no stat that was not already on record."""
+        stats = ["Tackles+Ast", "Completion Percentage",
+                 "Completions in First 10 Pass Attempts",
+                 "Rush Yards Per Carry", "Rush Yards in First 5 Attempts"]
+        for stat in stats:
+            assert stat.lower() in NFL_MAP, (
+                f"NFL {stat!r} is unmapped on the board and absent from the "
+                f"map -- rejected stats must be explicit Nones")
+            assert map_stat_for("NFL", stat) is None
+
+    @pytest.mark.parametrize("league", ["SOCCER", "CS2", "TENNIS", "FIBA"])
+    def test_the_leagues_in_todays_packet_carry_todays_date(self, league):
+        """The four previously-rejected leagues the 2026-09-10 packet
+        returned candidate sports for, each with today's re-probe appended to
+        its older text rather than replacing it."""
+        why = NO_BOOK_REFERENCE[league]
+        assert "2026-09-10" in why, f"{league} reason was not re-probed"
+        assert "consensus" in why.lower()
+
+    @pytest.mark.parametrize("league", [
+        "EPL", "UFC", "KBO", "NPB", "VAL", "MLBLIVE", "DARTS"])
+    def test_leagues_absent_from_todays_packet_are_not_restamped(self, league):
+        """No board rows for these on 2026-09-10, so no candidate sports, so
+        nothing about them was checked -- restamping would claim work that
+        was not done."""
+        why = NO_BOOK_REFERENCE[league]
+        assert why
+        assert "2026-09-10" not in why
+
+    def test_tt_and_lol_are_new_or_renamed_not_restamped_elsewhere(self):
+        """TT is a first appearance and LOL is a same-day rename, so both
+        legitimately carry today's date -- unlike the leagues in the test
+        above, there is no earlier entry they could be accused of overwriting."""
+        assert "2026-09-10" in NO_BOOK_REFERENCE["TT"]
+        assert "2026-09-10" in NO_BOOK_REFERENCE["LOL"]
