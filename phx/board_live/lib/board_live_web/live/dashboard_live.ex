@@ -13,7 +13,7 @@ defmodule BoardLiveWeb.DashboardLive do
 
   @impl true
   def mount(_params, _session, socket) do
-    if connected?(socket), do: Phoenix.PubSub.subscribe(BoardLive.PubSub, BoardLive.Ticker.topic())
+    if connected?(socket), do: Phoenix.PubSub.subscribe(BoardLive.PubSub, BoardLive.Replay.topic())
 
     {:ok,
      socket
@@ -39,9 +39,10 @@ defmodule BoardLiveWeb.DashboardLive do
     <div class="mx-auto max-w-4xl p-6">
       <h1 class="text-2xl font-bold mb-1">Board Live</h1>
       <p class="text-sm text-gray-500 mb-4">
-        Phase 1 scaffold -- the rows below come from an in-process fake ticker,
-        not ParlayAPI or PrizePicks yet. Proves the GenServer -> PubSub -> LiveView
-        wire before any real feed is plugged in.
+        Rows below are REAL captured ParlayAPI quotes (player, market, line,
+        both-sides odds), replayed from data/events at one/sec -- not the
+        live socket itself. See the Docs tab for why it's a replay and not a
+        live connection yet.
       </p>
 
       <div class="flex gap-1 border-b mb-4 flex-wrap">
@@ -60,6 +61,7 @@ defmodule BoardLiveWeb.DashboardLive do
               <th class="py-1 pr-3">Player</th>
               <th class="py-1 pr-3">Market</th>
               <th class="py-1 pr-3">Line</th>
+              <th class="py-1 pr-3">Odds (O/U)</th>
               <th class="py-1 pr-3">Book</th>
               <th class="py-1 pr-3">At</th>
             </tr>
@@ -69,6 +71,9 @@ defmodule BoardLiveWeb.DashboardLive do
               <td class="py-1 pr-3">{r.player}</td>
               <td class="py-1 pr-3">{r.market}</td>
               <td class="py-1 pr-3">{r.line}</td>
+              <td class="py-1 pr-3 font-mono">
+                {format_odds(r.over_american)} / {format_odds(r.under_american)}
+              </td>
               <td class="py-1 pr-3">{r.book}</td>
               <td class="py-1 pr-3 text-gray-400">{Calendar.strftime(r.at, "%H:%M:%S")}</td>
             </tr>
@@ -125,8 +130,12 @@ defmodule BoardLiveWeb.DashboardLive do
         <tbody>
           <tr class="border-b border-gray-100">
             <td class="py-1 pr-3">Live Board</td>
-            <td class="py-1 pr-3 text-green-600">live (fake data)</td>
-            <td class="py-1 pr-3">BoardLive.Ticker stub -- real ParlayAPI GenServer is phase 2</td>
+            <td class="py-1 pr-3 text-green-600">real data, replayed</td>
+            <td class="py-1 pr-3">
+              BoardLive.Replay reads real captured quotes from data/events;
+              falls back to BoardLive.Ticker's synthetic data if none found.
+              The actual live ParlayAPI socket is still phase 2 -- see below.
+            </td>
           </tr>
           <tr class="border-b border-gray-100">
             <td class="py-1 pr-3">Matched Props</td>
@@ -151,16 +160,28 @@ defmodule BoardLiveWeb.DashboardLive do
         </tbody>
       </table>
 
-      <h2 class="text-lg font-semibold">Currently blocked</h2>
+      <h2 class="text-lg font-semibold">Decided without waiting: replay, not the live socket</h2>
       <p>
-        The real ParlayAPI GenServer (phase 2) is not connected yet. ParlayAPI
-        allows one subscription per (API key, sport) -- run/stream.py measured
-        a second collector on the same key knocking the production
-        <code>algo - stream</code> service off its own subscriptions (2026-09-07:
-        seven sports falsely reported as capturing nothing). Wiring the real
-        feed needs either a second API key, a sport `algo - stream` isn't
-        currently holding, or building against a replayed recording of already
-        -captured frames instead of the live socket.
+        The real ParlayAPI GenServer (a live websocket connection, phase 2)
+        is deliberately still not connected. ParlayAPI allows one
+        subscription per (API key, sport) -- run/stream.py measured a second
+        collector on the same key knocking the production
+        <code>algo - stream</code> service off its own subscriptions
+        (2026-09-07: seven sports falsely reported as capturing nothing).
+        <code>data/events/date=2026-09-11/venue=parlayapi/events.jsonl</code>
+        was 7.1GB and still growing when this was written, which is that
+        service actively capturing right now -- so touching the live socket
+        with the same key stays a decision for whoever holds it, not
+        something to default into while unsupervised.
+      </p>
+      <p>
+        Reading the file that collector already wrote is a different thing
+        entirely: read-only, no socket, no key, no way to contend for the
+        subscription. <code>BoardLive.Replay</code> does that instead --
+        real player/market/line/odds, replayed from a genuine capture
+        rather than invented. It's a real gap that the Live Board still
+        isn't the live socket, not something to gloss over; it's the piece
+        that stays open until the API key question gets an answer.
       </p>
 
       <h2 class="text-lg font-semibold">What stays Python, on purpose</h2>
@@ -182,6 +203,12 @@ defmodule BoardLiveWeb.DashboardLive do
     </div>
     """
   end
+
+  # American odds are conventionally shown with an explicit sign on the
+  # positive side ("+120", never bare "120") so O/U can't be misread as two
+  # negative numbers when one side is plus money.
+  defp format_odds(n) when n > 0, do: "+#{n}"
+  defp format_odds(n), do: "#{n}"
 
   defp tab_button(assigns) do
     ~H"""

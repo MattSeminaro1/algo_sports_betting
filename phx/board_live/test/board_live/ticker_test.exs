@@ -56,4 +56,22 @@ defmodule BoardLive.TickerTest do
       assert line != trunc(line), "#{market} line #{line} is a whole number, not a half-point"
     end
   end
+
+  test "odds are always legal American prices on both sides" do
+    for i <- 1..500 do
+      %{over_american: over, under_american: under} = BoardLive.Ticker.random_quote(i)
+
+      for odds <- [over, under] do
+        assert is_integer(odds)
+        # American odds have no value strictly between -100 and 100 --
+        # that dead zone isn't a price anything can quote.
+        assert odds <= -100 or odds >= 100, "#{odds} is not a legal American price"
+      end
+
+      # A real two-way player prop is vig'd both ways -- plus money on both
+      # sides would be the book giving away free EV, which doesn't happen.
+      refute over > 0 and under > 0,
+             "over #{over} and under #{under} can't both be plus money"
+    end
+  end
 end

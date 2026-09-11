@@ -1,0 +1,111 @@
+defmodule BoardLive.ReplayTest do
+  @moduledoc """
+  Tests the pure filtering/mapping logic against fixed example payloads
+  pulled verbatim from the real event log (data/events/.../events.jsonl) when
+  this module was written -- not by reading the live, actively-growing file
+  at test time, which would make the suite flaky and slow for no reason the
+  logic itself needs. Same split as batch_pickem/match.py: pure stages get
+  unit tests, the live orchestration (the file scan) doesn't need its own.
+  """
+  use ExUnit.Case, async: true
+
+  # A real two-sided player prop -- this is exactly the shape that should
+  # end up on the Live Board.
+  @two_sided_prop %{
+    "venue" => "parlayapi",
+    "kind" => "quote",
+    "payload" => %{
+      "book" => "prophetx",
+      "player" => "Miguel Vargas",
+      "market" => "player_home_runs",
+      "sport" => "baseball_mlb",
+      "line" => 0.5,
+      "over_american" => 630,
+      "under_american" => -1050,
+      "is_dfs_flat_payout" => false
+    }
+  }
+
+  # A moneyline: player is nil, market is "h2h" -- a game line, not a prop.
+  @moneyline %{
+    "payload" => %{
+      "book" => "kalshi",
+      "player" => nil,
+      "market" => "h2h",
+      "line" => nil,
+      "over_american" => 1150,
+      "under_american" => nil,
+      "is_dfs_flat_payout" => false
+    }
+  }
+
+  # A real player, but one-sided (a tennis spread) -- can't be devigged, so
+  # it isn't a price by this pipeline's own definition.
+  @one_sided_spread %{
+    "payload" => %{
+      "book" => "pinnacle",
+      "player" => "Aradhya Kshitij",
+      "market" => "spreads_sets",
+      "line" => -1.5,
+      "over_american" => 535,
+      "under_american" => nil,
+      "is_dfs_flat_payout" => false
+    }
+  }
+
+  # PrizePicks-style flat payout -- explicitly excluded even though it's
+  # two-sided-shaped, same rule pickem_ui.py's _live_on_row enforces.
+  @dfs_flat %{
+    "payload" => %{
+      "book" => "prizepicks",
+      "player" => "Some Player",
+      "market" => "player_points",
+      "line" => 20.5,
+      "over_american" => -115,
+      "under_american" => -115,
+      "is_dfs_flat_payout" => true
+    }
+  }
+
+  describe "real_two_sided_player_prop?/1" do
+    test "accepts a real two-sided player prop" do
+      assert BoardLive.Replay.real_two_sided_player_prop?(@two_sided_prop)
+    end
+
+    test "rejects a moneyline (no player, not a player_ market)" do
+      refute BoardLive.Replay.real_two_sided_player_prop?(@moneyline)
+    end
+
+    test "rejects a one-sided line (can't be devigged, not a real price)" do
+      refute BoardLive.Replay.real_two_sided_player_prop?(@one_sided_spread)
+    end
+
+    test "rejects a DFS flat-payout row even though it's shaped two-sided" do
+      refute BoardLive.Replay.real_two_sided_player_prop?(@dfs_flat)
+    end
+
+    test "rejects garbage input instead of raising" do
+      refute BoardLive.Replay.real_two_sided_player_prop?(%{"not" => "an envelope"})
+      refute BoardLive.Replay.real_two_sided_player_prop?(nil)
+    end
+  end
+
+  describe "to_quote/1" do
+    test "maps a real payload to the board's quote shape" do
+      quote_ = BoardLive.Replay.to_quote(@two_sided_prop)
+
+      assert quote_.player == "Miguel Vargas"
+      assert quote_.market == "player_home_runs"
+      assert quote_.line == 0.5
+      assert quote_.over_american == 630
+      assert quote_.under_american == -1050
+      assert quote_.book == "prophetx"
+      assert %DateTime{} = quote_.at
+    end
+
+    test "the line is always a float, even from an integer JSON value" do
+      payload = put_in(@two_sided_prop, ["payload", "line"], 1)
+      assert BoardLive.Replay.to_quote(payload).line === 1.0
+    end
+  end
+end

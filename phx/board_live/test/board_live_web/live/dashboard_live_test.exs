@@ -2,7 +2,7 @@ defmodule BoardLiveWeb.DashboardLiveTest do
   @moduledoc """
   Proves the GenServer -> PubSub -> LiveView wire without needing a real
   browser: Phoenix.LiveViewTest runs an actual LiveView process in-memory and
-  lets us push a PubSub broadcast at it directly, same as the real Ticker does.
+  lets us push a PubSub broadcast at it directly, same as BoardLive.Replay does.
   """
   use BoardLiveWeb.ConnCase, async: true
   import Phoenix.LiveViewTest
@@ -22,16 +22,22 @@ defmodule BoardLiveWeb.DashboardLiveTest do
       player: "Test Player",
       market: "points",
       line: 25.5,
+      over_american: -115,
+      under_american: 105,
       book: "testbook",
       at: DateTime.utc_now()
     }
 
-    Phoenix.PubSub.broadcast(BoardLive.PubSub, BoardLive.Ticker.topic(), {:tick, fake_quote})
+    Phoenix.PubSub.broadcast(BoardLive.PubSub, BoardLive.Replay.topic(), {:tick, fake_quote})
 
     html = render(view)
     assert html =~ "Live Board (1)"
     assert html =~ "Test Player"
     assert html =~ "testbook"
+    # -115 / +105: the odds column, and the explicit + sign on plus money so
+    # it can't be misread as another negative number.
+    assert html =~ "-115"
+    assert html =~ "+105"
   end
 
   test "switching tabs shows the matching stub panel", %{conn: conn} do
@@ -51,8 +57,8 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     {:ok, view, _html} = live(conn, "/")
     html = view |> element("button", "Docs") |> render_click()
     assert html =~ "Tab status"
-    assert html =~ "Currently blocked"
-    assert html =~ "one subscription per (API key, sport)"
+    assert html =~ "Decided without waiting: replay, not the live socket"
+    assert html =~ "subscription per (API key, sport)"
     assert html =~ "What stays Python, on purpose"
   end
 end

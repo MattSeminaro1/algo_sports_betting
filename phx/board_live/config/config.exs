@@ -10,6 +10,13 @@ import Config
 config :board_live,
   generators: [timestamp_type: :utc_datetime]
 
+# The Python app's repo root -- this Phoenix project lives at <repo>/phx/board_live,
+# so data/events (the event log run/stream.py writes) is three levels up.
+# BoardLive.Replay reads real captured quotes from there instead of the live
+# ParlayAPI socket, which is the whole point: zero risk to the production
+# "algo - stream" collector or its one-subscription-per-key limit.
+config :board_live, :repo_root, Path.expand("../../..", __DIR__)
+
 # Windows dev boxes can't symlink assets/node_modules without an elevated
 # shell; harmless without colocated hooks, so just silence it here rather
 # than in one env file at a time.

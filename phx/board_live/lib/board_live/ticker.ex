@@ -16,6 +16,11 @@ defmodule BoardLive.Ticker do
   prediction/pickem_extension/relay.js. Each player is now pinned to their
   own sport's markets, and each market draws from a range shaped like a real
   prop line, rounded to the nearest half-point the way books actually quote.
+
+  Also carries over_american/under_american odds now, not just a line --
+  the design's board box means an actual quote (price both ways), and the
+  first version of this stub only had the number, not the price attached to
+  it. Same field names shared/quotes.py's BookLine uses downstream.
   """
   use GenServer
 
@@ -72,11 +77,18 @@ defmodule BoardLive.Ticker do
     player = Enum.random(Map.keys(@player_markets))
     market = Enum.random(Map.fetch!(@player_markets, player))
 
+    {over_american, under_american} = random_odds()
+
     %{
       id: id,
       player: player,
       market: market,
       line: random_line(market),
+      # Same field names the real pipeline uses (shared/quotes.py's BookLine,
+      # pickem_ui.py's _live_on_row) -- so when the real GenServer replaces
+      # this stub, the LiveView template doesn't need to change at all.
+      over_american: over_american,
+      under_american: under_american,
       book: Enum.random(["draftkings", "fanduel", "parlayapi_consensus"]),
       at: DateTime.utc_now()
     }
@@ -96,6 +108,13 @@ defmodule BoardLive.Ticker do
   # line stays a genuine half-point like real books quote.
   defp ensure_half_point(v) when v == trunc(v), do: v + 0.5
   defp ensure_half_point(v), do: v
+
+  # Both sides vig'd, like a real player prop almost always is -- plus-money
+  # on both sides of a two-way market would mean the book is giving away
+  # free EV, which is not a thing that happens. -140..-100 keeps every draw
+  # a legal American price (nothing in the dead (-100, 100) zone) without
+  # wandering into unrealistically long odds for a coinflip-ish prop.
+  defp random_odds, do: {Enum.random(-140..-100), Enum.random(-140..-100)}
 
   defp schedule, do: Process.send_after(self(), :tick, 1_000)
 end

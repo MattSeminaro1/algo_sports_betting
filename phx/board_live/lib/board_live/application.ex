@@ -11,7 +11,7 @@ defmodule BoardLive.Application do
       BoardLiveWeb.Telemetry,
       {DNSCluster, query: Application.get_env(:board_live, :dns_cluster_query) || :ignore},
       {Phoenix.PubSub, name: BoardLive.PubSub},
-      BoardLive.Ticker,
+      BoardLive.Replay,
       # Start to serve requests, typically the last entry
       BoardLiveWeb.Endpoint
     ]
