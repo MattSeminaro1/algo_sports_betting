@@ -153,6 +153,58 @@ EXAMPLES: dict[str, tuple[str, str]] = {
 EVENTS_GLOB = "data/events/date=*/venue=*/events.jsonl*"
 
 
+def _attach_board(con) -> bool:
+    """Make `boarddb.board` (and friends) queryable from the SAME connection
+    as `events`, so a query can join a live tick to the line it was quoted
+    against without leaving DuckDB.
+
+    Read-only and best-effort: `--events` has to keep working for someone who
+    only wants the tick history, offline, with no sqlite extension cached yet.
+    A failed attach is silent here and visible as `boarddb` being undefined if
+    the caller's SQL actually needed it -- better than refusing every events
+    query because ONE feature it does not use could not be reached.
+    """
+    try:
+        from shared import db as _db
+        con.execute("INSTALL sqlite; LOAD sqlite;")
+        con.execute(f"ATTACH '{_db.DB_PATH}' AS boarddb (TYPE sqlite, READ_ONLY)")
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _load_market_maps(con) -> None:
+    """Two lookup tables, built from the SAME dicts the pipeline prices
+    with -- never hand-copied, because a market map maintained twice is a
+    map that silently drifts from the one that actually prices anything.
+
+    `market_map`: ParlayAPI's raw feed key -> canonical market (what
+    normalize_market() does, minus the strikeout special case, which has no
+    static answer -- it depends on the LINE, so v_board_vs_stream applies it
+    with a CASE instead of a lookup).
+
+    `stat_map`: PrizePicks' own stat label, per league -> the same canonical
+    space (what map_stat_for() does), so a board row and a feed row can be
+    compared once both sides speak the same market name.
+    """
+    from batch_pickem.league_markets import LEAGUES
+    from shared.feeds.parlayapi import _CANONICAL_MARKETS, PARLAY_TO_ODDS_MARKET
+
+    con.execute("CREATE TABLE market_map(raw_key VARCHAR, canonical VARCHAR)")
+    # Every alias PLUS every canonical name mapped to itself, so a feed row
+    # already carrying the canonical spelling still matches -- normalize_market
+    # passes those through unchanged rather than dropping them as unknown.
+    pairs = list(PARLAY_TO_ODDS_MARKET.items()) + [(m, m) for m in _CANONICAL_MARKETS]
+    con.executemany("INSERT INTO market_map VALUES (?, ?)", pairs)
+
+    con.execute("CREATE TABLE stat_map(league VARCHAR, pp_stat VARCHAR, canonical VARCHAR)")
+    stat_rows = [(league, pp_stat, canonical)
+                 for league, cfg in LEAGUES.items()
+                 for pp_stat, canonical in cfg.get("stat_map", {}).items()
+                 if canonical]
+    con.executemany("INSERT INTO stat_map VALUES (?, ?, ?)", stat_rows)
+
+
 def query_events(sql: str, limit: int | None = 200):
     """Run SQL over the event-log partitions via DuckDB.
 
@@ -160,11 +212,14 @@ def query_events(sql: str, limit: int | None = 200):
     `date` and `venue` recovered from the directory names -- so
     `WHERE date = '2026-09-03'` reads one directory instead of the archive.
 
-    Deliberately separate from board.db. The event log is append-only tick
-    history measured in gigabytes; the SQLite database is current state
-    measured in megabytes. Joining them is a real thing to want, and it is
-    also how you accidentally scan a year of ticks to answer a question about
-    tonight.
+    board.db is ATTACHed on the SAME connection as `boarddb` (best-effort --
+    see _attach_board), with `market_map`/`stat_map` alongside it and
+    `v_board_vs_stream` built from both -- see that view for the join done
+    correctly. The event log is append-only tick history measured in
+    gigabytes; board.db is current state measured in megabytes. A naive join
+    between them with no `date` filter is how you scan a year of ticks to
+    answer a question about tonight, so `v_board_vs_stream` is written
+    player-at-a-time and every example below filters `date` or `player`.
     """
     try:
         import duckdb
@@ -184,6 +239,47 @@ def query_events(sql: str, limit: int | None = 200):
                                      filename=true,
                                      hive_partitioning=true)
     """)
+    if _attach_board(con):
+        try:
+            _load_market_maps(con)
+            con.execute("""
+                CREATE VIEW v_board_vs_stream AS
+                WITH b AS (
+                    SELECT bd.player, bd.league, bd.stat, bd.line AS board_line,
+                           bd.tier, bd.source AS board_source, sm.canonical AS market
+                    FROM boarddb.board bd
+                    JOIN stat_map sm ON sm.league = bd.league
+                                    AND sm.pp_stat = lower(trim(bd.stat))
+                ),
+                f AS (
+                    SELECT lower(trim(e.payload.player)) AS player_key,
+                           COALESCE(
+                               mm.canonical,
+                               CASE WHEN e.payload.market = 'player_strikeouts' THEN
+                                   CASE WHEN e.payload.line <= 2.5 THEN 'batter_strikeouts'
+                                        WHEN e.payload.line >= 3.5 THEN 'pitcher_strikeouts'
+                                   END
+                               END) AS market,
+                           e.payload.line AS feed_line,
+                           e.payload.over_american AS over_american,
+                           e.payload.under_american AS under_american,
+                           e.ingest_ts,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY lower(trim(e.payload.player)),
+                                            COALESCE(mm.canonical, e.payload.market)
+                               ORDER BY e.ingest_ts DESC) AS rn
+                    FROM events e
+                    LEFT JOIN market_map mm ON mm.raw_key = e.payload.market
+                    WHERE e.payload.book = 'prizepicks'
+                )
+                SELECT b.*, f.feed_line, f.over_american, f.under_american,
+                       ROUND((epoch(now()) - f.ingest_ts) / 60.0, 1) AS feed_age_min
+                FROM b
+                LEFT JOIN f ON f.player_key = lower(trim(b.player))
+                           AND f.market = b.market AND f.rn = 1
+            """)
+        except Exception:  # noqa: BLE001 -- `events` alone must still work
+            pass
     rel = con.execute(sql)
     cols = [d[0] for d in rel.description]
     rows = rel.fetchmany(limit) if limit else rel.fetchall()
@@ -295,11 +391,17 @@ def main() -> int:
             print("event log: table `events`, columns from the envelope "
                   "(venue, kind, venue_id, source_ts, ingest_ts, seq,\n"
                   "market_key, payload) plus `date` and `venue` from the "
-                  "partition path.\n\nExamples:\n"
+                  "partition path. board.db is attached as `boarddb` on the "
+                  "same connection (e.g. `boarddb.board`), and\n"
+                  "v_board_vs_stream joins the two correctly -- same market "
+                  "namespace on both sides, freshest live quote per player.\n"
+                  "\nExamples:\n"
                   "  python -m run.query --events \"SELECT venue, COUNT(*) "
                   "FROM events GROUP BY venue\"\n"
                   "  python -m run.query --events \"SELECT date, venue, "
-                  "COUNT(*) FROM events GROUP BY 1,2 ORDER BY 1\"")
+                  "COUNT(*) FROM events GROUP BY 1,2 ORDER BY 1\"\n"
+                  "  python -m run.query --events \"SELECT * FROM "
+                  "v_board_vs_stream WHERE player = 'Bryson Stott'\"")
             return 1
         try:
             cols, rows = query_events(a.sql, a.limit or None)
