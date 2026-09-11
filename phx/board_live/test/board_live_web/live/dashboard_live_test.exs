@@ -1,0 +1,42 @@
+defmodule BoardLiveWeb.DashboardLiveTest do
+  @moduledoc """
+  Proves the GenServer -> PubSub -> LiveView wire without needing a real
+  browser: Phoenix.LiveViewTest runs an actual LiveView process in-memory and
+  lets us push a PubSub broadcast at it directly, same as the real Ticker does.
+  """
+  use BoardLiveWeb.ConnCase, async: true
+  import Phoenix.LiveViewTest
+
+  test "starts on the live tab at zero ticks", %{conn: conn} do
+    {:ok, view, html} = live(conn, "/")
+    assert html =~ "Live Board (0)"
+    assert html =~ "waiting for the first tick"
+    assert has_element?(view, "button", "Matched Props")
+  end
+
+  test "a broadcast tick updates the rendered table with no page reload", %{conn: conn} do
+    {:ok, view, _html} = live(conn, "/")
+
+    fake_quote = %{
+      id: 1,
+      player: "Test Player",
+      market: "points",
+      line: 25.5,
+      book: "testbook",
+      at: DateTime.utc_now()
+    }
+
+    Phoenix.PubSub.broadcast(BoardLive.PubSub, BoardLive.Ticker.topic(), {:tick, fake_quote})
+
+    html = render(view)
+    assert html =~ "Live Board (1)"
+    assert html =~ "Test Player"
+    assert html =~ "testbook"
+  end
+
+  test "switching tabs shows the matching stub panel", %{conn: conn} do
+    {:ok, view, _html} = live(conn, "/")
+    html = view |> element("button", "Coverage") |> render_click()
+    assert html =~ "coverage_audit stays a Python job"
+  end
+end
