@@ -19,6 +19,10 @@
 // daily jobs, so a late start or a manual re-run should not light up red.
 const STALE_H = 30;
 
+// Matches run.watchdog.BOARD_MAX_H: the phone alert and this page must not
+// disagree about what counts as a stale board.
+const BOARD_STALE_H = 26;
+
 function esc(s){
   return String(s==null?"":s).replace(/[&<>"']/g, c => ({
     "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"
@@ -132,6 +136,47 @@ function render(d){
     + "reconnected an hour ago and has delivered nothing since looks identical "
     + "to a healthy one in a run log, which is why these are not in the table "
     + "above.");
+
+  // --- streams by SPORT: one busy sport hides every silent one above ---
+  const sports = (d.stream_sports || []).slice()
+    .sort((a, b) => (b.rows||0) - (a.rows||0));
+  if(sports.length){
+    const boardAge = d.stream_board_age_h;
+    const boardStale = boardAge != null && boardAge > BOARD_STALE_H;
+    const boardLine = boardAge == null ? ""
+      : `<div class="note ${boardStale?'warn':''}" style="margin-bottom:8px">`
+        + `board file: ${hrs(boardAge)} old`
+        + (boardStale
+           ? ` -- STALE (limit ${BOARD_STALE_H}h). Every \`useful\` column `
+             + `below is measuring against these same old names; a sport `
+             + `reading 0% right now may just mean the board went dark, not `
+             + `that the sport is bad.`
+           : "") + `</div>`;
+    h += card("Streams by sport",
+      boardLine
+      + `<div class="wrap"><table><thead><tr>
+          <th>sport</th><th class="num">rows</th><th class="num">refused</th>
+          <th class="num">resyncs</th><th class="num">useful</th>
+          <th class="num">measured</th></tr></thead><tbody>`
+        + sports.map(s => {
+            const stale = s.age_m > 60;
+            const dead  = !stale && !boardStale && s.rows >= 2000 && s.useful_pct === 0;
+            return `<tr>
+              <td><b>${esc(s.sport)}</b></td>
+              <td class="num dim">${num(s.rows)}</td>
+              <td class="num ${s.refused ? 'warn' : 'dim'}">${num(s.refused)}</td>
+              <td class="num dim">${num(s.resyncs)}</td>
+              <td class="num ${dead ? 'bad' : ''}">${s.useful_pct}%</td>
+              <td class="num ${stale ? 'bad' : 'dim'}">${stale ? "QUIET " : ""}${hrs(s.age_m/60)}</td>
+            </tr>`;
+          }).join("")
+        + `</tbody></table></div>`,
+      "Per SOCKET, not per venue -- the Streams card above reads \"live\" the "
+      + "moment any one of thirty-plus sports is busy. `useful` is player rows "
+      + "matched to a board name, not rows captured: a sport can be busy and "
+      + "carry nobody the board lists. `measured` past an hour means the "
+      + "collector's last sweep did not include this sport at all.");
+  }
 
   // --- orphans: the failure nothing else can see ---
   const orph = d.orphans || [];

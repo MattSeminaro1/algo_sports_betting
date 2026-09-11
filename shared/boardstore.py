@@ -363,6 +363,22 @@ def stats() -> dict:
             "by_source": by_src, "db_mb": db.db_mb()}
 
 
+def live_age_h() -> float | None:
+    """Hours since the LIVE BRIDGE (the browser extension) last wrote a row.
+
+    Separate from `stats()['newest_age_s']`, which blends both sources and so
+    cannot answer "is the bridge itself doing anything" once a scrape has
+    also run recently. The bridge refreshes whatever the user happens to be
+    browsing, continuously and for free, while the daily scrape refreshes
+    everything once. Neither makes the other redundant -- a check that trusts
+    only one of them pages you for a board the other has actually been
+    keeping current. See run.watchdog.check_board.
+    """
+    row = _connect().execute(
+        "SELECT MAX(updated) FROM board WHERE source = 'live'").fetchone()
+    return (time.time() - row[0]) / 3600.0 if row and row[0] else None
+
+
 def prune(max_age_s: float = 36 * 3600) -> int:
     """Drop rows nothing has refreshed in a while.
 

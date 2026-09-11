@@ -78,7 +78,19 @@ def build(days: float = 1.0) -> tuple[str, str]:
     try:
         from batch_pickem import daily
         if not daily._board_fresh():
-            problems.insert(0, f"board is STALE ({daily._board_age_str()})")
+            # The FILE is stale -- but the live bridge (the browser
+            # extension riding a real PrizePicks tab) refreshes the `board`
+            # DB table continuously whenever someone is browsing, and the
+            # file check cannot see that. Leading with "STALE" while the
+            # bridge has genuinely kept the board current all morning is
+            # exactly the false alarm this digest exists to not be.
+            from shared import boardstore
+            live_age = boardstore.live_age_h()
+            if live_age is None or live_age > daily.MAX_BOARD_AGE_H:
+                age_str = daily._board_age_str()
+                if live_age is not None:
+                    age_str += f", bridge {live_age:.1f}h"
+                problems.insert(0, f"board is STALE ({age_str})")
     except Exception:  # noqa: BLE001
         pass
 

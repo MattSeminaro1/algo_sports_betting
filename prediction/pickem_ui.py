@@ -1103,6 +1103,23 @@ def _health() -> dict:
                         "quiet_s": round(quiet, 1),
                         "live": quiet < STREAM_QUIET_S})
 
+    # One row per SOCKET, not per venue -- see v_stream_health. The venue
+    # table above reads "live" the moment any one of 30+ sports is busy, the
+    # same blind spot run.doctor's check_collector names for itself: one busy
+    # sport hides every silent one behind an aggregate.
+    stream_sports = []
+    board_age_h = None
+    try:
+        for r in con.execute("SELECT * FROM v_stream_health"):
+            stream_sports.append({
+                "sport": r["sport"], "rows": r["rows"], "closes": r["closes"],
+                "refused": r["refused"], "resyncs": r["resyncs"],
+                "useful_pct": r["useful_pct"], "age_m": r["age_m"],
+            })
+            board_age_h = r["board_age_h"]  # same value on every row
+    except Exception:  # noqa: BLE001 -- a fresh install has no stream history yet
+        pass
+
     def _age_h(sql):
         v = _n(sql)
         return round((time.time() - v) / 3600.0, 1) if v else None
@@ -1139,6 +1156,8 @@ def _health() -> dict:
         "dashboards_url": dashboards_url(),
         "jobs": jobs,
         "streams": streams,
+        "stream_sports": stream_sports,
+        "stream_board_age_h": board_age_h,
         "account": account,
         "orphans": runlog.orphans(min_age_s=3600),
         "failures": [r for r in runlog.recent(60) if r["status"] == "failed"][:8],

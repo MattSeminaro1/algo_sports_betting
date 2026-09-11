@@ -127,6 +127,11 @@ EXAMPLES: dict[str, tuple[str, str]] = {
         WHERE status = 'running' AND age_h > 1
         ORDER BY run_id DESC
         """),
+    "stream_health": (
+        "Every stream SOCKET, not the collector as one number -- a sport "
+        "connected and busy but 0% useful is hiding behind an aggregate "
+        "that reads healthy",
+        "SELECT * FROM v_stream_health"),
     "unlinked": (
         "Board rows that never resolved to a player or game -- the gap in "
         "coverage",

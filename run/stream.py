@@ -85,6 +85,7 @@ from shared.envelope import HEARTBEAT, QUOTE
 from shared.eventlog import EventLog
 
 ROOT = Path(__file__).resolve().parent.parent
+BOARD_PATH = ROOT / "data" / "board_latest.jsonl"
 
 # Fallback only, used when the board cannot be read. The live set is computed
 # by sports_for_board() -- see below -- because a hardcoded four was streaming
@@ -347,7 +348,7 @@ class Streamer:
         """Every player name the board lists, normalised for comparison."""
         from shared.names import name_key
         names: set[str] = set()
-        path = ROOT / "data" / "board_latest.jsonl"
+        path = BOARD_PATH
         if not path.exists():
             return 0
         try:
@@ -363,6 +364,21 @@ class Streamer:
             return 0
         self._board_players = names
         return len(names)
+
+    def _board_age_h(self) -> float | None:
+        """Age of the FILE load_board_players() trusts, not its content.
+
+        _refresh() re-reads board_latest.jsonl every REFRESH_S and believes
+        whatever is there -- it has no way to notice a scrape that has been
+        failing for days, because the names on a stale file do not change
+        just for being old. Without this, a sport reading 0% useful in
+        stream_useful_pct and a board that went dark three days ago are
+        indistinguishable: both look like a bad sport rather than a bad
+        board underneath every sport at once.
+        """
+        if not BOARD_PATH.exists():
+            return None
+        return (time.time() - BOARD_PATH.stat().st_mtime) / 3600.0
 
     def _worth_writing(self, env, now: float | None = None) -> bool:
         """Is this quote NEW, or the same fact written down again?
@@ -614,6 +630,13 @@ class Streamer:
             metrics.record("stream_stalled_sports", float(len(stalled)), ts=at)
             metrics.record("stream_sports", float(len(self.ws)), ts=at)
             metrics.record("stream_benched", float(len(self.bench)), ts=at)
+            # ONE reading for the whole collector, not per sport: it is one
+            # file. Read here so it lands beside the sports it explains --
+            # useful_pct going to zero everywhere at once is this, not thirty
+            # sports failing independently.
+            board_age = self._board_age_h()
+            if board_age is not None:
+                metrics.record("stream_board_age_h", board_age, ts=at)
             # PER SPORT, not just the count. "9 of 24 stalled" cannot say
             # whether the nine are refused by a connection ceiling or are
             # simply sports with no games on, and those call for opposite

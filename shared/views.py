@@ -34,7 +34,7 @@ or hand them to Python.
 from __future__ import annotations
 
 from shared import (boardstore, db, identity, linestore,  # noqa: F401
-                    outcomestore, runlog)
+                    metrics, outcomestore, runlog)
 
 # Imported above purely for their side effect: each module registers its
 # tables, and a view over a table that does not exist yet fails to create.
@@ -290,6 +290,52 @@ SELECT COALESCE(pp_tier, '(null)') AS pp_tier,
 FROM v_closing_lines
 WHERE line_match = 1 AND fair_prob_over IS NOT NULL AND value IS NOT NULL
 GROUP BY pp_tier, disagreement;
+
+-- run.stream's per-sport self-report, at each sport's own latest window.
+--
+-- check_collector (run/doctor.py) and the UI's Streams card both judge the
+-- collector as ONE thing: "X/Y sockets carrying", "parlayapi: live". Both
+-- share the blind spot the venue check was already retired for -- one busy
+-- sport hides every silent one behind an aggregate. This is the same
+-- question asked per socket: rows, closes, refused, resyncs, and the two
+-- numbers that say whether the slot is EARNING its place (player_rows,
+-- onboard) rather than just busy.
+--
+-- Each sport's OWN latest ts, not one shared ts for all: a sport the
+-- collector dropped or benched stops getting new rows, and `age_m` on a
+-- stale row is the signal that it left the sweep, not a bug in the join.
+-- Safe because one sweep writes every family for a sport at one shared
+-- timestamp (run.stream._record_window's `at`), so joining on `name` + `ts`
+-- cannot cross two different windows.
+DROP VIEW IF EXISTS v_stream_health;
+CREATE VIEW v_stream_health AS
+SELECT
+    REPLACE(r.name, 'stream_rows.', '')            AS sport,
+    r.value                                        AS rows,
+    COALESCE(cl.value, 0)                          AS closes,
+    COALESCE(rf.value, 0)                          AS refused,
+    COALESCE(rs.value, 0)                          AS resyncs,
+    COALESCE(pr.value, 0)                          AS player_rows,
+    COALESCE(ob.value, 0)                          AS onboard,
+    ROUND(COALESCE(up.value, 0), 1)                AS useful_pct,
+    datetime(r.ts, 'unixepoch', 'localtime')       AS measured,
+    ROUND((strftime('%s', 'now') - r.ts) / 60.0, 1) AS age_m,
+    -- The board FILE's own age, not this sport's. One number repeated on
+    -- every row on purpose: a 0% run across every sport at once means the
+    -- board underneath all of them is stale, which no per-sport column can
+    -- say by itself. See run.stream.Collector._board_age_h.
+    ROUND((SELECT value FROM metrics WHERE name = 'stream_board_age_h'
+           ORDER BY ts DESC LIMIT 1), 2)           AS board_age_h
+FROM metrics r
+LEFT JOIN metrics cl ON cl.name = 'stream_closes.'      || REPLACE(r.name, 'stream_rows.', '') AND cl.ts = r.ts
+LEFT JOIN metrics rf ON rf.name = 'stream_refused.'     || REPLACE(r.name, 'stream_rows.', '') AND rf.ts = r.ts
+LEFT JOIN metrics rs ON rs.name = 'stream_resyncs.'     || REPLACE(r.name, 'stream_rows.', '') AND rs.ts = r.ts
+LEFT JOIN metrics pr ON pr.name = 'stream_player_rows.' || REPLACE(r.name, 'stream_rows.', '') AND pr.ts = r.ts
+LEFT JOIN metrics ob ON ob.name = 'stream_onboard.'     || REPLACE(r.name, 'stream_rows.', '') AND ob.ts = r.ts
+LEFT JOIN metrics up ON up.name = 'stream_useful_pct.'  || REPLACE(r.name, 'stream_rows.', '') AND up.ts = r.ts
+WHERE r.name LIKE 'stream_rows.%'
+  AND r.ts = (SELECT MAX(ts) FROM metrics WHERE name = r.name)
+ORDER BY r.value DESC;
 """
 
 # The job classification is a Python dict (runlog.JOB_KIND) and the views need
@@ -320,4 +366,6 @@ VIEWS = {
     "v_stat_edge": "is any stat NOT a coin flip? z counts GAMES, not legs",
     "v_calibration": "book probability vs what happened -- READ THE games COLUMN",
     "v_edge_test": "does disagreeing with the line pay? read `excess`, not hit rate",
+    "v_stream_health": "per SPORT socket, not the collector as one thing: rows, "
+                       "closes, refused, resyncs, useful%",
 }

@@ -815,6 +815,38 @@
       ]
     },
     {
+      "id": 26,
+      "type": "table",
+      "title": "Streams by sport, not by venue",
+      "description": "check_collector and the venue panels above judge the collector as ONE thing -- X/Y sockets carrying, one age per venue -- and every subscription here shares the venue 'parlayapi', so one busy sport hides every silent one behind the aggregate. This is per SOCKET: `useful_pct` is player rows matched to a board name, not rows captured, so a sport can be busy and connected while earning nothing. `age_m` past an hour means the collector's last sweep did not include that sport -- it left the set, rather than merely going quiet.",
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 28
+      },
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "algo-sqlite"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "cellHeight": "sm"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "table",
+          "rawQueryText": "SELECT sport, rows, closes, refused, resyncs, player_rows, onboard, useful_pct, measured, age_m FROM v_stream_health",
+          "queryText": "SELECT sport, rows, closes, refused, resyncs, player_rows, onboard, useful_pct, measured, age_m FROM v_stream_health",
+          "timeColumns": []
+        }
+      ]
+    },
+    {
       "id": 19,
       "type": "row",
       "title": "THE ARCHIVE — is it growing, and is it sound",
@@ -823,7 +855,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 28
+        "y": 36
       },
       "collapsed": false,
       "panels": []
@@ -837,7 +869,7 @@
         "h": 4,
         "w": 4,
         "x": 0,
-        "y": 29
+        "y": 37
       },
       "datasource": {
         "type": "frser-sqlite-datasource",
@@ -890,7 +922,7 @@
         "h": 4,
         "w": 4,
         "x": 4,
-        "y": 29
+        "y": 37
       },
       "datasource": {
         "type": "frser-sqlite-datasource",
@@ -940,7 +972,7 @@
         "h": 4,
         "w": 4,
         "x": 8,
-        "y": 29
+        "y": 37
       },
       "datasource": {
         "type": "frser-sqlite-datasource",
@@ -993,7 +1025,7 @@
         "h": 9,
         "w": 12,
         "x": 12,
-        "y": 29
+        "y": 37
       },
       "datasource": {
         "type": "frser-sqlite-datasource",
@@ -1032,7 +1064,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 38
+        "y": 46
       },
       "datasource": {
         "type": "frser-sqlite-datasource",
@@ -1064,7 +1096,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 38
+        "y": 46
       },
       "datasource": {
         "type": "frser-sqlite-datasource",

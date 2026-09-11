@@ -91,17 +91,40 @@ def check_settlement() -> dict | None:
 
 
 def check_board() -> dict | None:
-    age = _age_h(DATA / "board_latest.jsonl")
-    if age is None:
+    """Is the board current, from EITHER the scrape or the live bridge.
+
+    board_latest.jsonl is written once a day; the live bridge (the browser
+    extension riding a real PrizePicks tab) writes the `board` DB table
+    continuously, for whatever the user happens to be browsing, for free.
+    Trusting only the file pages you at 10:30AM for a board the bridge has
+    genuinely been keeping fresh all morning -- checked live, not assumed:
+    measured 2026-09-10, file 4.1h stale while the bridge had written 30
+    seconds earlier.
+    """
+    file_age = _age_h(DATA / "board_latest.jsonl")
+    try:
+        from shared import boardstore
+        live_age = boardstore.live_age_h()
+    except Exception:  # noqa: BLE001 -- the file reading must still stand alone
+        live_age = None
+
+    candidates = [a for a in (file_age, live_age) if a is not None]
+    if not candidates:
         return {"issue": "board_missing", "action": "scan",
                 "title": "No board on disk",
-                "body": "data/board_latest.jsonl is missing entirely."}
+                "body": "data/board_latest.jsonl is missing and the live "
+                        "bridge has never written a row."}
+    age = min(candidates)
     if age > BOARD_MAX_H:
         return {"issue": "board_stale", "action": "scan",
                 "title": f"Board {age:.0f}h stale",
-                "body": (f"board_latest.jsonl is {age:.0f}h old (limit "
-                         f"{BOARD_MAX_H:.0f}h), so the batch has missed at "
-                         f"least one run.")}
+                "body": (f"board_latest.jsonl is "
+                         f"{'missing' if file_age is None else f'{file_age:.0f}h old'}; "
+                         f"the live bridge last wrote "
+                         f"{'never' if live_age is None else f'{live_age:.0f}h ago'} "
+                         f"(limit {BOARD_MAX_H:.0f}h either way), so the batch "
+                         f"has missed at least one run and nobody has had a "
+                         f"PrizePicks tab open either.")}
     return None
 
 

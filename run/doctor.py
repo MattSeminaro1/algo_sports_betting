@@ -551,6 +551,67 @@ def check_collector() -> Check:
               warn_only=True)
 
 
+def check_streams_by_sport() -> Check:
+    """Which SOCKET is dead, not just how many.
+
+    check_collector answers "X/Y sockets carrying" for the whole collector,
+    which is exactly the aggregate its own docstring warns about: one busy
+    sport hides every silent one behind it. This asks per sport, reusing the
+    identical rule run.stream already applies before dropping a subscription
+    (MIN_ROWS_TO_JUDGE rows of a kind before ruling, and only on EXACTLY
+    zero) -- so the doctor and the collector cannot disagree about which
+    sport is worth its slot. See run.query --example stream_health for the
+    full per-sport breakdown, or v_stream_health in Datasette/Grafana.
+    """
+    try:
+        from run.stream import MIN_ROWS_TO_JUDGE, measured_usefulness, measured_volume
+        volume = measured_volume()
+        useful = measured_usefulness()
+    except Exception as e:  # noqa: BLE001
+        return Check("streams by sport", WARN, f"{type(e).__name__}: {e}", "")
+
+    if not volume:
+        return Check("streams by sport", OK, "no stream history yet", "")
+
+    # The board FILE's age, not any sport's. A 0% run across every sport at
+    # once means the board underneath all of them went stale -- the collector
+    # is still matching correctly, there is nothing left worth matching --
+    # which no per-sport number below can tell apart from thirty sports
+    # failing independently. Same threshold run.watchdog pages on, so this
+    # and the phone alert cannot disagree about what counts as stale.
+    board_age = None
+    try:
+        from run.watchdog import BOARD_MAX_H
+        from shared import db as _db
+        row = _db.connect().execute(
+            "SELECT value FROM metrics WHERE name = 'stream_board_age_h' "
+            "ORDER BY ts DESC LIMIT 1").fetchone()
+        board_age = row[0] if row else None
+    except Exception:  # noqa: BLE001 -- context, not the point of this check
+        pass
+
+    dead = []
+    for sport, allrows in volume.items():
+        prows, on = useful.get(sport, (0.0, 0.0))
+        if prows >= MIN_ROWS_TO_JUDGE and on == 0:
+            dead.append(f"{sport} (no board players)")
+        elif prows == 0 and allrows >= MIN_ROWS_TO_JUDGE:
+            dead.append(f"{sport} (no player props)")
+
+    detail = f"{len(volume) - len(dead)}/{len(volume)} sport(s) earning their slot"
+    if board_age is not None:
+        detail += f", board {board_age:.1f}h old"
+    board_stale = board_age is not None and board_age > BOARD_MAX_H
+    fix = (f"the board itself is {board_age:.1f}h stale (limit {BOARD_MAX_H:.0f}h) "
+           f"-- every useful_pct below is measured against names that are that "
+           f"old; fix the board, not the streams" if board_stale else
+           f"measured useless but still subscribed -- the next refresh should "
+           f"drop these on its own: {', '.join(dead[:6])}"
+           + (f" (+{len(dead) - 6} more)" if len(dead) > 6 else ""))
+    return _c("streams by sport", not dead and not board_stale, detail, fix,
+              warn_only=True)
+
+
 def check_raw_snapshots() -> Check:
     """backfill re-reads these, and a better parser makes them worth MORE
     later -- game_id was only extracted from 2026-09-03. Losing them means the
@@ -897,7 +958,7 @@ CHECKS = (check_python, check_packages, check_locked_versions,
           check_config, check_private_key, check_chrome, check_browser_profile,
           check_database, check_archive, check_payout_table,
           check_calibration_coverage, check_streams, check_collector,
-          check_metrics_writable,
+          check_streams_by_sport, check_metrics_writable,
           check_raw_snapshots, check_backup,
           check_scheduled_tasks, check_services, check_orphans,
           check_ui_is_current, check_git)
