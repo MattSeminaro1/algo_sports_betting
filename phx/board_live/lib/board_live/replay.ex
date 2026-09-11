@@ -17,6 +17,15 @@ defmodule BoardLive.Replay do
   Falls back to BoardLive.Ticker's synthetic generator if no event log is
   found (a fresh machine that hasn't captured anything yet), so the
   PubSub -> LiveView pipeline still works either way.
+
+  Re-scans and reloads its working set every @reload_interval_ms: the event
+  log this reads is actively growing (algo - stream never stops writing to
+  it), and a snapshot taken once at boot would otherwise cycle the exact
+  same 400 rows for as long as the server stays up -- which is its own
+  quiet version of the "stale but looks current" problem the line/odds
+  fixes above were about. A production deploy would want the reload driven
+  by a file-change notification instead of a timer; a fixed interval is the
+  right amount of complexity for a phase-1 demo.
   """
   use GenServer
   require Logger
@@ -30,6 +39,7 @@ defmodule BoardLive.Replay do
   # measured guess at every day's density.
   @max_lines_scanned 500_000
   @max_quotes_kept 400
+  @reload_interval_ms 5 * 60 * 1000
 
   def start_link(_opts), do: GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
 
@@ -42,19 +52,10 @@ defmodule BoardLive.Replay do
   def handle_continue(:load_quotes, state) do
     # Done in handle_continue, not init, so a multi-GB file scan can't delay
     # the rest of the supervision tree booting.
-    quotes = load_real_quotes()
-
-    if quotes == [] do
-      Logger.warning(
-        "BoardLive.Replay: no captured event log found under #{events_root()} -- " <>
-          "falling back to BoardLive.Ticker's synthetic data"
-      )
-    else
-      Logger.info("BoardLive.Replay: loaded #{length(quotes)} real captured quotes to replay")
-    end
-
+    state = reload(state, log_unchanged?: false)
     schedule()
-    {:noreply, %{state | quotes: quotes}}
+    schedule_reload()
+    {:noreply, state}
   end
 
   @impl true
@@ -63,6 +64,36 @@ defmodule BoardLive.Replay do
     Phoenix.PubSub.broadcast(BoardLive.PubSub, @topic, {:tick, quote_})
     schedule()
     {:noreply, state}
+  end
+
+  @impl true
+  def handle_info(:reload, state) do
+    state = reload(state, log_unchanged?: true)
+    schedule_reload()
+    {:noreply, state}
+  end
+
+  defp reload(state, log_unchanged?: log_unchanged?) do
+    quotes = load_real_quotes()
+
+    cond do
+      quotes == [] ->
+        Logger.warning(
+          "BoardLive.Replay: no captured event log found under #{events_root()} -- " <>
+            "falling back to BoardLive.Ticker's synthetic data"
+        )
+
+      log_unchanged? ->
+        Logger.info("BoardLive.Replay: reloaded #{length(quotes)} real captured quotes")
+
+      true ->
+        Logger.info("BoardLive.Replay: loaded #{length(quotes)} real captured quotes to replay")
+    end
+
+    # idx resets to 0 on every reload, not just the first load -- an old idx
+    # against a freshly reloaded (and likely different-length) list is an
+    # off-by-luck bug waiting to happen, not a real position to preserve.
+    %{state | quotes: quotes, idx: 0}
   end
 
   defp next_quote(%{quotes: []} = state) do
@@ -80,6 +111,7 @@ defmodule BoardLive.Replay do
   end
 
   defp schedule, do: Process.send_after(self(), :tick, 1_000)
+  defp schedule_reload, do: Process.send_after(self(), :reload, @reload_interval_ms)
 
   defp events_root do
     root = Application.get_env(:board_live, :repo_root, ".")

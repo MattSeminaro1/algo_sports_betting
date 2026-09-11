@@ -108,4 +108,27 @@ defmodule BoardLive.ReplayTest do
       assert BoardLive.Replay.to_quote(payload).line === 1.0
     end
   end
+
+  describe "periodic reload" do
+    # BoardLive.Replay is already running as part of the application's own
+    # supervision tree (started once per node, not per test) -- so this
+    # exercises the real singleton's real :reload handler directly rather
+    # than waiting @reload_interval_ms for the timer, which would make the
+    # suite either flaky or minutes slower for no extra confidence.
+    test "sending :reload refreshes the working set and resets idx to 0" do
+      state_before = :sys.get_state(BoardLive.Replay)
+      send(BoardLive.Replay, :reload)
+      # :sys.get_state round-trips through the process's mailbox, so this
+      # only returns once :reload has actually been handled -- no sleep
+      # needed to avoid a race with the async send above.
+      state_after = :sys.get_state(BoardLive.Replay)
+
+      assert state_after.idx == 0
+      assert is_list(state_after.quotes)
+      # n (the running tick counter) must survive a reload -- it's not part
+      # of what "reload the data" means, and resetting it would make
+      # Live Board's own tick counter jump backwards mid-demo.
+      assert state_after.n == state_before.n
+    end
+  end
 end
