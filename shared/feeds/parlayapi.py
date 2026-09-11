@@ -158,6 +158,18 @@ _CANONICAL_MARKETS = frozenset(PARLAY_TO_ODDS_MARKET.values()) | {
 _K_BATTER_MAX = 2.5
 _K_PITCHER_MIN = 3.5
 
+
+def market_map_pairs() -> list[tuple[str, str]]:
+    """(raw feed key, canonical) for every static alias PLUS every canonical
+    name mapped to itself -- the one place this table exists, so a SQL
+    lookup built from it (run.query's DuckDB attach, shared.views'
+    market_map) can never hand-copy a stale copy of normalize_market()'s
+    static half. The strikeout split is line-dependent and has no static
+    answer; callers apply that as a CASE alongside this table, same as
+    normalize_market() does in Python.
+    """
+    return list(PARLAY_TO_ODDS_MARKET.items()) + [(m, m) for m in _CANONICAL_MARKETS]
+
 # The feed occasionally emits un-substituted template text as a player name
 # (e.g. "{optionTypeAbbr}{value} Hits"). Those rows cannot be joined to a board.
 _JUNK_NAME_MARKERS = ("{", "}")

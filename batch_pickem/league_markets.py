@@ -1157,6 +1157,19 @@ def map_stat_for(league: str, pp_stat: str | None) -> str | None:
     return cfg["stat_map"].get(pp_stat.strip().lower())
 
 
+def stat_map_rows() -> list[tuple[str, str, str]]:
+    """(league, PrizePicks stat lowercased, canonical market) for every
+    league's stat_map -- the one place this iteration happens, so a SQL
+    lookup built from it (run.query's DuckDB attach, shared.views'
+    stat_map) reads the exact table map_stat_for() reads, not a hand-copied
+    approximation of it.
+    """
+    return [(league, pp_stat, canonical)
+            for league, cfg in LEAGUES.items()
+            for pp_stat, canonical in cfg.get("stat_map", {}).items()
+            if canonical]
+
+
 def markets_for(league: str) -> list[str]:
     cfg = LEAGUES.get(league)
     if not cfg:

@@ -34,7 +34,7 @@ or hand them to Python.
 from __future__ import annotations
 
 from shared import (boardstore, db, identity, linestore,  # noqa: F401
-                    metrics, outcomestore, runlog)
+                    metrics, outcomestore, quotestore, runlog)
 
 # Imported above purely for their side effect: each module registers its
 # tables, and a view over a table that does not exist yet fails to create.
@@ -336,7 +336,74 @@ LEFT JOIN metrics up ON up.name = 'stream_useful_pct.'  || REPLACE(r.name, 'stre
 WHERE r.name LIKE 'stream_rows.%'
   AND r.ts = (SELECT MAX(ts) FROM metrics WHERE name = r.name)
 ORDER BY r.value DESC;
+
+__MARKET_STAT_SEED__
+
+-- The board against real book prices, LIVE -- not PrizePicks' own re-quote
+-- (that comparison, against a DFS flat-payout feed with no odds to devig, is
+-- run.query --events' v_board_vs_stream). `quotes` is populated continuously
+-- by run.stream (shared.quotestore, real books only) and on-demand by
+-- pickem_ui.py's live-pricing sessions; both write the same table so this
+-- view sees whichever kept a player's price current.
+--
+-- Only board.stat needs translating (stat_map, seeded above from
+-- batch_pickem.league_markets.LEAGUES): shared.quotestore rows already carry
+-- the canonical market name, normalised once at CAPTURE time in
+-- run.stream.Collector._note_book_quote so this join never has to re-derive
+-- it. player_key on both sides is shared.names.name_key(), already resolved
+-- into both tables -- no fuzzy matching happens here.
+--
+-- One row per (board line x book): a market can have several books quoting
+-- it, and collapsing them here would hide exactly the dispersion
+-- shared/quotestore.py's own docstring says is the reason to keep raw quotes
+-- instead of a pre-averaged number. Take AVG/MEDIAN(book_line) at read time.
+DROP VIEW IF EXISTS v_board_vs_books;
+CREATE VIEW v_board_vs_books AS
+SELECT b.player, b.league, b.stat, b.line AS board_line, b.tier,
+       b.source AS board_source, sm.canonical AS market,
+       q.book, q.line AS book_line, q.over_american, q.under_american,
+       q.sport, q.commence_time,
+       ROUND((strftime('%s', 'now') - q.ingest_ts) / 60.0, 1) AS book_age_min
+FROM board b
+JOIN stat_map sm ON sm.league = b.league AND sm.pp_stat = lower(trim(b.stat))
+LEFT JOIN quotes q ON q.player_key = b.player_key AND q.market = sm.canonical
+WHERE b.player_key IS NOT NULL;
 """
+
+def _sql_str(s: str) -> str:
+    return "'" + s.replace("'", "''") + "'"
+
+
+def _market_stat_seed_sql() -> str:
+    """DDL + data for market_map/stat_map, built from the SAME dicts
+    run.query's DuckDB attach seeds itself from (market_map_pairs,
+    stat_map_rows) -- one definition of each table, read by both engines.
+
+    DELETE-then-INSERT rather than INSERT OR IGNORE: this whole string is
+    rebuilt fresh at every process start (see db.register's per-process
+    _applied tracking), so a code change to either mapping should replace
+    what is here, not accumulate beside it.
+    """
+    from batch_pickem.league_markets import stat_map_rows
+    from shared.feeds.parlayapi import market_map_pairs
+
+    out = ["CREATE TABLE IF NOT EXISTS market_map(raw_key TEXT, canonical TEXT);",
+           "DELETE FROM market_map;",
+           "CREATE TABLE IF NOT EXISTS stat_map(league TEXT, pp_stat TEXT, canonical TEXT);",
+           "DELETE FROM stat_map;"]
+    pairs = market_map_pairs()
+    if pairs:
+        vals = ", ".join(f"({_sql_str(a)}, {_sql_str(b)})" for a, b in pairs)
+        out.append(f"INSERT INTO market_map VALUES {vals};")
+    rows = stat_map_rows()
+    if rows:
+        vals = ", ".join(f"({_sql_str(a)}, {_sql_str(b)}, {_sql_str(c)})"
+                         for a, b, c in rows)
+        out.append(f"INSERT INTO stat_map VALUES {vals};")
+    return "\n".join(out)
+
+
+_VIEWS = _VIEWS.replace("__MARKET_STAT_SEED__", _market_stat_seed_sql())
 
 # The job classification is a Python dict (runlog.JOB_KIND) and the views need
 # it as SQL. Substituting here keeps ONE source: a job cannot read "batch" in
@@ -368,4 +435,6 @@ VIEWS = {
     "v_edge_test": "does disagreeing with the line pay? read `excess`, not hit rate",
     "v_stream_health": "per SPORT socket, not the collector as one thing: rows, "
                        "closes, refused, resyncs, useful%",
+    "v_board_vs_books": "board lines beside REAL book quotes, live -- one row "
+                        "per (board line x book); NULL book = no live coverage yet",
 }

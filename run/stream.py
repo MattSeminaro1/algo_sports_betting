@@ -224,6 +224,18 @@ MAX_TRACKED_QUOTES = 200_000
 # rather than a theoretical one.
 MIN_FREE_MB = 500.0
 
+# How often real book quotes are flushed through to shared.quotestore, batched
+# rather than written per tick. pickem_ui.py's own live-pricing flusher uses
+# 5s because it is serving one sport an interactive session is watching right
+# now; this collector holds up to MAX_STREAMS sports at once, so writing that
+# often would turn every price change into a commit against the SAME database
+# the bridge, the coverage job and everything else here shares the write lock
+# with. 20s trades a little staleness for not fighting every other writer.
+QUOTE_FLUSH_S = 20.0
+# Same shape as MAX_TRACKED_QUOTES: a stuck flusher must not grow the buffer
+# without bound. Losing it costs one flush cycle of quotes, not a leak.
+MAX_BUFFERED_QUOTES = 200_000
+
 
 class Streamer:
     def __init__(self, sports: list[str], log_heartbeats: bool = False):
@@ -241,6 +253,11 @@ class Streamer:
         self.unchanged = 0
         # venue_id -> ((line, over, under), when it was last written)
         self._last_quote: dict[str, tuple] = {}
+        # (player, market, line, book) -> the freshest real-book quote seen,
+        # write-behind to shared.quotestore. Real books only -- DFS
+        # flat-payout books (PrizePicks, Underdog, Sleeper...) carry no odds
+        # to devig, and quotestore would refuse the one-sided row anyway.
+        self._quote_dirty: dict[tuple, dict] = {}
         # Board players, and how many rows each sport captured for one. A
         # subscription can be busy and useless: soccer_uefa_champs_league
         # published 332 players of whom 28 were on the board (8%), while its
@@ -316,6 +333,7 @@ class Streamer:
             self.by_venue[env.venue] = self.by_venue.get(env.venue, 0) + 1
             self.last_at[env.venue] = time.time()
             self._note_usefulness(env)
+            self._note_book_quote(env)
 
     def _note_usefulness(self, env) -> None:
         """Was this row about a player we could actually bet?
@@ -343,6 +361,71 @@ class Streamer:
         from shared.names import name_key
         if name_key(player) in self._board_players:
             self.onboard[sport] = self.onboard.get(sport, 0) + 1
+
+    def _note_book_quote(self, env) -> None:
+        """Buffer a real book's quote for the periodic quotestore flush.
+
+        This is the only place a live current-state price ever reaches
+        board.db from this collector's 22-sport feed -- see QUOTE_FLUSH_S
+        for why it is buffered rather than written per tick. The market key
+        is normalised HERE, at capture, to the same canonical space
+        map_stat_for() puts a PrizePicks stat into -- v_board_vs_books joins
+        on it directly rather than re-deriving it at read time.
+        """
+        if env.kind != QUOTE:
+            return
+        p = env.payload or {}
+        if p.get("is_dfs_flat_payout"):
+            return
+        player, book, line = p.get("player"), p.get("book"), p.get("line")
+        if not player or not book or line is None:
+            return
+        from shared.feeds.parlayapi import normalize_market
+        market = normalize_market(p.get("market") or "", line)
+        if not market:
+            return
+        if len(self._quote_dirty) > MAX_BUFFERED_QUOTES:
+            self._quote_dirty.clear()
+        src = env.source_ts
+        if src is not None and src >= env.ingest_ts:
+            # Unstamped by the book -- envelope.make() defaults source_ts to
+            # ingest_ts when the feed sent none, so an equal pair means
+            # "unknown timing", not "zero latency". Same rule pickem_ui.py's
+            # start_live() already applies to this same feed.
+            src = None
+        self._quote_dirty[(player, market, float(line), book)] = {
+            "player": player, "market": market, "line": float(line),
+            "book": book, "over_american": p.get("over_american"),
+            "under_american": p.get("under_american"),
+            "sport": p.get("sport"), "commence_time": p.get("commence_time"),
+            "source_ts": src,
+        }
+
+    async def _quotes_flusher(self, every: float = QUOTE_FLUSH_S) -> None:
+        """Write buffered book quotes through to quotestore, batched by sport.
+
+        quotestore.upsert() takes one `sport` for the whole call; pickem_ui.py's
+        own live-pricing flusher groups by sport for the same reason, so a
+        buffer spanning every streamed sport is split the same way here
+        rather than inventing a second convention for the one table both
+        writers share.
+        """
+        from shared import quotestore
+
+        while True:
+            await asyncio.sleep(every)
+            if not self._quote_dirty:
+                continue
+            batch, self._quote_dirty = self._quote_dirty, {}
+            by_sport: dict[str | None, list[dict]] = {}
+            for q in batch.values():
+                by_sport.setdefault(q.get("sport"), []).append(q)
+            try:
+                for sport, rows in by_sport.items():
+                    await asyncio.to_thread(quotestore.upsert, rows, sport)
+            except Exception as e:  # noqa: BLE001 -- persistence must never stop capture
+                print(f"  quote flush failed ({type(e).__name__}: "
+                      f"{str(e)[:120]})", flush=True)
 
     def load_board_players(self) -> int:
         """Every player name the board lists, normalised for comparison."""
@@ -679,6 +762,13 @@ class Streamer:
                                    ts=at)
                 except Exception:  # noqa: BLE001
                     continue
+            # Same 36h as boardstore.prune(), and for the same reason: nothing
+            # else calls this, so a table that used to hold only what one
+            # on-demand pricing session cared about would otherwise grow by
+            # every book quote this collector has EVER seen across every sport
+            # it has streamed since the process started.
+            from shared import quotestore
+            quotestore.prune()
         except Exception:  # noqa: BLE001 -- metrics must never stop capture
             pass
 
@@ -689,6 +779,7 @@ class Streamer:
         tasks = [asyncio.create_task(self._log_consumer(), name="eventlog"),
                  asyncio.create_task(self._disk_guard(), name="disk"),
                  asyncio.create_task(self._stall_watch(), name="stall"),
+                 asyncio.create_task(self._quotes_flusher(), name="quotes"),
                  asyncio.create_task(self._status(status_every), name="status")]
         # Only worth re-deriving the set for an unbounded session; a --hours
         # run is short enough that the set it started with is the set it ends

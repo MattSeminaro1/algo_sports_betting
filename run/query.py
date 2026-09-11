@@ -187,22 +187,14 @@ def _load_market_maps(con) -> None:
     space (what map_stat_for() does), so a board row and a feed row can be
     compared once both sides speak the same market name.
     """
-    from batch_pickem.league_markets import LEAGUES
-    from shared.feeds.parlayapi import _CANONICAL_MARKETS, PARLAY_TO_ODDS_MARKET
+    from batch_pickem.league_markets import stat_map_rows
+    from shared.feeds.parlayapi import market_map_pairs
 
     con.execute("CREATE TABLE market_map(raw_key VARCHAR, canonical VARCHAR)")
-    # Every alias PLUS every canonical name mapped to itself, so a feed row
-    # already carrying the canonical spelling still matches -- normalize_market
-    # passes those through unchanged rather than dropping them as unknown.
-    pairs = list(PARLAY_TO_ODDS_MARKET.items()) + [(m, m) for m in _CANONICAL_MARKETS]
-    con.executemany("INSERT INTO market_map VALUES (?, ?)", pairs)
+    con.executemany("INSERT INTO market_map VALUES (?, ?)", market_map_pairs())
 
     con.execute("CREATE TABLE stat_map(league VARCHAR, pp_stat VARCHAR, canonical VARCHAR)")
-    stat_rows = [(league, pp_stat, canonical)
-                 for league, cfg in LEAGUES.items()
-                 for pp_stat, canonical in cfg.get("stat_map", {}).items()
-                 if canonical]
-    con.executemany("INSERT INTO stat_map VALUES (?, ?, ?)", stat_rows)
+    con.executemany("INSERT INTO stat_map VALUES (?, ?, ?)", stat_map_rows())
 
 
 def query_events(sql: str, limit: int | None = 200):
