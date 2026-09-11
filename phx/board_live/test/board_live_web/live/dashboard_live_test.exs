@@ -39,4 +39,20 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     html = view |> element("button", "Coverage") |> render_click()
     assert html =~ "coverage_audit stays a Python job"
   end
+
+  test "recommendations tab is a stub pointing at what it depends on", %{conn: conn} do
+    {:ok, view, _html} = live(conn, "/")
+    html = view |> element("button", "Recommendations") |> render_click()
+    assert html =~ "_scan_recommendations"
+    assert html =~ "Matched Props being real first"
+  end
+
+  test "docs tab renders real status content, not a stub", %{conn: conn} do
+    {:ok, view, _html} = live(conn, "/")
+    html = view |> element("button", "Docs") |> render_click()
+    assert html =~ "Tab status"
+    assert html =~ "Currently blocked"
+    assert html =~ "one subscription per (API key, sport)"
+    assert html =~ "What stays Python, on purpose"
+  end
 end

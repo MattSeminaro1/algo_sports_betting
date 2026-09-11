@@ -1,9 +1,5 @@
 import Config
 
-# Windows dev boxes can't symlink assets/node_modules without an elevated
-# shell; harmless without colocated hooks, so just silence it here.
-config :phoenix_live_view, :colocated_assets, disable_symlink_warning: true
-
 # For development, we disable any cache and enable
 # debugging and code reloading.
 #

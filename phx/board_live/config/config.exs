@@ -10,6 +10,11 @@ import Config
 config :board_live,
   generators: [timestamp_type: :utc_datetime]
 
+# Windows dev boxes can't symlink assets/node_modules without an elevated
+# shell; harmless without colocated hooks, so just silence it here rather
+# than in one env file at a time.
+config :phoenix_live_view, :colocated_assets, disable_symlink_warning: true
+
 # Configure the endpoint
 config :board_live, BoardLiveWeb.Endpoint,
   url: [host: "localhost"],
