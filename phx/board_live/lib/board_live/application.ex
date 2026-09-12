@@ -18,6 +18,7 @@ defmodule BoardLive.Application do
       ] ++
         parlay_stream_children() ++
         archive_children() ++
+        lake_maintenance_children() ++
         [
           # Start to serve requests, typically the last entry
           BoardLiveWeb.Endpoint
@@ -55,6 +56,18 @@ defmodule BoardLive.Application do
   defp archive_children do
     if Application.get_env(:board_live, :start_archive, true) do
       [BoardLive.Archive]
+    else
+      []
+    end
+  end
+
+  # Same reasoning again: gated so `mix test` doesn't start real timers
+  # scanning/compacting the real data/events tree on every run. Tied to
+  # :start_archive rather than a third flag -- there's nothing to compact,
+  # monitor, or purge without the archive also running.
+  defp lake_maintenance_children do
+    if Application.get_env(:board_live, :start_archive, true) do
+      [BoardLive.Lake.Compactor, BoardLive.Lake.Monitor]
     else
       []
     end

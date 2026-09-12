@@ -61,6 +61,17 @@ batch_pickem/      <- CAPABILITY 1: PrizePicks pick'em batches
 prediction/        <- CAPABILITY 2 + 3: prediction markets
   kalshi.py          Kalshi price client (public API, bots allowed)
   (dkex, signal server, browser extension -- in progress)
+
+phx/board_live/    <- Elixir/Phoenix LiveView: live streaming, in-memory
+                      matching, control panel, and the data lake's own
+                      compaction/monitor/purge (BoardLive.Lake.*). See its
+                      Docs tab (in the running app) for the full status and
+                      what deliberately stays Python. `mix test` from
+                      phx/board_live/ runs its suite.
+
+research/          <- placeholder for future backtesting/ML work (empty on
+                      purpose -- see research/README.md). Not batch_pickem/,
+                      not phx/board_live/: see that README for why.
 ```
 
 The dependency runs one way only: `batch_pickem/ -> shared/ <- prediction/`.

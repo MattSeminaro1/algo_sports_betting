@@ -113,6 +113,30 @@ defmodule BoardLive.HistoryTest do
     test "query/2 for a date with no archive returns an empty list, not an error" do
       assert History.query("1999-01-01") == []
     end
+
+    test "reads a partition BoardLive.Lake.Compactor has already gzipped, transparently", %{
+      tmp: tmp
+    } do
+      write_matched(tmp, "2026-09-01", [@judge_hr, @ohtani_hr])
+      gzip_in_place!(tmp, "2026-09-01")
+
+      assert History.available_dates() == ["2026-09-01"]
+      assert [first, second] = History.query("2026-09-01")
+      assert first["player"] == "Shohei Ohtani"
+      assert second["player"] == "Aaron Judge"
+    end
+
+    test "prefers the plain file when both a plain and .gz copy exist", %{tmp: tmp} do
+      write_matched(tmp, "2026-09-02", [@judge_hr])
+      gzip_in_place!(tmp, "2026-09-02", keep_original: true)
+      # If it silently preferred (or merged with) the .gz, this would still
+      # pass by accident -- write different content to the plain file after
+      # gzipping so only reading the RIGHT one gives the right answer.
+      write_matched(tmp, "2026-09-02", [@ohtani_hr])
+
+      assert [only] = History.query("2026-09-02")
+      assert only["player"] == "Shohei Ohtani"
+    end
   end
 
   defp write_matched(tmp, date, rows) do
@@ -120,5 +144,13 @@ defmodule BoardLive.HistoryTest do
     File.mkdir_p!(dir)
     lines = Enum.map_join(rows, "", &(JSON.encode!(&1) <> "\n"))
     File.write!(Path.join(dir, "matched.jsonl"), lines)
+  end
+
+  defp gzip_in_place!(tmp, date, opts \\ []) do
+    plain = Path.join([tmp, "data/events", "date=#{date}", "venue=board_live", "matched.jsonl"])
+    {:ok, out} = File.open(plain <> ".gz", [:write, :compressed])
+    File.stream!(plain) |> Enum.each(&IO.binwrite(out, &1))
+    File.close(out)
+    unless Keyword.get(opts, :keep_original, false), do: File.rm!(plain)
   end
 end

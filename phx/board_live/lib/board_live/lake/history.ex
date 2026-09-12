@@ -12,6 +12,12 @@ defmodule BoardLive.History do
   real multi-hundred-thousand-line file eventually. @max_lines_scanned caps
   how much of it gets read at all; filtering and the result limit both
   apply on top of that, not instead of it.
+
+  BoardLive.Lake.Compactor gzips finished (non-today) partitions in place,
+  replacing matched.jsonl with matched.jsonl.gz -- this module reads
+  either transparently (Erlang's `:compressed` file mode is plain gzip,
+  the same format the compactor writes), so a query never needs to know
+  or care whether the day it's asking for has been compacted yet.
   """
 
   @max_lines_scanned 500_000
@@ -26,7 +32,7 @@ defmodule BoardLive.History do
       |> File.ls!()
       |> Enum.filter(&String.starts_with?(&1, "date="))
       |> Enum.map(&String.trim_leading(&1, "date="))
-      |> Enum.filter(&File.exists?(matched_path(&1)))
+      |> Enum.filter(&(matched_path(&1) != nil))
       |> Enum.sort(:desc)
     else
       []
@@ -42,22 +48,22 @@ defmodule BoardLive.History do
   scan bound first.
   """
   def query(date, opts \\ []) do
-    path = matched_path(date)
+    case matched_path(date) do
+      nil ->
+        []
 
-    if File.exists?(path) do
-      path
-      |> File.stream!()
-      |> Stream.take(@max_lines_scanned)
-      |> Stream.map(&safe_decode/1)
-      |> Stream.filter(&is_map/1)
-      |> Enum.to_list()
-      |> filter_rows(opts)
-      # Appended oldest-first; newest-first is what every other tab in
-      # this app shows, and what "recent history" means to a viewer.
-      |> Enum.reverse()
-      |> Enum.take(Keyword.get(opts, :limit, @default_limit))
-    else
-      []
+      path ->
+        path
+        |> read_stream()
+        |> Stream.take(@max_lines_scanned)
+        |> Stream.map(&safe_decode/1)
+        |> Stream.filter(&is_map/1)
+        |> Enum.to_list()
+        |> filter_rows(opts)
+        # Appended oldest-first; newest-first is what every other tab in
+        # this app shows, and what "recent history" means to a viewer.
+        |> Enum.reverse()
+        |> Enum.take(Keyword.get(opts, :limit, @default_limit))
     end
   end
 
@@ -88,8 +94,28 @@ defmodule BoardLive.History do
     _ -> nil
   end
 
+  # Prefers the uncompressed file if (improbably) both exist -- the same
+  # crash-recovery-window preference BoardLive.Lake.Compactor's own
+  # `candidates/2` has, so nothing here disagrees with it about which copy
+  # is authoritative. Returns nil when the date has no archive at all.
   defp matched_path(date) do
-    Path.join([events_root(), "date=#{date}", "venue=board_live", "matched.jsonl"])
+    dir = Path.join([events_root(), "date=#{date}", "venue=board_live"])
+    plain = Path.join(dir, "matched.jsonl")
+    gz = plain <> ".gz"
+
+    cond do
+      File.exists?(plain) -> plain
+      File.exists?(gz) -> gz
+      true -> nil
+    end
+  end
+
+  defp read_stream(path) do
+    if String.ends_with?(path, ".gz") do
+      File.stream!(path, [:compressed])
+    else
+      File.stream!(path)
+    end
   end
 
   defp events_root do

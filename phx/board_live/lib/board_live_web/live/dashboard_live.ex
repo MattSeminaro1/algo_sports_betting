@@ -34,6 +34,10 @@ defmodule BoardLiveWeb.DashboardLive do
      |> assign(:sport_stats, poll_sport_stats())
      |> assign(:tier_filter, BoardLive.Matcher.tier_filter())
      |> assign(:control_poll, %{at_ms: now_ms(), seen: 0, matched: 0})
+     |> assign(:lake_stats, BoardLive.Lake.Monitor.stats())
+     |> assign(:compactor_stats, BoardLive.Lake.Compactor.stats())
+     |> assign(:purge_days, "60")
+     |> assign(:purge_result, nil)
      |> assign(:live_sport_filter, "all")
      |> assign(:matched_sport_filter, "all")
      |> assign(:recommendations_sport_filter, "all")
@@ -83,6 +87,36 @@ defmodule BoardLiveWeb.DashboardLive do
   def handle_event("history_query", params, socket) do
     {:noreply, assign_history(socket, params)}
   end
+
+  def handle_event("compact_lake_now", _params, socket) do
+    BoardLive.Lake.Compactor.run_now()
+
+    {:noreply,
+     socket
+     |> assign(:compactor_stats, BoardLive.Lake.Compactor.stats())
+     |> assign(:lake_stats, BoardLive.Lake.Monitor.scan(repo_root()))}
+  end
+
+  def handle_event("set_purge_days", %{"days" => days}, socket) do
+    {:noreply, assign(socket, :purge_days, days)}
+  end
+
+  def handle_event("purge_lake", %{"days" => days}, socket) do
+    case Integer.parse(days) do
+      {n, _} when n >= 0 ->
+        result = BoardLive.Lake.Purge.purge!(repo_root(), n)
+
+        {:noreply,
+         socket
+         |> assign(:purge_result, result)
+         |> assign(:lake_stats, BoardLive.Lake.Monitor.scan(repo_root()))}
+
+      _ ->
+        {:noreply, socket}
+    end
+  end
+
+  defp repo_root, do: Application.get_env(:board_live, :repo_root, ".")
 
   # Re-reads available_dates/0 every query (not just at mount): the archive
   # gains a new date= partition at UTC midnight while a viewer could easily
@@ -147,6 +181,8 @@ defmodule BoardLiveWeb.DashboardLive do
       |> assign(:tick_rate, rate(matcher_stats.seen - prev.seen, elapsed))
       |> assign(:match_rate, rate(matcher_stats.matched - prev.matched, elapsed))
       |> assign(:sport_stats, poll_sport_stats())
+      |> assign(:lake_stats, BoardLive.Lake.Monitor.stats())
+      |> assign(:compactor_stats, BoardLive.Lake.Compactor.stats())
       |> assign(:control_poll, %{
         at_ms: now,
         seen: matcher_stats.seen,
@@ -570,6 +606,95 @@ defmodule BoardLiveWeb.DashboardLive do
             {tier}
           </label>
         </div>
+
+        <h3 class="text-sm font-semibold mt-6 mb-1">Data lake</h3>
+        <p class="text-xs text-gray-500 mb-2">
+          BoardLive.Lake.Monitor scans data/events every 5 minutes;
+          BoardLive.Lake.Compactor gzips finished (non-today) partitions
+          hourly, verifying byte-for-byte before deleting the original --
+          see the Docs tab for the full safety story. Numbers below are
+          from those cached scans, not recomputed on every click.
+        </p>
+        <div :if={@lake_stats} class="flex flex-wrap gap-6 mb-3">
+          <div>
+            <div class={[
+              "text-2xl font-mono",
+              @lake_stats.over_warn? && "text-red-600"
+            ]}>
+              {format_bytes(@lake_stats.total_bytes)}
+            </div>
+            <div class="text-xs text-gray-500">
+              total on disk (warn at {format_bytes(@lake_stats.warn_bytes)})
+            </div>
+          </div>
+          <div>
+            <div class="text-2xl font-mono">{@lake_stats.raw_files}</div>
+            <div class="text-xs text-gray-500">raw .jsonl partitions</div>
+          </div>
+          <div>
+            <div class="text-2xl font-mono">{@lake_stats.compressed_files}</div>
+            <div class="text-xs text-gray-500">compressed .jsonl.gz partitions</div>
+          </div>
+          <div>
+            <div class="text-2xl font-mono">{@lake_stats.days}</div>
+            <div class="text-xs text-gray-500">
+              days on disk ({@lake_stats.oldest_date || "-"} to {@lake_stats.newest_date || "-"})
+            </div>
+          </div>
+        </div>
+        <p :if={@lake_stats && @lake_stats.over_warn?} class="text-sm text-red-600 mb-3">
+          Over the configured warn threshold -- consider purging old partitions below.
+        </p>
+        <p :if={!@lake_stats} class="text-gray-400 italic mb-3">
+          BoardLive.Lake.Monitor isn't running (normal with :start_archive
+          false, e.g. under `mix test`).
+        </p>
+
+        <div class="flex items-center gap-3 mb-4">
+          <button
+            phx-click="compact_lake_now"
+            class="px-3 py-1 text-xs rounded border border-gray-300 hover:bg-gray-50"
+          >
+            Compact now
+          </button>
+          <span :if={@compactor_stats} class="text-xs text-gray-500">
+            last run {format_epoch_dt(@compactor_stats.at)}: compacted {@compactor_stats.partitions},
+            failed {@compactor_stats.failed}, saved {format_bytes(@compactor_stats.saved)}
+          </span>
+          <span :if={!@compactor_stats} class="text-xs text-gray-400 italic">
+            no compaction run yet this boot
+          </span>
+        </div>
+
+        <form
+          id="purge-lake-form"
+          phx-change="set_purge_days"
+          phx-submit="purge_lake"
+          class="flex items-end gap-3"
+        >
+          <div>
+            <label class="block text-xs text-gray-500">Purge partitions older than (days)</label>
+            <input
+              type="number"
+              name="days"
+              min="0"
+              value={@purge_days}
+              class="border rounded px-2 py-1 w-24"
+            />
+          </div>
+          <button
+            type="submit"
+            data-confirm={"Permanently delete every data/events partition older than #{@purge_days} day(s)? This cannot be undone."}
+            class="px-3 py-1 text-xs rounded border border-red-300 text-red-700 hover:bg-red-50"
+          >
+            Purge
+          </button>
+        </form>
+        <p :if={@purge_result} class="text-xs text-gray-500 mt-2">
+          Last purge: deleted {@purge_result.deleted_dirs} partition(s), freed {format_bytes(
+            @purge_result.freed_bytes
+          )}.
+        </p>
       </div>
       <div :if={@tab == "history"}>
         <p class="text-xs text-gray-500 mb-2">
@@ -697,7 +822,7 @@ defmodule BoardLiveWeb.DashboardLive do
         Solid arrows are live and running. Dashed arrows are either
         read-only history (BoardLive.History reading the archive back) or
         not built (Python ML/backtesting against the data lake, as
-        originally planned).
+        originally planned -- see research/ at the repo root).
       </p>
       <svg
         viewBox="0 0 800 700"
@@ -1035,11 +1160,41 @@ defmodule BoardLiveWeb.DashboardLive do
         gone on restart. It now appends every match to <code>data/events/date=YYYY-MM-DD/venue=board_live/matched.jsonl</code>,
         the same directory convention run/stream.py's own event log uses,
         so Python's existing tooling has a real place to find this data
-        rather than a new format to learn. Deliberately minimal: no
-        rotation beyond the daily directory, no compaction, a plain
-        File.write per match rather than a buffered handle -- extend it
-        when a real consumer (a backtest, a Python job) needs more, not
-        speculatively.
+        rather than a new format to learn. A plain File.write per match,
+        still, rather than a buffered handle -- extend that when a real
+        consumer needs the extra throughput, not speculatively.
+      </p>
+      <p>
+        <strong>Compaction, size monitoring, and purge (BoardLive.Lake.*)</strong>
+        -- the three things a data lake that grows forever eventually
+        needs, all now covered without leaving Elixir: <code>BoardLive.Lake.Compactor</code>
+        runs hourly and gzips finished (non-today, UTC) partitions across <em>both</em>
+        venues -- the direct Elixir equivalent of run/compact_events.py,
+        actually broader than it (that job only ever globbed <code>events.jsonl</code>, so it never touched this app's own <code>matched.jsonl</code>). Same safety order as the Python
+        original: write the .gz, verify it byte-for-byte against the
+        source, and only then delete the original -- a kill mid-job just
+        leaves a verified .gz next to its still-there source, and the next
+        run's "resumed" path finishes cleanly rather than redoing the
+        work. <code>BoardLive.History</code>
+        reads either transparently (Erlang's <code>:compressed</code>
+        file
+        mode is the same gzip format), so a query never has to know or
+        care whether a given day has been compacted yet.
+      </p>
+      <p>
+        <code>BoardLive.Lake.Monitor</code>
+        scans data/events every 5 minutes -- total bytes, raw vs.
+        compressed file counts, oldest/newest day on disk -- and flags <code>over_warn?</code>
+        against a configurable byte threshold
+        (<code>:board_live, :lake_warn_bytes</code>, default 5 GB), shown
+        in red on the Control tab so "does not get too big" is something
+        observable rather than hoped for. <code>BoardLive.Lake.Purge</code>
+        is the manual, explicit release valve: deletes whole <code>date=...</code>
+        partitions older than a given day count, real and
+        permanent, which is why it only ever runs from a button click
+        behind a native confirm prompt (<code>data-confirm</code>) --
+        never scheduled, unlike compaction, because unlike gzip this one
+        genuinely loses history.
       </p>
       <p>
         The History tab is BoardLive.Archive's read side -- a plain module,
@@ -1186,8 +1341,43 @@ defmodule BoardLiveWeb.DashboardLive do
           patches this repo's own Python mapping config, gates the change on
           the Python test suite, commits, and pushes. There's nothing to move.
         </li>
-        <li>Historical backtesting and ML, as originally planned.</li>
+        <li>
+          Historical backtesting and ML, as originally planned -- <code>research/</code>
+          at the repo root is a placeholder for it
+          (see its README for why that's a new folder and not <code>batch_pickem/</code>
+          or this Elixir app): needs a full
+          season of game logs, ML tooling, and iteration speed a compiled
+          BEAM app isn't the right tool for. Nothing lives there yet.
+        </li>
       </ul>
+
+      <h2 class="text-lg font-semibold">Repo organization</h2>
+      <p>
+        <code>lib/board_live/</code>
+        is grouped by concern rather than one flat 16-module directory: <code>streaming/</code>
+        (Ticker, Replay, ParlayProtocol, ParlaySocket, ParlaySupervisor --
+        getting quotes in), <code>matching/</code>
+        (Board, Matcher, Devig, MarketMap, Names -- joining a quote to the
+        PrizePicks board), <code>recommendations/</code>
+        (Correlation, ParlayBuilder, Payouts -- what to do with a match), <code>lake/</code>
+        (Archive, History, Compactor, Monitor, Purge -- the data lake, both
+        writing and reading it), and <code>analytics/</code>
+        (Performance -- reading Python's board.db). Module names are
+        unchanged (still <code>BoardLive.Matcher</code>, not <code>BoardLive.Matching.Matcher</code>) -- this is a file-layout
+        change for readability, not a renaming that would have touched
+        every call site and test for no functional gain. <code>test/board_live/</code>
+        mirrors the same grouping.
+      </p>
+      <p>
+        At the repo root: <code>batch_pickem/</code>
+        is untouched and still the working daily-pick pipeline, kept
+        exactly as a fallback; <code>research/</code>
+        is new and empty on purpose (see above); everything else
+        (<code>run/</code>, <code>shared/</code>, <code>prediction/</code>)
+        is unchanged Python that this migration was never going to reach --
+        DataDome-bound scraping, account/bet execution, and <code>coverage_audit.py</code>'s
+        self-patching job, all covered above under "what stays Python."
+      </p>
     </div>
     """
   end
@@ -1259,6 +1449,20 @@ defmodule BoardLiveWeb.DashboardLive do
   defp format_epoch(ts) when is_number(ts) do
     ts |> round() |> DateTime.from_unix!() |> Calendar.strftime("%Y-%m-%d %H:%M")
   end
+
+  # Same %H:%M grain as format_epoch/1, just from a DateTime (what
+  # BoardLive.Lake.Compactor's :at field is) rather than a unix epoch
+  # (what Performance's board.db rows carry).
+  defp format_epoch_dt(nil), do: "-"
+  defp format_epoch_dt(%DateTime{} = dt), do: Calendar.strftime(dt, "%Y-%m-%d %H:%M")
+
+  @doc false
+  # Public and pure so the Control tab's data lake summary is testable
+  # without a real multi-gigabyte directory tree.
+  def format_bytes(n) when n >= 1_000_000_000, do: "#{Float.round(n / 1_000_000_000, 2)} GB"
+  def format_bytes(n) when n >= 1_000_000, do: "#{Float.round(n / 1_000_000, 1)} MB"
+  def format_bytes(n) when n >= 1_000, do: "#{Float.round(n / 1_000, 1)} KB"
+  def format_bytes(n), do: "#{n} B"
 
   defp tab_button(assigns) do
     ~H"""

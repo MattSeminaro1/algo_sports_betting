@@ -320,6 +320,61 @@ defmodule BoardLiveWeb.DashboardLiveTest do
              MapSet.new(BoardLive.Matcher.all_tiers())
   end
 
+  test "control tab's data lake section renders even with the lake GenServers not running",
+       %{conn: conn} do
+    # :start_archive is false in config/test.exs, so BoardLive.Lake.Monitor
+    # and .Compactor never start -- this section must say so, not crash.
+    {:ok, view, _html} = live(conn, "/")
+    html = view |> element("button", "Control") |> render_click()
+
+    assert html =~ "Data lake"
+    assert html =~ "running (normal with :start_archive"
+    assert html =~ "no compaction run yet"
+  end
+
+  test "compact_lake_now doesn't crash when BoardLive.Lake.Compactor isn't running", %{
+    conn: conn
+  } do
+    {:ok, view, _html} = live(conn, "/")
+    view |> element("button", "Control") |> render_click()
+    html = view |> element("button", "Compact now") |> render_click()
+    assert html =~ "Data lake"
+  end
+
+  test "purging with a real scratch repo_root deletes old partitions and reports the result", %{
+    conn: conn
+  } do
+    tmp =
+      Path.join(
+        System.tmp_dir!(),
+        "board_live_dashboard_purge_test_#{System.unique_integer([:positive])}"
+      )
+
+    original = Application.get_env(:board_live, :repo_root)
+    Application.put_env(:board_live, :repo_root, tmp)
+
+    on_exit(fn ->
+      Application.put_env(:board_live, :repo_root, original)
+      File.rm_rf!(tmp)
+    end)
+
+    old_day = Date.utc_today() |> Date.add(-90) |> Date.to_iso8601()
+    dir = Path.join([tmp, "data/events", "date=#{old_day}", "venue=board_live"])
+    File.mkdir_p!(dir)
+    File.write!(Path.join(dir, "matched.jsonl"), "0123456789")
+
+    {:ok, view, _html} = live(conn, "/")
+    view |> element("button", "Control") |> render_click()
+
+    html =
+      view
+      |> form("#purge-lake-form", %{"days" => "30"})
+      |> render_submit()
+
+    assert html =~ "deleted 1 partition"
+    refute File.dir?(dir)
+  end
+
   test "history tab renders without crashing and explains what it queries", %{conn: conn} do
     {:ok, view, _html} = live(conn, "/")
     html = view |> element("button", "History") |> render_click()
