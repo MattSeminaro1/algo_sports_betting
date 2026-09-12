@@ -136,7 +136,8 @@ defmodule BoardLiveWeb.DashboardLive do
             <td class="py-1 pr-3">
               BoardLive.Replay reads real captured quotes from data/events;
               falls back to BoardLive.Ticker's synthetic data if none found.
-              The actual live ParlayAPI socket is still phase 2 -- see below.
+              The live ParlayAPI socket has a dedicated key now -- see below
+              for what's landed and what's still pending.
             </td>
           </tr>
           <tr class="border-b border-gray-100">
@@ -164,28 +165,33 @@ defmodule BoardLiveWeb.DashboardLive do
         </tbody>
       </table>
 
-      <h2 class="text-lg font-semibold">Decided without waiting: replay, not the live socket</h2>
+      <h2 class="text-lg font-semibold">ParlayAPI key: resolved. Live socket: next.</h2>
       <p>
-        The real ParlayAPI GenServer (a live websocket connection, phase 2)
-        is deliberately still not connected. ParlayAPI allows one
-        subscription per (API key, sport) -- run/stream.py measured a second
-        collector on the same key knocking the production <code>algo - stream</code>
-        service off its own subscriptions
-        (2026-09-07: seven sports falsely reported as capturing nothing).
-        <code>data/events/date=2026-09-11/venue=parlayapi/events.jsonl</code>
-        was 7.1GB and still growing when this was written, which is that
-        service actively capturing right now -- so touching the live socket
-        with the same key stays a decision for whoever holds it, not
-        something to default into while unsupervised.
+        Earlier tonight, no second key existed, so <code>BoardLive.Replay</code>
+        read real captured quotes out of the event log instead of touching the
+        live socket -- read-only, no way to contend with the production <code>algo - stream</code>
+        collector for its one subscription. That's
+        since changed: all prior ParlayAPI keys were revoked and one new key
+        was issued, dedicated fully to this Elixir app. <code>algo - stream</code>
+        is stopped and its scheduled task disabled
+        (it would otherwise pick up the same <code>PARLAY_API_KEY</code>
+        env
+        var name and fight the new connection for it the moment the socket
+        opens) -- Python is no longer the live ParlayAPI collector.
       </p>
       <p>
-        Reading the file that collector already wrote is a different thing
-        entirely: read-only, no socket, no key, no way to contend for the
-        subscription. <code>BoardLive.Replay</code> does that instead --
-        real player/market/line/odds, replayed from a genuine capture
-        rather than invented. It's a real gap that the Live Board still
-        isn't the live socket, not something to gloss over; it's the piece
-        that stays open until the API key question gets an answer.
+        <code>BoardLive.ParlayProtocol</code>
+        ports the one part of <code>parlay_ws.py</code>
+        that had to be right before that socket ever
+        opens: close code 1013 means two OPPOSITE things (resync if the
+        session carried a frame, refusal if it never did), and getting that
+        backwards cost the Python collector 120s of a sport every time it
+        happened -- 182 times in 28 minutes, measured. That logic is ported
+        and tested now. What's still not written is the actual socket
+        (<code>BoardLive.ParlayLive</code>, using WebSockex) -- deliberately
+        held back rather than rushed against a freshly dedicated key with the
+        night's time budget running out. Live Board is still <code>BoardLive.Replay</code>'s real-but-replayed data until that
+        lands.
       </p>
 
       <h2 class="text-lg font-semibold">What stays Python, on purpose</h2>
