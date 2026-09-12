@@ -182,6 +182,86 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     assert html =~ "NOT a measured correlation study"
   end
 
+  test "possible legs builds a cross-team parlay and rejects a same-team-only pool", %{
+    conn: conn
+  } do
+    {:ok, view, _html} = live(conn, "/")
+
+    judge = %{
+      player: "Aaron Judge",
+      sport: "baseball_mlb",
+      player_team: "NYY",
+      league: "MLB",
+      market: "Home Runs",
+      book: "draftkings",
+      book_line: 0.5,
+      pp_line: 0.5,
+      pp_tier: "standard",
+      pp_is_discounted: false,
+      line_match: true,
+      fair_prob_over: 0.6,
+      fair_prob_under: 0.4,
+      at: DateTime.utc_now()
+    }
+
+    ohtani = %{
+      judge
+      | player: "Shohei Ohtani",
+        player_team: "LAD",
+        fair_prob_over: 0.55,
+        fair_prob_under: 0.45
+    }
+
+    Phoenix.PubSub.broadcast(BoardLive.PubSub, BoardLive.Matcher.topic(), {:matched, judge})
+    Phoenix.PubSub.broadcast(BoardLive.PubSub, BoardLive.Matcher.topic(), {:matched, ohtani})
+
+    html = view |> element("button", "Recommendations") |> render_click()
+
+    assert html =~ "Possible legs (2-6 leg parlays)"
+    assert html =~ "AT LEAST 2 DIFFERENT TEAMS"
+    # NYY + LAD -- a real cross-team 2-leg parlay should have formed.
+    assert html =~ "Aaron Judge"
+    assert html =~ "Shohei Ohtani"
+    refute html =~ "need at least 2 different teams"
+  end
+
+  test "the recommendations sport filter narrows single-leg rows to one sport", %{conn: conn} do
+    {:ok, view, _html} = live(conn, "/")
+
+    nba = %{
+      player: "NBA Rec Player",
+      sport: "basketball_nba",
+      player_team: "DEN",
+      league: "NBA",
+      market: "Points",
+      book: "draftkings",
+      book_line: 20.5,
+      pp_line: 20.5,
+      pp_tier: "standard",
+      pp_is_discounted: false,
+      line_match: true,
+      fair_prob_over: 0.6,
+      fair_prob_under: 0.4,
+      at: DateTime.utc_now()
+    }
+
+    mlb = %{nba | player: "MLB Rec Player", sport: "baseball_mlb", player_team: "NYY"}
+
+    Phoenix.PubSub.broadcast(BoardLive.PubSub, BoardLive.Matcher.topic(), {:matched, nba})
+    Phoenix.PubSub.broadcast(BoardLive.PubSub, BoardLive.Matcher.topic(), {:matched, mlb})
+    view |> element("button", "Recommendations") |> render_click()
+
+    html =
+      view
+      |> element(
+        "button[phx-click='filter_recommendations_sport'][phx-value-sport='basketball_nba']"
+      )
+      |> render_click()
+
+    assert html =~ "NBA Rec Player"
+    refute html =~ "MLB Rec Player"
+  end
+
   test "control tab lists all 4 streamed sports and shows rates at zero before any poll", %{
     conn: conn
   } do
@@ -276,6 +356,7 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     assert html =~ "How it fits together"
     assert html =~ "Pipeline diagram"
     assert html =~ "Possible parlays: real payout math, not real correlation"
+    assert html =~ "BoardLive.ParlayBuilder"
     assert html =~ "Performance: raw rows, real database, no new collection"
     assert html =~ "Found live: the old event log going stale"
     assert html =~ "What stays Python, on purpose"

@@ -36,6 +36,7 @@ defmodule BoardLiveWeb.DashboardLive do
      |> assign(:control_poll, %{at_ms: now_ms(), seen: 0, matched: 0})
      |> assign(:live_sport_filter, "all")
      |> assign(:matched_sport_filter, "all")
+     |> assign(:recommendations_sport_filter, "all")
      |> assign_history(%{})}
   end
 
@@ -50,6 +51,10 @@ defmodule BoardLiveWeb.DashboardLive do
 
   def handle_event("filter_matched_sport", %{"sport" => sport}, socket) do
     {:noreply, assign(socket, :matched_sport_filter, sport)}
+  end
+
+  def handle_event("filter_recommendations_sport", %{"sport" => sport}, socket) do
+    {:noreply, assign(socket, :recommendations_sport_filter, sport)}
   end
 
   def handle_event("toggle_sport", %{"sport" => sport}, socket) do
@@ -283,6 +288,8 @@ defmodule BoardLiveWeb.DashboardLive do
           probability curve, not ported here). A real edge signal, a
           simplified one -- see Docs.
         </p>
+        <.stream_filter selected={@recommendations_sport_filter} event="filter_recommendations_sport" />
+        <% rec_matches = filter_by_sport(@matches, @recommendations_sport_filter) %>
         <table class="w-full text-sm">
           <thead>
             <tr class="text-left border-b">
@@ -299,7 +306,7 @@ defmodule BoardLiveWeb.DashboardLive do
             </tr>
           </thead>
           <tbody>
-            <tr :for={r <- top_recommendations(@matches)} class="border-b border-gray-100">
+            <tr :for={r <- top_recommendations(rec_matches)} class="border-b border-gray-100">
               <td class="py-1 pr-3">{r.player}</td>
               <td class="py-1 pr-3 font-mono text-xs">{r.sport}</td>
               <td class="py-1 pr-3">{r.market}</td>
@@ -313,7 +320,7 @@ defmodule BoardLiveWeb.DashboardLive do
             </tr>
           </tbody>
         </table>
-        <p :if={@matches == []} class="text-gray-400 italic">
+        <p :if={rec_matches == []} class="text-gray-400 italic">
           no matches yet -- Recommendations ranks Matched Props, nothing to rank
           until that tab has rows.
         </p>
@@ -329,7 +336,7 @@ defmodule BoardLiveWeb.DashboardLive do
           Docs for why this is directionally conservative, not optimistic,
           if teammates really are positively correlated.
         </p>
-        <% pairs = BoardLive.Correlation.candidate_pairs(@matches) %>
+        <% pairs = BoardLive.Correlation.candidate_pairs(rec_matches) %>
         <table class="w-full text-sm">
           <thead>
             <tr class="text-left border-b">
@@ -365,6 +372,56 @@ defmodule BoardLiveWeb.DashboardLive do
         </table>
         <p :if={pairs == []} class="text-gray-400 italic">
           no same-team pairs among current matches yet
+        </p>
+
+        <h3 class="text-sm font-semibold mt-6 mb-1">Possible legs (2-6 leg parlays)</h3>
+        <p class="text-xs text-gray-500 mb-2">
+          General parlay construction, not a correlation candidate list --
+          the opposite requirement from the table above: every parlay here
+          needs AT LEAST 2 DIFFERENT TEAMS, so a suggestion is never quietly
+          a same-game stack. Each player contributes only their single
+          best-edge leg, drawn from the top 12 legs by edge (combinations
+          grow fast: capping the pool is what keeps this instant rather than
+          exhaustive). Joint Prob is still INDEPENDENCE-assumed per leg --
+          same caveat as every other EV number on this page, worse the more
+          legs you add, since each extra independence-assumed leg compounds
+          the same unverified assumption. Multiplier/Breakeven are the real
+          PrizePicks Power numbers for that many legs.
+        </p>
+        <% parlays = BoardLive.ParlayBuilder.possible_parlays(rec_matches) %>
+        <table class="w-full text-sm">
+          <thead>
+            <tr class="text-left border-b">
+              <th class="py-1 pr-3">Legs</th>
+              <th class="py-1 pr-3">Teams</th>
+              <th class="py-1 pr-3">Picks</th>
+              <th class="py-1 pr-3">Joint Prob</th>
+              <th class="py-1 pr-3">Multiplier</th>
+              <th class="py-1 pr-3">Breakeven</th>
+              <th class="py-1 pr-3">EV</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr :for={p <- parlays} class="border-b border-gray-100">
+              <td class="py-1 pr-3">{p.size}</td>
+              <td class="py-1 pr-3 font-mono text-xs">{Enum.join(p.teams, ", ")}</td>
+              <td class="py-1 pr-3 text-xs">
+                <div :for={leg <- p.legs}>{leg.side} {leg.player} {leg.market} {leg.pp_line}</div>
+              </td>
+              <td class="py-1 pr-3 font-mono">{p.joint_prob_independent}</td>
+              <td class="py-1 pr-3 font-mono">{p.multiplier}x</td>
+              <td class="py-1 pr-3 font-mono">{p.breakeven_prob}</td>
+              <td class={[
+                "py-1 pr-3 font-mono",
+                if(p.ev > 0, do: "text-green-600", else: "text-gray-400")
+              ]}>
+                {if p.ev > 0, do: "+"}{p.ev}
+              </td>
+            </tr>
+          </tbody>
+        </table>
+        <p :if={parlays == []} class="text-gray-400 italic">
+          need at least 2 different teams among current matches to build a parlay
         </p>
       </div>
       <div :if={@tab == "performance"}>
@@ -1044,6 +1101,25 @@ defmodule BoardLiveWeb.DashboardLive do
         combinations for no real gain, so "this team's two best current
         edges" is the actual claim being made, not "every possible
         same-team combination."
+      </p>
+      <p>
+        <code>BoardLive.ParlayBuilder</code>
+        is the deliberate OPPOSITE of the same-team table: general 2-to-6-leg
+        parlays that REQUIRE at least 2 different teams, so a suggestion is
+        never quietly a same-game stack. Every leg is still priced
+        independently (same caveat, compounding with each extra leg --
+        a 6-leg parlay's joint probability rests on 6 unverified
+        independence assumptions multiplied together, not 1). Combinations
+        are drawn from only the top 12 legs by edge, capped, not exhaustive
+        -- C(20, 6) is 38,760, and ranking by edge first means the legs
+        worth combining are the ones actually combined.
+      </p>
+      <p>
+        All three Recommendations sections (single-leg, same-team pairs,
+        cross-team parlays) share one sport filter now, the same
+        filter_by_sport/2 + stream_filter component Live Board and Matched
+        Props use -- "by stream" applies uniformly across the app, not just
+        where it was first built.
       </p>
 
       <h2 class="text-lg font-semibold">Performance: raw rows, real database, no new collection</h2>

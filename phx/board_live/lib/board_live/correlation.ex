@@ -44,7 +44,12 @@ defmodule BoardLive.Correlation do
     |> Enum.take(n)
   end
 
-  defp best_leg_per_player(matches) do
+  @doc false
+  # Public: BoardLive.ParlayBuilder reuses this exact "one leg per player,
+  # their best current edge" reduction rather than re-deriving it -- same
+  # DRY reasoning as Replay.to_quote/1 being shared between the file
+  # scan and the live socket.
+  def best_leg_per_player(matches) do
     matches
     |> Enum.filter(&(Map.get(&1, :player_team) not in [nil, ""]))
     |> Enum.map(&to_leg/1)
