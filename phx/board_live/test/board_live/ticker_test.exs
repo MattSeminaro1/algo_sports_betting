@@ -18,6 +18,14 @@ defmodule BoardLive.TickerTest do
     "C. McCaffrey" => ~w(rushing_yards receptions receiving_yards)
   }
 
+  @sport_by_player %{
+    "A. Judge" => "baseball_mlb",
+    "S. Ohtani" => "baseball_mlb",
+    "J. Allen" => "americanfootball_nfl",
+    "N. Jokic" => "basketball_nba",
+    "C. McCaffrey" => "americanfootball_nfl"
+  }
+
   @market_ranges %{
     "hits" => {0.5, 2.5},
     "total_bases" => {1.5, 3.5},
@@ -72,6 +80,13 @@ defmodule BoardLive.TickerTest do
       # sides would be the book giving away free EV, which doesn't happen.
       refute over > 0 and under > 0,
              "over #{over} and under #{under} can't both be plus money"
+    end
+  end
+
+  test "every draw carries a real sport, consistent with the player's own market set" do
+    for i <- 1..500 do
+      %{player: player, sport: sport} = BoardLive.Ticker.random_quote(i)
+      assert sport == Map.fetch!(@sport_by_player, player)
     end
   end
 end

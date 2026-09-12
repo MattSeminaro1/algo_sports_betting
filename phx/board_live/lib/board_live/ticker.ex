@@ -41,6 +41,19 @@ defmodule BoardLive.Ticker do
     "C. McCaffrey" => ["rushing_yards", "receptions", "receiving_yards"]
   }
 
+  # player -> one of the 4 real streamed sports (no americanfootball_ncaaf
+  # representative here; a minor, accepted gap in a last-resort fallback)
+  # so a quote from this fallback can still be filtered "by stream"
+  # (BoardLive.ParlaySupervisor.enabled?/1, DashboardLive's stream filter)
+  # the same way a real quote can.
+  @player_sport %{
+    "A. Judge" => "baseball_mlb",
+    "S. Ohtani" => "baseball_mlb",
+    "J. Allen" => "americanfootball_nfl",
+    "N. Jokic" => "basketball_nba",
+    "C. McCaffrey" => "americanfootball_nfl"
+  }
+
   # market -> {min, max} for a line that looks like a real prop, not a
   # uniform draw across a range no market actually uses.
   @market_ranges %{
@@ -71,6 +84,7 @@ defmodule BoardLive.Ticker do
     %{
       id: id,
       player: player,
+      sport: Map.fetch!(@player_sport, player),
       market: market,
       line: random_line(market),
       # Same field names the real pipeline uses (shared/quotes.py's BookLine,

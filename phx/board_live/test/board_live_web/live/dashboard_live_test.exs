@@ -20,6 +20,7 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     fake_quote = %{
       id: 1,
       player: "Test Player",
+      sport: "basketball_nba",
       market: "points",
       line: 25.5,
       over_american: -115,
@@ -45,6 +46,45 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     # it can't be misread as another negative number.
     assert html =~ "-115"
     assert html =~ "+105"
+    assert html =~ "basketball_nba"
+  end
+
+  test "the stream filter narrows Live Board to one sport and back to all", %{conn: conn} do
+    {:ok, view, _html} = live(conn, "/")
+
+    nba_quote = %{
+      id: 1,
+      player: "NBA Player",
+      sport: "basketball_nba",
+      market: "points",
+      line: 20.5,
+      over_american: -110,
+      under_american: -110,
+      book: "testbook",
+      at: DateTime.utc_now()
+    }
+
+    mlb_quote = %{nba_quote | id: 2, player: "MLB Player", sport: "baseball_mlb"}
+
+    Phoenix.PubSub.broadcast(BoardLive.PubSub, BoardLive.Replay.topic(), {:tick, nba_quote})
+    Phoenix.PubSub.broadcast(BoardLive.PubSub, BoardLive.Replay.topic(), {:tick, mlb_quote})
+    render(view)
+
+    html =
+      view
+      |> element("button[phx-click='filter_live_sport'][phx-value-sport='basketball_nba']")
+      |> render_click()
+
+    assert html =~ "NBA Player"
+    refute html =~ "MLB Player"
+
+    html_all =
+      view
+      |> element("button[phx-click='filter_live_sport'][phx-value-sport='all']")
+      |> render_click()
+
+    assert html_all =~ "NBA Player"
+    assert html_all =~ "MLB Player"
   end
 
   test "switching tabs shows the matching stub panel", %{conn: conn} do
@@ -58,7 +98,9 @@ defmodule BoardLiveWeb.DashboardLiveTest do
 
     matched = %{
       player: "Aaron Judge",
+      sport: "baseball_mlb",
       league: "MLB",
+      player_team: "NYY",
       market: "Home Runs",
       book: "draftkings",
       book_line: 0.5,
@@ -90,6 +132,41 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     {:ok, view, _html} = live(conn, "/")
     html = view |> element("button", "Recommendations") |> render_click()
     assert html =~ "NOT PrizePicks-specific EV"
+  end
+
+  test "possible parlays shows a real same-team pair with real payout math", %{conn: conn} do
+    {:ok, view, _html} = live(conn, "/")
+
+    judge = %{
+      player: "Aaron Judge",
+      sport: "baseball_mlb",
+      player_team: "NYY",
+      league: "MLB",
+      market: "Home Runs",
+      book: "draftkings",
+      book_line: 0.5,
+      pp_line: 0.5,
+      pp_tier: "standard",
+      pp_is_discounted: false,
+      line_match: true,
+      fair_prob_over: 0.6,
+      fair_prob_under: 0.4,
+      at: DateTime.utc_now()
+    }
+
+    stanton = %{judge | player: "Giancarlo Stanton", fair_prob_over: 0.55, fair_prob_under: 0.45}
+
+    Phoenix.PubSub.broadcast(BoardLive.PubSub, BoardLive.Matcher.topic(), {:matched, judge})
+    Phoenix.PubSub.broadcast(BoardLive.PubSub, BoardLive.Matcher.topic(), {:matched, stanton})
+
+    html = view |> element("button", "Recommendations") |> render_click()
+
+    assert html =~ "Possible parlays"
+    assert html =~ "Aaron Judge"
+    assert html =~ "Giancarlo Stanton"
+    # real 2-pick Power multiplier
+    assert html =~ "3.0x"
+    assert html =~ "NOT a measured correlation study"
   end
 
   test "control tab lists all 4 streamed sports and shows rates at zero before any poll", %{
@@ -183,6 +260,9 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     assert html =~ "Fixed, found from real use"
     assert html =~ "The History tab is"
     assert html =~ "read side"
+    assert html =~ "How it fits together"
+    assert html =~ "Pipeline diagram"
+    assert html =~ "Possible parlays: real payout math, not real correlation"
     assert html =~ "What stays Python, on purpose"
   end
 end

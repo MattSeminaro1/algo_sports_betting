@@ -72,6 +72,7 @@ defmodule BoardLive.History do
     end)
     |> maybe_filter(opts[:market], fn row, m -> row["market"] == m end)
     |> maybe_filter(opts[:tier], fn row, t -> row["pp_tier"] == t end)
+    |> maybe_filter(opts[:sport], fn row, s -> row["sport"] == s end)
   end
 
   defp maybe_filter(rows, nil, _fun), do: rows

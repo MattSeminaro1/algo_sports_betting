@@ -34,12 +34,22 @@ defmodule BoardLiveWeb.DashboardLive do
      |> assign(:sport_stats, poll_sport_stats())
      |> assign(:tier_filter, BoardLive.Matcher.tier_filter())
      |> assign(:control_poll, %{at_ms: now_ms(), seen: 0, matched: 0})
+     |> assign(:live_sport_filter, "all")
+     |> assign(:matched_sport_filter, "all")
      |> assign_history(%{})}
   end
 
   @impl true
   def handle_event("switch_tab", %{"tab" => tab}, socket) do
     {:noreply, assign(socket, :tab, tab)}
+  end
+
+  def handle_event("filter_live_sport", %{"sport" => sport}, socket) do
+    {:noreply, assign(socket, :live_sport_filter, sport)}
+  end
+
+  def handle_event("filter_matched_sport", %{"sport" => sport}, socket) do
+    {:noreply, assign(socket, :matched_sport_filter, sport)}
   end
 
   def handle_event("toggle_sport", %{"sport" => sport}, socket) do
@@ -80,13 +90,15 @@ defmodule BoardLiveWeb.DashboardLive do
     player = Map.get(params, "player", socket.assigns[:history_player] || "")
     market = Map.get(params, "market", socket.assigns[:history_market] || "")
     tier = Map.get(params, "tier", socket.assigns[:history_tier] || "")
+    sport = Map.get(params, "sport", socket.assigns[:history_sport] || "")
 
     rows =
       if date do
         BoardLive.History.query(date,
           player: player,
           market: blank_to_nil(market),
-          tier: blank_to_nil(tier)
+          tier: blank_to_nil(tier),
+          sport: blank_to_nil(sport)
         )
       else
         []
@@ -98,6 +110,7 @@ defmodule BoardLiveWeb.DashboardLive do
     |> assign(:history_player, player)
     |> assign(:history_market, market)
     |> assign(:history_tier, tier)
+    |> assign(:history_sport, sport)
     |> assign(:history_rows, rows)
   end
 
@@ -182,9 +195,11 @@ defmodule BoardLiveWeb.DashboardLive do
       </div>
 
       <div :if={@tab == "live"}>
+        <.stream_filter selected={@live_sport_filter} event="filter_live_sport" />
         <table class="w-full text-sm">
           <thead>
             <tr class="text-left border-b">
+              <th class="py-1 pr-3">Sport</th>
               <th class="py-1 pr-3">Player</th>
               <th class="py-1 pr-3">Market</th>
               <th class="py-1 pr-3">Line</th>
@@ -194,7 +209,11 @@ defmodule BoardLiveWeb.DashboardLive do
             </tr>
           </thead>
           <tbody>
-            <tr :for={r <- @rows} class="border-b border-gray-100">
+            <tr
+              :for={r <- filter_by_sport(@rows, @live_sport_filter)}
+              class="border-b border-gray-100"
+            >
+              <td class="py-1 pr-3 font-mono text-xs">{r.sport}</td>
               <td class="py-1 pr-3">{r.player}</td>
               <td class="py-1 pr-3">{r.market}</td>
               <td class="py-1 pr-3">{r.line}</td>
@@ -216,9 +235,11 @@ defmodule BoardLiveWeb.DashboardLive do
           with BoardLive.Devig. <code>line_match</code> is false when PrizePicks' line
           differs from the book's -- itself a signal, not an error.
         </p>
+        <.stream_filter selected={@matched_sport_filter} event="filter_matched_sport" />
         <table class="w-full text-sm">
           <thead>
             <tr class="text-left border-b">
+              <th class="py-1 pr-3">Sport</th>
               <th class="py-1 pr-3">Player</th>
               <th class="py-1 pr-3">Market</th>
               <th class="py-1 pr-3">PP Line</th>
@@ -229,7 +250,11 @@ defmodule BoardLiveWeb.DashboardLive do
             </tr>
           </thead>
           <tbody>
-            <tr :for={m <- @matches} class="border-b border-gray-100">
+            <tr
+              :for={m <- filter_by_sport(@matches, @matched_sport_filter)}
+              class="border-b border-gray-100"
+            >
+              <td class="py-1 pr-3 font-mono text-xs">{m.sport}</td>
               <td class="py-1 pr-3">{m.player}</td>
               <td class="py-1 pr-3">{m.market}</td>
               <td class="py-1 pr-3">{m.pp_line}</td>
@@ -291,6 +316,55 @@ defmodule BoardLiveWeb.DashboardLive do
         <p :if={@matches == []} class="text-gray-400 italic">
           no matches yet -- Recommendations ranks Matched Props, nothing to rank
           until that tab has rows.
+        </p>
+
+        <h3 class="text-sm font-semibold mt-6 mb-1">Possible parlays (same-team pairs)</h3>
+        <p class="text-xs text-gray-500 mb-2">
+          NOT a measured correlation study -- same team is a CANDIDATE signal
+          (what batch_pickem/correlation.py exists to verify empirically
+          against a season of game logs this app doesn't have), and Joint
+          Prob below assumes INDEPENDENCE (p1 x p2), not a measured joint
+          rate. Multiplier and Breakeven are the real PrizePicks 2-pick Power
+          numbers (BoardLive.Payouts, measured off real placed entries). See
+          Docs for why this is directionally conservative, not optimistic,
+          if teammates really are positively correlated.
+        </p>
+        <% pairs = BoardLive.Correlation.candidate_pairs(@matches) %>
+        <table class="w-full text-sm">
+          <thead>
+            <tr class="text-left border-b">
+              <th class="py-1 pr-3">Team</th>
+              <th class="py-1 pr-3">Leg 1</th>
+              <th class="py-1 pr-3">Leg 2</th>
+              <th class="py-1 pr-3">Joint Prob</th>
+              <th class="py-1 pr-3">Multiplier</th>
+              <th class="py-1 pr-3">Breakeven</th>
+              <th class="py-1 pr-3">EV</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr :for={p <- pairs} class="border-b border-gray-100">
+              <td class="py-1 pr-3 font-mono text-xs">{p.team}</td>
+              <td class="py-1 pr-3">
+                {p.leg_a.side} {p.leg_a.player} {p.leg_a.market} {p.leg_a.pp_line}
+              </td>
+              <td class="py-1 pr-3">
+                {p.leg_b.side} {p.leg_b.player} {p.leg_b.market} {p.leg_b.pp_line}
+              </td>
+              <td class="py-1 pr-3 font-mono">{p.joint_prob_independent}</td>
+              <td class="py-1 pr-3 font-mono">{p.multiplier}x</td>
+              <td class="py-1 pr-3 font-mono">{p.breakeven_prob}</td>
+              <td class={[
+                "py-1 pr-3 font-mono",
+                if(p.ev > 0, do: "text-green-600", else: "text-gray-400")
+              ]}>
+                {if p.ev > 0, do: "+"}{p.ev}
+              </td>
+            </tr>
+          </tbody>
+        </table>
+        <p :if={pairs == []} class="text-gray-400 italic">
+          no same-team pairs among current matches yet
         </p>
       </div>
       <div :if={@tab == "performance"} class="text-gray-400 italic">
@@ -434,6 +508,19 @@ defmodule BoardLiveWeb.DashboardLive do
               </option>
             </select>
           </div>
+          <div>
+            <label class="block text-xs text-gray-500">Sport</label>
+            <select name="sport" class="border rounded px-2 py-1">
+              <option value="" selected={@history_sport == ""}>any</option>
+              <option
+                :for={s <- BoardLive.ParlaySupervisor.sports()}
+                value={s}
+                selected={s == @history_sport}
+              >
+                {s}
+              </option>
+            </select>
+          </div>
         </form>
 
         <p :if={@history_dates == []} class="text-gray-400 italic">
@@ -444,6 +531,7 @@ defmodule BoardLiveWeb.DashboardLive do
           <thead>
             <tr class="text-left border-b">
               <th class="py-1 pr-3">At</th>
+              <th class="py-1 pr-3">Sport</th>
               <th class="py-1 pr-3">Player</th>
               <th class="py-1 pr-3">Market</th>
               <th class="py-1 pr-3">Tier</th>
@@ -456,6 +544,7 @@ defmodule BoardLiveWeb.DashboardLive do
           <tbody>
             <tr :for={r <- @history_rows} class="border-b border-gray-100">
               <td class="py-1 pr-3 text-gray-400">{r["at"]}</td>
+              <td class="py-1 pr-3 font-mono text-xs">{r["sport"]}</td>
               <td class="py-1 pr-3">{r["player"]}</td>
               <td class="py-1 pr-3">{r["market"]}</td>
               <td class="py-1 pr-3 capitalize">{r["pp_tier"]}</td>
@@ -488,6 +577,160 @@ defmodule BoardLiveWeb.DashboardLive do
         the running status of that migration, not a finished feature list --
         update it as each phase below actually lands.
       </p>
+
+      <h2 class="text-lg font-semibold">How it fits together</h2>
+      <p class="text-xs text-gray-500">
+        Solid arrows are live and running. Dashed arrows are either
+        read-only history (BoardLive.History reading the archive back) or
+        not built (Python ML/backtesting against the data lake, as
+        originally planned).
+      </p>
+      <svg
+        viewBox="0 0 800 700"
+        class="w-full h-auto"
+        role="img"
+        aria-label="Pipeline diagram: ParlayAPI and PrizePicks feed BoardLive.Matcher via board:ticks, which emits board:matched to the LiveView UI and BoardLive.Archive."
+      >
+        <defs>
+          <marker
+            id="arrow"
+            viewBox="0 0 10 10"
+            refX="9"
+            refY="5"
+            markerWidth="7"
+            markerHeight="7"
+            orient="auto-start-reverse"
+          >
+            <path d="M0,0 L10,5 L0,10 z" fill="#6b7280" />
+          </marker>
+        </defs>
+
+        <g font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="#374151">
+          <%!-- external services --%>
+          <rect x="30" y="20" width="170" height="46" rx="6" fill="#eff6ff" stroke="#93c5fd" />
+          <text x="115" y="48" text-anchor="middle">ParlayAPI</text>
+
+          <rect x="600" y="20" width="170" height="46" rx="6" fill="#eff6ff" stroke="#93c5fd" />
+          <text x="685" y="48" text-anchor="middle">PrizePicks.com</text>
+
+          <%!-- ingestion --%>
+          <rect x="20" y="106" width="190" height="52" rx="6" fill="#f0fdf4" stroke="#86efac" />
+          <text x="115" y="127" text-anchor="middle">BoardLive.ParlaySocket</text>
+          <text x="115" y="143" text-anchor="middle" font-size="10" fill="#6b7280">
+            x4 sports, :gun, live
+          </text>
+
+          <rect x="590" y="106" width="190" height="52" rx="6" fill="#fefce8" stroke="#fde047" />
+          <text x="685" y="127" text-anchor="middle">Python: scrape +</text>
+          <text x="685" y="143" text-anchor="middle">extension relay</text>
+
+          <rect
+            x="230"
+            y="106"
+            width="160"
+            height="52"
+            rx="6"
+            stroke-dasharray="4 3"
+            fill="#f9fafb"
+            stroke="#9ca3af"
+          />
+          <text x="310" y="127" text-anchor="middle" font-size="10">data/events</text>
+          <text x="310" y="141" text-anchor="middle" font-size="10">venue=parlayapi (old)</text>
+
+          <%!-- board file + replay/board --%>
+          <rect x="590" y="196" width="190" height="44" rx="6" fill="#fefce8" stroke="#fde047" />
+          <text x="685" y="223" text-anchor="middle">data/board_latest.jsonl</text>
+
+          <rect x="230" y="196" width="160" height="52" rx="6" fill="#f0fdf4" stroke="#86efac" />
+          <text x="310" y="217" text-anchor="middle">BoardLive.Replay</text>
+          <text x="310" y="233" text-anchor="middle" font-size="10" fill="#6b7280">
+            baseline, sport-aware
+          </text>
+
+          <rect x="590" y="270" width="190" height="44" rx="6" fill="#f0fdf4" stroke="#86efac" />
+          <text x="685" y="297" text-anchor="middle">BoardLive.Board</text>
+
+          <%!-- board:ticks topic --%>
+          <rect x="60" y="290" width="330" height="40" rx="20" fill="#f3f4f6" stroke="#9ca3af" />
+          <text x="225" y="315" text-anchor="middle" font-weight="bold">"board:ticks" (PubSub)</text>
+
+          <%!-- matcher --%>
+          <rect x="270" y="380" width="260" height="66" rx="6" fill="#eef2ff" stroke="#a5b4fc" />
+          <text x="400" y="402" text-anchor="middle" font-weight="bold">BoardLive.Matcher</text>
+          <text x="400" y="418" text-anchor="middle" font-size="10" fill="#6b7280">
+            name_key + market map + devig
+          </text>
+          <text x="400" y="432" text-anchor="middle" font-size="10" fill="#6b7280">
+            tier filter (Control tab)
+          </text>
+
+          <%!-- board:matched topic --%>
+          <rect x="285" y="480" width="230" height="40" rx="20" fill="#f3f4f6" stroke="#9ca3af" />
+          <text x="400" y="505" text-anchor="middle" font-weight="bold">
+            "board:matched" (PubSub)
+          </text>
+
+          <%!-- UI + archive --%>
+          <rect x="60" y="570" width="330" height="66" rx="6" fill="#eef2ff" stroke="#a5b4fc" />
+          <text x="225" y="592" text-anchor="middle" font-weight="bold">
+            BoardLiveWeb.DashboardLive
+          </text>
+          <text x="225" y="608" text-anchor="middle" font-size="10" fill="#6b7280">
+            Live/Matched/Recommendations
+          </text>
+          <text x="225" y="622" text-anchor="middle" font-size="10" fill="#6b7280">
+            + Parlays/Control/History
+          </text>
+
+          <rect x="450" y="570" width="300" height="52" rx="6" fill="#fdf2f8" stroke="#f9a8d4" />
+          <text x="600" y="592" text-anchor="middle" font-weight="bold">BoardLive.Archive</text>
+          <text x="600" y="608" text-anchor="middle" font-size="10" fill="#6b7280">
+            data lake: data/events/venue=board_live
+          </text>
+
+          <rect x="450" y="655" width="140" height="36" rx="6" fill="#f0fdf4" stroke="#86efac" />
+          <text x="520" y="678" text-anchor="middle" font-size="10">BoardLive.History</text>
+
+          <rect
+            x="610"
+            y="655"
+            width="140"
+            height="36"
+            rx="6"
+            stroke-dasharray="4 3"
+            fill="#f9fafb"
+            stroke="#9ca3af"
+          />
+          <text x="680" y="673" text-anchor="middle" font-size="9">Python ML /</text>
+          <text x="680" y="684" text-anchor="middle" font-size="9">backtesting (future)</text>
+        </g>
+
+        <g stroke="#6b7280" stroke-width="1.5" fill="none" marker-end="url(#arrow)">
+          <path d="M115,66 L115,106" />
+          <path d="M685,66 L685,106" />
+          <path d="M685,158 L685,196" />
+          <path d="M310,158 L310,196" />
+          <path d="M115,158 L150,290" />
+          <path d="M310,248 L280,290" />
+          <path d="M685,314 L685,270" />
+          <path d="M225,330 L340,380" />
+          <path d="M685,270 L685,330 L470,405" />
+          <path d="M400,446 L400,480" />
+          <path d="M340,520 L280,570" />
+          <path d="M480,520 L580,570" />
+        </g>
+        <g
+          stroke="#9ca3af"
+          stroke-width="1.5"
+          stroke-dasharray="4 3"
+          fill="none"
+          marker-end="url(#arrow)"
+        >
+          <path d="M600,622 L520,655" />
+          <path d="M600,622 L680,655" />
+          <path d="M520,655 L225,636" />
+        </g>
+      </svg>
 
       <h2 class="text-lg font-semibold">Tab status</h2>
       <table class="w-full text-sm">
@@ -697,6 +940,51 @@ defmodule BoardLiveWeb.DashboardLive do
         batch_pickem/match.py's _consensus_at_line does).
       </p>
 
+      <h2 class="text-lg font-semibold">Possible parlays: real payout math, not real correlation</h2>
+      <p>
+        <code>BoardLive.Payouts</code>
+        ports batch_pickem/payouts.py's Power multiplier table --
+        <strong>measured off real placed entries</strong>
+        (2-pick $20 -> $60, i.e. 3.0x; 3-pick $20 -> $120, i.e. 6.0x), not a
+        published rate card. Only Power is ported; Flex isn't, because
+        payouts.py's own comment says its Flex table was "REACHED BY NOTHING
+        LIVE, and NEVER OBSERVED" -- porting unverified numbers into a
+        second codebase wouldn't make them any more real.
+      </p>
+      <p>
+        <code>BoardLive.Correlation</code>
+        is honestly NOT batch_pickem/correlation.py, and doesn't claim to
+        be. That module measures actual joint-hit rates from a FULL MLB
+        SEASON of per-game logs (MLBStats().dated_stat_series, aligned by
+        date, Pearson correlation, requiring 25+ shared games per pair) --
+        genuine empirical work that needs a season of history and an MLB
+        Stats API client this app has neither of. Porting that whole
+        pipeline blind wasn't a reasonable scope tonight. What IS built:
+        same team is flagged as a correlation CANDIDATE -- exactly the
+        structural signal correlation.py exists to verify -- and each
+        pair's joint probability is computed assuming INDEPENDENCE
+        (p1 x p2), explicitly not a measured joint rate.
+      </p>
+      <p>
+        This matters in a specific, sayable direction: correlation.py's own
+        thesis is that positively-correlated teammates hit their overs
+        TOGETHER more often than independence predicts (a "lift" > 1). If
+        that's true, the real joint probability is HIGHER than p1 x p2, so
+        assuming independence UNDERSTATES true EV rather than overstating
+        it -- conservative, not optimistic. Still a labeled simplification:
+        the Possible Parlays table's Joint Prob column is independence-
+        assumed on every row, and nothing here has verified whether any
+        specific pair is actually correlated at all.
+      </p>
+      <p>
+        Each player contributes only their single best (highest-edge)
+        currently matched leg to a pair -- pairing every market against
+        every other market for the same two players would multiply
+        combinations for no real gain, so "this team's two best current
+        edges" is the actual claim being made, not "every possible
+        same-team combination."
+      </p>
+
       <h2 class="text-lg font-semibold">What stays Python, on purpose</h2>
       <ul class="list-disc pl-5">
         <li>
@@ -790,4 +1078,50 @@ defmodule BoardLiveWeb.DashboardLive do
     </button>
     """
   end
+
+  # "By stream" -- view one sport's quotes/matches at a time, or all of
+  # them. A stream in this app IS a sport (one BoardLive.ParlaySocket per
+  # sport), so filtering by sport is filtering by stream.
+  defp stream_filter(assigns) do
+    assigns = assign(assigns, :sports, BoardLive.ParlaySupervisor.sports())
+
+    ~H"""
+    <div class="flex gap-1 mb-2">
+      <button
+        phx-click={@event}
+        phx-value-sport="all"
+        class={[
+          "px-2 py-0.5 text-xs rounded border",
+          if(@selected == "all",
+            do: "bg-gray-800 text-white border-gray-800",
+            else: "border-gray-300"
+          )
+        ]}
+      >
+        all streams
+      </button>
+      <button
+        :for={sport <- @sports}
+        phx-click={@event}
+        phx-value-sport={sport}
+        class={[
+          "px-2 py-0.5 text-xs rounded border font-mono",
+          if(@selected == sport,
+            do: "bg-gray-800 text-white border-gray-800",
+            else: "border-gray-300"
+          )
+        ]}
+      >
+        {sport}
+      </button>
+    </div>
+    """
+  end
+
+  @doc false
+  # Public and pure -- "all" (the default) is not a real sport value, so it
+  # can't just be MapSet-membership-checked against @rows/@matches like the
+  # tier filter is.
+  def filter_by_sport(rows, "all"), do: rows
+  def filter_by_sport(rows, sport), do: Enum.filter(rows, &(Map.get(&1, :sport) == sport))
 end

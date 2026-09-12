@@ -123,6 +123,7 @@ defmodule BoardLive.Matcher do
         # not KeyError here -- nil is a legitimate "unknown", not a bug.
         sport: Map.get(quote_, :sport),
         league: row.league,
+        player_team: row.player_team,
         market: stat_type,
         book: quote_.book,
         book_line: quote_.line,
