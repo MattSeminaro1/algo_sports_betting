@@ -100,12 +100,31 @@ defmodule BoardLive.ReplayTest do
       assert quote_.over_american == 630
       assert quote_.under_american == -1050
       assert quote_.book == "prophetx"
+      # Needed for sport_enabled?/1 to defer to the control panel's
+      # per-sport on/off -- without it, stopping a sport in Control only
+      # stopped its live ParlaySocket and this kept replaying that sport's
+      # captured quotes regardless (observed live: NBA/MLB kept appearing
+      # after every sport was stopped).
+      assert quote_.sport == "baseball_mlb"
       assert %DateTime{} = quote_.at
     end
 
     test "the line is always a float, even from an integer JSON value" do
       payload = put_in(@two_sided_prop, ["payload", "line"], 1)
       assert BoardLive.Replay.to_quote(payload).line === 1.0
+    end
+  end
+
+  describe "sport_enabled?/1" do
+    test "a quote with no sport tag (the synthetic Ticker fallback) always passes" do
+      assert BoardLive.Replay.sport_enabled?(nil) == true
+    end
+
+    test "a real sport defers to BoardLive.ParlaySupervisor.enabled?/1" do
+      # ParlaySupervisor isn't running in the test env, so enabled?/1's own
+      # "nothing to defer to" default (true) is what this observes --
+      # ParlaySupervisor's own tests cover the "actually running" branch.
+      assert BoardLive.Replay.sport_enabled?("baseball_mlb") == true
     end
   end
 

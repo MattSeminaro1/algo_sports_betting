@@ -32,6 +32,7 @@ defmodule BoardLiveWeb.DashboardLive do
      |> assign(:tick_rate, 0.0)
      |> assign(:match_rate, 0.0)
      |> assign(:sport_stats, poll_sport_stats())
+     |> assign(:tier_filter, BoardLive.Matcher.tier_filter())
      |> assign(:control_poll, %{at_ms: now_ms(), seen: 0, matched: 0})}
   end
 
@@ -51,6 +52,16 @@ defmodule BoardLiveWeb.DashboardLive do
     # button's own effect to show up -- a control that visibly lags what it
     # just did reads as broken even when it isn't.
     {:noreply, assign(socket, :sport_stats, poll_sport_stats())}
+  end
+
+  def handle_event("toggle_tier", %{"tier" => tier}, socket) do
+    new_filter =
+      if tier in socket.assigns.tier_filter,
+        do: List.delete(socket.assigns.tier_filter, tier),
+        else: [tier | socket.assigns.tier_filter]
+
+    BoardLive.Matcher.set_tier_filter(new_filter)
+    {:noreply, assign(socket, :tier_filter, BoardLive.Matcher.tier_filter())}
   end
 
   @impl true
@@ -210,6 +221,7 @@ defmodule BoardLiveWeb.DashboardLive do
             <tr class="text-left border-b">
               <th class="py-1 pr-3">Player</th>
               <th class="py-1 pr-3">Market</th>
+              <th class="py-1 pr-3">Tier</th>
               <th class="py-1 pr-3">Side</th>
               <th class="py-1 pr-3">PP Line</th>
               <th class="py-1 pr-3">Fair Prob</th>
@@ -220,6 +232,7 @@ defmodule BoardLiveWeb.DashboardLive do
             <tr :for={r <- top_recommendations(@matches)} class="border-b border-gray-100">
               <td class="py-1 pr-3">{r.player}</td>
               <td class="py-1 pr-3">{r.market}</td>
+              <td class="py-1 pr-3 capitalize">{r.tier}</td>
               <td class="py-1 pr-3 font-medium">{r.side}</td>
               <td class="py-1 pr-3">{r.pp_line}</td>
               <td class="py-1 pr-3 font-mono">{r.prob}</td>
@@ -295,6 +308,32 @@ defmodule BoardLiveWeb.DashboardLive do
             </tr>
           </tbody>
         </table>
+
+        <h3 class="text-sm font-semibold mt-5 mb-1">Tier filter (matching, not the stream)</h3>
+        <p class="text-xs text-gray-500 mb-2">
+          Restricts which PrizePicks tiers BoardLive.Matcher will match
+          against -- a book quote for a tier you've unchecked here is simply
+          never matched (and so never reaches Matched Props, Recommendations,
+          or the archive), even while every sport above stays streaming.
+          This doesn't touch BoardLive.ParlaySocket or BoardLive.Replay at
+          all: the quotes still flow, only the join to the board is filtered.
+          Unchecking every tier stops matching (and therefore match-driven
+          streaming output) entirely without stopping a single connection.
+        </p>
+        <div class="flex gap-4">
+          <label
+            :for={tier <- BoardLive.Matcher.all_tiers()}
+            class="flex items-center gap-1 text-sm capitalize"
+          >
+            <input
+              type="checkbox"
+              checked={tier in @tier_filter}
+              phx-click="toggle_tier"
+              phx-value-tier={tier}
+            />
+            {tier}
+          </label>
+        </div>
       </div>
       <.docs_panel :if={@tab == "docs"} />
     </div>
@@ -461,6 +500,31 @@ defmodule BoardLiveWeb.DashboardLive do
         reset, nothing is resumed.
       </p>
       <p>
+        <strong>Fixed, found from real use:</strong>
+        stopping a sport used to only stop its ParlaySocket -- BoardLive.Replay
+        (the captured-data baseline) kept cycling that sport's cached quotes
+        through regardless, unaware the control panel had turned it off.
+        Reported live: every sport stopped, NBA and MLB kept appearing anyway.
+        Fixed by tagging every quote with its sport and having Replay check
+        <code>BoardLive.ParlaySupervisor.enabled?/1</code>
+        before broadcasting a
+        replayed row -- true for every sport when there's no live-stream
+        supervisor running at all (nothing to defer to, so the fallback stays
+        a real fallback), otherwise deferring to that sport's actual on/off
+        state. Stopping a sport now genuinely silences it, live and replayed.
+      </p>
+      <p>
+        The tier filter (Standard/Demon/Goblin -- the three tiers actually
+        observed on the board; "flash" isn't a <code>tier</code> value in the data, it's
+        a separate flash_sale_line_score field this doesn't read yet) narrows
+        BoardLive.Matcher, not the stream: unchecking a tier means a quote for
+        that tier is simply never matched (and so never reaches Matched Props,
+        Recommendations, or the archive), while every sport keeps streaming
+        untouched. Two independent controls on purpose -- sport on/off is
+        about the connection, tier filter is about which board rows count as
+        a valid join target.
+      </p>
+      <p>
         BoardLive.Archive is the "archived data lake" step from the
         original design, previously entirely missing -- every match
         existed only as a PubSub broadcast and a bounded in-memory list,
@@ -511,6 +575,7 @@ defmodule BoardLiveWeb.DashboardLive do
       %{
         player: m.player,
         market: m.market,
+        tier: m.pp_tier,
         pp_line: m.pp_line,
         side: side,
         prob: prob,

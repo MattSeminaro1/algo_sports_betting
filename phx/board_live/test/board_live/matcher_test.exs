@@ -4,7 +4,11 @@ defmodule BoardLive.MatcherTest do
   ETS table, so this tests the join + devig logic with fixtures -- no
   process, no PubSub, no file.
   """
-  use ExUnit.Case, async: true
+  # async: false -- the "GenServer tier_filter state" tests mutate the real
+  # BoardLive.Matcher singleton's tier_filter (it's a running process in
+  # every env, not gated out like ParlaySupervisor), and restore it after --
+  # not something to run concurrently with itself.
+  use ExUnit.Case, async: false
   alias BoardLive.Matcher
 
   @quote_ %{
@@ -62,5 +66,45 @@ defmodule BoardLive.MatcherTest do
   test "a board row for a different stat on the same player doesn't match" do
     wrong_stat = %{@standard_row | stat_type: "Hits"}
     assert Matcher.match(@quote_, [wrong_stat]) == nil
+  end
+
+  describe "tier_filter (3rd arg)" do
+    test "defaults to every real tier when omitted -- existing 2-arg callers are unaffected" do
+      demon_row = %{@standard_row | tier: "demon"}
+      assert Matcher.match(@quote_, [demon_row]) != nil
+    end
+
+    test "a tier not in the filter is excluded from candidates entirely" do
+      demon_row = %{@standard_row | tier: "demon"}
+      assert Matcher.match(@quote_, [demon_row], MapSet.new(["standard"])) == nil
+    end
+
+    test "an empty filter matches nothing, regardless of the board" do
+      assert Matcher.match(@quote_, [@standard_row], MapSet.new([])) == nil
+    end
+
+    test "filtering out one tier still lets a different allowed tier match" do
+      demon_row = %{@standard_row | tier: "demon", line_score: 1.5}
+      # Both rows exist; only "standard" is allowed, so the demon row must
+      # never be the one chosen even though nothing here prefers it by line.
+      matched = Matcher.match(@quote_, [@standard_row, demon_row], MapSet.new(["standard"]))
+      assert matched.pp_tier == "standard"
+    end
+  end
+
+  describe "GenServer tier_filter state" do
+    test "all_tiers/0 is the three real tiers observed on the board" do
+      assert Matcher.all_tiers() == ~w(standard demon goblin)
+    end
+
+    test "tier_filter/0 defaults to every tier, and set_tier_filter/1 replaces it" do
+      assert Matcher.tier_filter() == ~w(demon goblin standard)
+      assert Matcher.set_tier_filter(["demon"]) == :ok
+      assert Matcher.tier_filter() == ["demon"]
+    after
+      # Global process state -- restore the default so other tests (and
+      # re-runs) don't inherit a narrowed filter from this one.
+      Matcher.set_tier_filter(Matcher.all_tiers())
+    end
   end
 end

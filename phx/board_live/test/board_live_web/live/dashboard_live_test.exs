@@ -73,6 +73,10 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     rec_html = view |> element("button", "Recommendations") |> render_click()
     assert rec_html =~ "Aaron Judge"
     assert rec_html =~ "Over"
+    # The tier ("standard") must show up on Recommendations too, not just
+    # Matched Props -- that's the whole point of carrying pp_tier through
+    # top_recommendations/2.
+    assert rec_html =~ "standard"
   end
 
   test "recommendations tab explains its edge metric is simplified, not real EV", %{conn: conn} do
@@ -104,6 +108,41 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     assert html =~ "baseball_mlb"
   end
 
+  test "control tab shows a checkbox per real tier, all checked by default", %{conn: conn} do
+    {:ok, view, _html} = live(conn, "/")
+    html = view |> element("button", "Control") |> render_click()
+
+    assert html =~ "Tier filter"
+
+    for tier <- ~w(standard demon goblin) do
+      assert has_element?(view, "input[type='checkbox'][phx-value-tier='#{tier}'][checked]")
+    end
+  end
+
+  test "unchecking a tier updates BoardLive.Matcher's real filter, and re-checking restores it",
+       %{conn: conn} do
+    # BoardLive.Matcher.tier_filter is a real, shared, running-in-every-env
+    # singleton (async: true means other test files may be reading it
+    # concurrently) -- restore the default regardless of how this test ends,
+    # not just on its own happy path.
+    on_exit(fn -> BoardLive.Matcher.set_tier_filter(BoardLive.Matcher.all_tiers()) end)
+
+    {:ok, view, _html} = live(conn, "/")
+    view |> element("button", "Control") |> render_click()
+
+    view |> element("input[phx-value-tier='demon']") |> render_click()
+    refute has_element?(view, "input[phx-value-tier='demon'][checked]")
+    assert BoardLive.Matcher.tier_filter() == ~w(goblin standard)
+
+    html = view |> element("input[phx-value-tier='demon']") |> render_click()
+    assert html =~ "demon"
+    # tier_filter/0 returns its tiers sorted; all_tiers/0 returns them in
+    # the order they're actually observed on the board -- same set, not
+    # the same order, so compare as sets rather than lists.
+    assert MapSet.new(BoardLive.Matcher.tier_filter()) ==
+             MapSet.new(BoardLive.Matcher.all_tiers())
+  end
+
   test "docs tab renders real status content, not a stub", %{conn: conn} do
     {:ok, view, _html} = live(conn, "/")
     html = view |> element("button", "Docs") |> render_click()
@@ -112,6 +151,7 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     assert html =~ "BoardLive.ParlayProtocol"
     assert html =~ "Matching: real join, real math, narrower coverage"
     assert html =~ "Control panel and the data lake"
+    assert html =~ "Fixed, found from real use"
     assert html =~ "What stays Python, on purpose"
   end
 end

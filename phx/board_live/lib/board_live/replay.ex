@@ -61,7 +61,16 @@ defmodule BoardLive.Replay do
   @impl true
   def handle_info(:tick, state) do
     {quote_, state} = next_quote(state)
-    Phoenix.PubSub.broadcast(BoardLive.PubSub, @topic, {:tick, quote_})
+
+    # Only a REAL quote (one with a sport tag) is deferred to the control
+    # panel's per-sport on/off -- the synthetic Ticker fallback has no
+    # sport, and filtering it too would mean it silently stops working
+    # entirely the moment the supervisor is up but every sport is off,
+    # which isn't a case anyone asked this fallback to handle.
+    if sport_enabled?(quote_[:sport]) do
+      Phoenix.PubSub.broadcast(BoardLive.PubSub, @topic, {:tick, quote_})
+    end
+
     schedule()
     {:noreply, state}
   end
@@ -72,6 +81,13 @@ defmodule BoardLive.Replay do
     schedule_reload()
     {:noreply, state}
   end
+
+  @doc false
+  # Public so the nil-bypass is directly testable. The real delegation
+  # (ParlaySupervisor.enabled?/1's "not running -> true, running -> defer"
+  # logic) is tested at its own source rather than re-verified here.
+  def sport_enabled?(nil), do: true
+  def sport_enabled?(sport), do: BoardLive.ParlaySupervisor.enabled?(sport)
 
   defp reload(state, log_unchanged?: log_unchanged?) do
     quotes = load_real_quotes()
@@ -203,6 +219,15 @@ defmodule BoardLive.Replay do
       over_american: payload["over_american"],
       under_american: payload["under_american"],
       book: payload["book"],
+      # Needed so a replayed quote can be filtered against
+      # BoardLive.ParlaySupervisor.enabled?/1 the same way a live one is --
+      # without this, stopping a sport in the control panel only stopped its
+      # ParlaySocket, and BoardLive.Replay (unaware of the toggle, since it
+      # doesn't run per sport) kept cycling that sport's captured quotes
+      # through regardless. Observed live: NBA/MLB kept appearing after
+      # stopping every sport, because those happened to dominate the cached
+      # 400-quote window.
+      sport: payload["sport"],
       at: DateTime.utc_now()
     }
   end

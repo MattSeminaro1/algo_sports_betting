@@ -10,12 +10,18 @@ defmodule BoardLiveWeb.TopRecommendationsTest do
       %{
         player: "Aaron Judge",
         market: "Home Runs",
+        pp_tier: "standard",
         pp_line: 0.5,
         fair_prob_over: 0.5,
         fair_prob_under: 0.5
       },
       overrides
     )
+  end
+
+  test "carries the tier through so Recommendations can show it" do
+    [rec] = DashboardLive.top_recommendations([match_(%{pp_tier: "demon"})])
+    assert rec.tier == "demon"
   end
 
   test "ranks by distance from a coinflip, not raw probability" do

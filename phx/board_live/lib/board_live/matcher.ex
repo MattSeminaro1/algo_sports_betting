@@ -25,11 +25,39 @@ defmodule BoardLive.Matcher do
   @log_every_n 25
   def topic, do: @out_topic
 
-  def start_link(_opts),
-    do: GenServer.start_link(__MODULE__, %{matched: 0, seen: 0}, name: __MODULE__)
+  # The three tier values actually observed on the real board (grepped from
+  # data/board_latest.jsonl: 28450 demon, 8183 goblin, 6980 standard).
+  # "flash" is not currently a `tier` value in the data -- flash sales show
+  # up as a non-null flash_sale_line_score instead, a different field this
+  # doesn't read yet -- so it's deliberately not offered as a filter option
+  # that would silently match nothing.
+  @all_tiers ~w(standard demon goblin)
+  def all_tiers, do: @all_tiers
+
+  def start_link(_opts) do
+    GenServer.start_link(
+      __MODULE__,
+      %{matched: 0, seen: 0, tier_filter: MapSet.new(@all_tiers)},
+      name: __MODULE__
+    )
+  end
 
   @doc "Cumulative ticks seen and matches made -- for the control panel."
   def stats, do: GenServer.call(__MODULE__, :stats)
+
+  @doc "Currently allowed tiers, as a sorted list -- for the control panel."
+  def tier_filter, do: GenServer.call(__MODULE__, :tier_filter)
+
+  @doc """
+  Replace which tiers count as a valid match -- e.g. `["demon"]` to match
+  only demon lines, or `[]` to stop matching (and therefore streaming
+  matches for) any tier at all. Takes effect on the next tick; already-
+  broadcast matches (and anything already in BoardLive.Archive) aren't
+  retroactively un-matched.
+  """
+  def set_tier_filter(tiers) when is_list(tiers) do
+    GenServer.call(__MODULE__, {:set_tier_filter, MapSet.new(tiers)})
+  end
 
   @impl true
   def init(state) do
@@ -42,11 +70,19 @@ defmodule BoardLive.Matcher do
     {:reply, %{seen: state.seen, matched: state.matched}, state}
   end
 
+  def handle_call(:tier_filter, _from, state) do
+    {:reply, Enum.sort(state.tier_filter), state}
+  end
+
+  def handle_call({:set_tier_filter, tiers}, _from, state) do
+    {:reply, :ok, %{state | tier_filter: tiers}}
+  end
+
   @impl true
   def handle_info({:tick, quote_}, state) do
     state = %{state | seen: state.seen + 1}
 
-    case match(quote_) do
+    case match(quote_, nil, state.tier_filter) do
       nil ->
         {:noreply, state}
 
@@ -63,14 +99,19 @@ defmodule BoardLive.Matcher do
   end
 
   @doc false
-  # Public and pure (given the board index, passed as `board_rows` instead
-  # of read from ETS inside) so this is testable without starting the
-  # Board/PubSub processes -- same reasoning as everywhere else tonight.
-  def match(quote_, board_rows \\ nil) do
+  # Public and pure (given the board index and tier filter as arguments
+  # rather than read from GenServer state) so this is testable without
+  # starting the Board/PubSub/Matcher processes -- same reasoning as
+  # everywhere else tonight. tier_filter defaults to "every tier" so
+  # existing callers (and tests) that don't care about tiers keep working
+  # unchanged.
+  def match(quote_, board_rows \\ nil, tier_filter \\ nil) do
     rows = board_rows || Board.rows_for(Names.name_key(quote_.player))
+    tiers = tier_filter || MapSet.new(@all_tiers)
 
     with stat_type when not is_nil(stat_type) <- MarketMap.to_stat_type(quote_.market),
-         candidates when candidates != [] <- Enum.filter(rows, &(&1.stat_type == stat_type)),
+         by_stat <- Enum.filter(rows, &(&1.stat_type == stat_type)),
+         candidates when candidates != [] <- Enum.filter(by_stat, &(&1.tier in tiers)),
          %{prob_over: p_over, prob_under: p_under} <-
            safe_devig(quote_.over_american, quote_.under_american) do
       row = Enum.min_by(candidates, &abs(&1.line_score - quote_.line))

@@ -73,4 +73,25 @@ defmodule BoardLive.ParlaySupervisor do
   catch
     :exit, _ -> false
   end
+
+  @doc """
+  true UNLESS this supervisor is actually running and this specific sport
+  was explicitly stopped. Different from running?/1 on purpose: when the
+  supervisor isn't running at all (no key, config disabled), there is no
+  per-sport on/off state to defer to, so BoardLive.Replay's fallback should
+  show every sport rather than have every sport read as "disabled" just
+  because there's no live-stream control plane at all.
+
+  running?(sport) alone would give the wrong answer here: on a machine
+  with no live infrastructure, running?/1 always returns false (nothing is
+  running, full stop), which would make Replay's filter treat "no live
+  infra" identically to "user turned this sport off" and silently drop
+  every replayed row -- the opposite of what the fallback exists for.
+  """
+  def enabled?(sport) do
+    case Process.whereis(__MODULE__) do
+      nil -> true
+      _pid -> running?(sport)
+    end
+  end
 end
