@@ -118,6 +118,10 @@ defmodule BoardLive.Matcher do
 
       %{
         player: quote_.player,
+        # Map.get, not quote_.sport: fixtures/tests built before the sport
+        # tag existed (and any quote that slips through without one) must
+        # not KeyError here -- nil is a legitimate "unknown", not a bug.
+        sport: Map.get(quote_, :sport),
         league: row.league,
         market: stat_type,
         book: quote_.book,

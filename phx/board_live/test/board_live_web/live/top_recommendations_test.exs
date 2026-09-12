@@ -9,9 +9,12 @@ defmodule BoardLiveWeb.TopRecommendationsTest do
     Map.merge(
       %{
         player: "Aaron Judge",
+        sport: "baseball_mlb",
         market: "Home Runs",
         pp_tier: "standard",
         pp_line: 0.5,
+        book_line: 0.5,
+        book: "draftkings",
         fair_prob_over: 0.5,
         fair_prob_under: 0.5
       },
@@ -22,6 +25,28 @@ defmodule BoardLiveWeb.TopRecommendationsTest do
   test "carries the tier through so Recommendations can show it" do
     [rec] = DashboardLive.top_recommendations([match_(%{pp_tier: "demon"})])
     assert rec.tier == "demon"
+  end
+
+  test "carries the sport and the book's own line through" do
+    [rec] =
+      DashboardLive.top_recommendations([
+        match_(%{sport: "americanfootball_nfl", book_line: 24.5})
+      ])
+
+    assert rec.sport == "americanfootball_nfl"
+    assert rec.book_line == 24.5
+  end
+
+  test "lists every distinct book that priced the leg, not just the newest match's book" do
+    newest = match_(%{book: "fanduel", fair_prob_over: 0.6, fair_prob_under: 0.4})
+    older_same_book = match_(%{book: "fanduel", fair_prob_over: 0.55, fair_prob_under: 0.45})
+    different_book = match_(%{book: "draftkings", fair_prob_over: 0.58, fair_prob_under: 0.42})
+
+    [rec] = DashboardLive.top_recommendations([newest, older_same_book, different_book])
+    # newest supplies the displayed probability/edge...
+    assert rec.prob == 0.6
+    # ...but books lists every distinct book seen for this leg, deduped and sorted.
+    assert rec.books == ["draftkings", "fanduel"]
   end
 
   test "ranks by distance from a coinflip, not raw probability" do
@@ -44,7 +69,7 @@ defmodule BoardLiveWeb.TopRecommendationsTest do
     assert rec.prob == 0.6
   end
 
-  test "dedups by player+market, keeping only the first (most recent) occurrence" do
+  test "groups by player+market, using the first (most recent) occurrence for the displayed odds" do
     stale = match_(%{fair_prob_over: 0.9, fair_prob_under: 0.1})
     fresh = match_(%{fair_prob_over: 0.6, fair_prob_under: 0.4})
 

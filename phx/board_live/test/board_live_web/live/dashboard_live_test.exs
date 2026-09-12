@@ -31,7 +31,14 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     Phoenix.PubSub.broadcast(BoardLive.PubSub, BoardLive.Replay.topic(), {:tick, fake_quote})
 
     html = render(view)
-    assert html =~ "Live Board (1)"
+    # Not an exact "Live Board (1)": BoardLive.Replay ticks for real once a
+    # second in every env, this test's own subscription included, so a
+    # genuine tick can land in the gap between the broadcast above and this
+    # render -- observed flaky exactly that way. The count going up at all
+    # (not staying at the pre-broadcast 0) is what actually matters here;
+    # the fake quote's own content proves THIS broadcast specifically made
+    # it into the table, which no possible count race can fake.
+    assert html =~ ~r/Live Board \([1-9]\d*\)/
     assert html =~ "Test Player"
     assert html =~ "testbook"
     # -115 / +105: the odds column, and the explicit + sign on plus money so
@@ -143,6 +150,28 @@ defmodule BoardLiveWeb.DashboardLiveTest do
              MapSet.new(BoardLive.Matcher.all_tiers())
   end
 
+  test "history tab renders without crashing and explains what it queries", %{conn: conn} do
+    {:ok, view, _html} = live(conn, "/")
+    html = view |> element("button", "History") |> render_click()
+    assert html =~ "BoardLive.Archive"
+    assert html =~ "own output directly"
+  end
+
+  test "changing the history form's player field re-queries and updates the assign", %{
+    conn: conn
+  } do
+    {:ok, view, _html} = live(conn, "/")
+    view |> element("button", "History") |> render_click()
+
+    # Whatever's really on disk (this dev box has a real archive from
+    # tonight's runs; a fresh checkout would show "no archive yet" instead)
+    # -- this only asserts the form round-trips a value, not specific rows,
+    # which is what history_test.exs's scratch-dir tests already cover
+    # hermetically.
+    html = view |> element("form") |> render_change(%{"player" => "zzz_no_such_player"})
+    assert html =~ "zzz_no_such_player"
+  end
+
   test "docs tab renders real status content, not a stub", %{conn: conn} do
     {:ok, view, _html} = live(conn, "/")
     html = view |> element("button", "Docs") |> render_click()
@@ -152,6 +181,8 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     assert html =~ "Matching: real join, real math, narrower coverage"
     assert html =~ "Control panel and the data lake"
     assert html =~ "Fixed, found from real use"
+    assert html =~ "The History tab is"
+    assert html =~ "read side"
     assert html =~ "What stays Python, on purpose"
   end
 end

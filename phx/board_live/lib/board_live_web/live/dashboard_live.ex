@@ -33,7 +33,8 @@ defmodule BoardLiveWeb.DashboardLive do
      |> assign(:match_rate, 0.0)
      |> assign(:sport_stats, poll_sport_stats())
      |> assign(:tier_filter, BoardLive.Matcher.tier_filter())
-     |> assign(:control_poll, %{at_ms: now_ms(), seen: 0, matched: 0})}
+     |> assign(:control_poll, %{at_ms: now_ms(), seen: 0, matched: 0})
+     |> assign_history(%{})}
   end
 
   @impl true
@@ -63,6 +64,46 @@ defmodule BoardLiveWeb.DashboardLive do
     BoardLive.Matcher.set_tier_filter(new_filter)
     {:noreply, assign(socket, :tier_filter, BoardLive.Matcher.tier_filter())}
   end
+
+  def handle_event("history_query", params, socket) do
+    {:noreply, assign_history(socket, params)}
+  end
+
+  # Re-reads available_dates/0 every query (not just at mount): the archive
+  # gains a new date= partition at UTC midnight while a viewer could easily
+  # still be connected from the day before, and a query tab that can never
+  # see today without a page reload defeats the point of it being live.
+  defp assign_history(socket, params) do
+    dates = BoardLive.History.available_dates()
+    prior_date = socket.assigns[:history_date]
+    date = blank_to_nil(params["date"]) || prior_date || List.first(dates)
+    player = Map.get(params, "player", socket.assigns[:history_player] || "")
+    market = Map.get(params, "market", socket.assigns[:history_market] || "")
+    tier = Map.get(params, "tier", socket.assigns[:history_tier] || "")
+
+    rows =
+      if date do
+        BoardLive.History.query(date,
+          player: player,
+          market: blank_to_nil(market),
+          tier: blank_to_nil(tier)
+        )
+      else
+        []
+      end
+
+    socket
+    |> assign(:history_dates, dates)
+    |> assign(:history_date, date)
+    |> assign(:history_player, player)
+    |> assign(:history_market, market)
+    |> assign(:history_tier, tier)
+    |> assign(:history_rows, rows)
+  end
+
+  defp blank_to_nil(nil), do: nil
+  defp blank_to_nil(""), do: nil
+  defp blank_to_nil(s), do: s
 
   @impl true
   def handle_info({:tick, quote_}, socket) do
@@ -136,6 +177,7 @@ defmodule BoardLiveWeb.DashboardLive do
         <.tab_button tab="performance" current={@tab} label="Performance" />
         <.tab_button tab="coverage" current={@tab} label="Coverage" />
         <.tab_button tab="control" current={@tab} label="Control" />
+        <.tab_button tab="history" current={@tab} label="History" />
         <.tab_button tab="docs" current={@tab} label="Docs" />
       </div>
 
@@ -220,10 +262,13 @@ defmodule BoardLiveWeb.DashboardLive do
           <thead>
             <tr class="text-left border-b">
               <th class="py-1 pr-3">Player</th>
+              <th class="py-1 pr-3">Sport</th>
               <th class="py-1 pr-3">Market</th>
               <th class="py-1 pr-3">Tier</th>
               <th class="py-1 pr-3">Side</th>
               <th class="py-1 pr-3">PP Line</th>
+              <th class="py-1 pr-3">Book Line</th>
+              <th class="py-1 pr-3">Book(s)</th>
               <th class="py-1 pr-3">Fair Prob</th>
               <th class="py-1 pr-3">Edge</th>
             </tr>
@@ -231,10 +276,13 @@ defmodule BoardLiveWeb.DashboardLive do
           <tbody>
             <tr :for={r <- top_recommendations(@matches)} class="border-b border-gray-100">
               <td class="py-1 pr-3">{r.player}</td>
+              <td class="py-1 pr-3 font-mono text-xs">{r.sport}</td>
               <td class="py-1 pr-3">{r.market}</td>
               <td class="py-1 pr-3 capitalize">{r.tier}</td>
               <td class="py-1 pr-3 font-medium">{r.side}</td>
               <td class="py-1 pr-3">{r.pp_line}</td>
+              <td class="py-1 pr-3">{r.book_line}</td>
+              <td class="py-1 pr-3 text-xs">{Enum.join(r.books, ", ")}</td>
               <td class="py-1 pr-3 font-mono">{r.prob}</td>
               <td class="py-1 pr-3 font-mono text-green-600">+{r.edge}</td>
             </tr>
@@ -335,6 +383,93 @@ defmodule BoardLiveWeb.DashboardLive do
           </label>
         </div>
       </div>
+      <div :if={@tab == "history"}>
+        <p class="text-xs text-gray-500 mb-2">
+          Queries BoardLive.Archive's own output directly --
+          data/events/date=.../venue=board_live/matched.jsonl -- not a
+          separate copy of it. Player is a substring match; market and tier
+          are exact. Capped at 200 rows, most recent first.
+        </p>
+        <form
+          id="history-form"
+          phx-change="history_query"
+          class="flex flex-wrap gap-3 items-end mb-3 text-sm"
+        >
+          <div>
+            <label class="block text-xs text-gray-500">Date</label>
+            <select name="date" class="border rounded px-2 py-1">
+              <option :for={d <- @history_dates} value={d} selected={d == @history_date}>{d}</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-xs text-gray-500">Player</label>
+            <input
+              type="text"
+              name="player"
+              value={@history_player}
+              placeholder="e.g. Judge"
+              class="border rounded px-2 py-1"
+            />
+          </div>
+          <div>
+            <label class="block text-xs text-gray-500">Market</label>
+            <input
+              type="text"
+              name="market"
+              value={@history_market}
+              placeholder="e.g. Home Runs"
+              class="border rounded px-2 py-1"
+            />
+          </div>
+          <div>
+            <label class="block text-xs text-gray-500">Tier</label>
+            <select name="tier" class="border rounded px-2 py-1">
+              <option value="" selected={@history_tier == ""}>any</option>
+              <option
+                :for={t <- BoardLive.Matcher.all_tiers()}
+                value={t}
+                selected={t == @history_tier}
+              >
+                {t}
+              </option>
+            </select>
+          </div>
+        </form>
+
+        <p :if={@history_dates == []} class="text-gray-400 italic">
+          no archive yet -- BoardLive.Archive writes the first row the moment
+          a real match happens.
+        </p>
+        <table :if={@history_dates != []} class="w-full text-sm">
+          <thead>
+            <tr class="text-left border-b">
+              <th class="py-1 pr-3">At</th>
+              <th class="py-1 pr-3">Player</th>
+              <th class="py-1 pr-3">Market</th>
+              <th class="py-1 pr-3">Tier</th>
+              <th class="py-1 pr-3">PP Line</th>
+              <th class="py-1 pr-3">Book Line</th>
+              <th class="py-1 pr-3">Book</th>
+              <th class="py-1 pr-3">Fair P(Over)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr :for={r <- @history_rows} class="border-b border-gray-100">
+              <td class="py-1 pr-3 text-gray-400">{r["at"]}</td>
+              <td class="py-1 pr-3">{r["player"]}</td>
+              <td class="py-1 pr-3">{r["market"]}</td>
+              <td class="py-1 pr-3 capitalize">{r["pp_tier"]}</td>
+              <td class="py-1 pr-3">{r["pp_line"]}</td>
+              <td class="py-1 pr-3">{r["book_line"]}</td>
+              <td class="py-1 pr-3">{r["book"]}</td>
+              <td class="py-1 pr-3 font-mono">{r["fair_prob_over"]}</td>
+            </tr>
+          </tbody>
+        </table>
+        <p :if={@history_dates != [] and @history_rows == []} class="text-gray-400 italic">
+          no rows for that date and filter combination
+        </p>
+      </div>
       <.docs_panel :if={@tab == "docs"} />
     </div>
     """
@@ -408,6 +543,14 @@ defmodule BoardLiveWeb.DashboardLive do
             <td class="py-1 pr-3">
               Tick/match rate (1s poll window) and per-sport on/off, backed by
               BoardLive.ParlaySupervisor's stop_sport/1 and start_sport/1. See below.
+            </td>
+          </tr>
+          <tr class="border-b border-gray-100">
+            <td class="py-1 pr-3">History</td>
+            <td class="py-1 pr-3 text-green-600">live</td>
+            <td class="py-1 pr-3">
+              BoardLive.History queries BoardLive.Archive's own output on
+              demand -- no new store, the data lake itself. See below.
             </td>
           </tr>
         </tbody>
@@ -537,6 +680,22 @@ defmodule BoardLiveWeb.DashboardLive do
         when a real consumer (a backtest, a Python job) needs more, not
         speculatively.
       </p>
+      <p>
+        The History tab is BoardLive.Archive's read side -- a plain module,
+        no GenServer, no cache: it opens the day's matched.jsonl on demand,
+        filters (player substring, market/tier exact), and returns up to 200
+        rows newest-first. Bounded the same way BoardLive.Replay and
+        BoardLive.Board are (@max_lines_scanned) -- one day's archive already
+        reached 18k lines / 4.5MB within about an hour of running, so a full
+        day, let alone every day this has ever run, is a real multi-hundred-
+        thousand-line file eventually. Recommendations also gained
+        Sport/Book Line/Book(s) in the same pass -- Book(s) lists every
+        distinct book that priced a leg across the recent match window, not
+        just whichever quote happened to match most recently (that quote
+        still supplies the displayed line/probability -- this doesn't
+        average multiple books into one consensus fair value the way
+        batch_pickem/match.py's _consensus_at_line does).
+      </p>
 
       <h2 class="text-lg font-semibold">What stays Python, on purpose</h2>
       <ul class="list-disc pl-5">
@@ -559,24 +718,46 @@ defmodule BoardLiveWeb.DashboardLive do
   end
 
   @doc false
-  # Public so it's directly testable without mounting the LiveView. Dedups
-  # by {player, market} keeping the most recently matched quote (a player
-  # can tick many times; ranking every historical tick would let one noisy
-  # player crowd out everyone else), then ranks by distance from a coinflip.
+  # Public so it's directly testable without mounting the LiveView. Groups
+  # by {player, market} rather than a straight dedup: a player can tick many
+  # times, often from more than one book, and collapsing to only the single
+  # newest match would silently drop every OTHER book that priced the same
+  # leg -- exactly the "book(s)" a recommendation should be able to show.
+  # The newest match in each group is still what supplies the displayed
+  # line/probability/edge (matches don't average multiple books' prices
+  # into one fair value -- BoardLive.Matcher matches one quote at a time,
+  # not a book consensus like batch_pickem/match.py's _consensus_at_line),
+  # but every distinct book seen for that leg across the whole @matches
+  # window is listed.
   def top_recommendations(matches, n \\ 10) do
     matches
-    |> Enum.uniq_by(&{&1.player, &1.market})
-    |> Enum.map(fn m ->
+    |> Enum.group_by(&{&1.player, &1.market})
+    |> Enum.map(fn {_key, group} ->
+      # group is already newest-first: callers (DashboardLive) prepend each
+      # new match, and Enum.group_by preserves relative order within a group.
+      newest = hd(group)
+
       {side, prob} =
-        if m.fair_prob_over >= m.fair_prob_under,
-          do: {"Over", m.fair_prob_over},
-          else: {"Under", m.fair_prob_under}
+        if newest.fair_prob_over >= newest.fair_prob_under,
+          do: {"Over", newest.fair_prob_over},
+          else: {"Under", newest.fair_prob_under}
 
       %{
-        player: m.player,
-        market: m.market,
-        tier: m.pp_tier,
-        pp_line: m.pp_line,
+        player: newest.player,
+        # Map.get, not dot access: fixtures/messages built before `sport`
+        # existed on a quote/match (BoardLive.Matcher defends the same way)
+        # must not KeyError a render just because they predate the field.
+        sport: Map.get(newest, :sport),
+        market: newest.market,
+        tier: newest.pp_tier,
+        pp_line: newest.pp_line,
+        book_line: Map.get(newest, :book_line),
+        books:
+          group
+          |> Enum.map(&Map.get(&1, :book))
+          |> Enum.reject(&is_nil/1)
+          |> Enum.uniq()
+          |> Enum.sort(),
         side: side,
         prob: prob,
         edge: Float.round(prob - 0.5, 4)
