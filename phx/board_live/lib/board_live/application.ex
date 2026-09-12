@@ -7,14 +7,18 @@ defmodule BoardLive.Application do
 
   @impl true
   def start(_type, _args) do
-    children = [
-      BoardLiveWeb.Telemetry,
-      {DNSCluster, query: Application.get_env(:board_live, :dns_cluster_query) || :ignore},
-      {Phoenix.PubSub, name: BoardLive.PubSub},
-      BoardLive.Replay,
-      # Start to serve requests, typically the last entry
-      BoardLiveWeb.Endpoint
-    ]
+    children =
+      [
+        BoardLiveWeb.Telemetry,
+        {DNSCluster, query: Application.get_env(:board_live, :dns_cluster_query) || :ignore},
+        {Phoenix.PubSub, name: BoardLive.PubSub},
+        BoardLive.Replay
+      ] ++
+        parlay_stream_children() ++
+        [
+          # Start to serve requests, typically the last entry
+          BoardLiveWeb.Endpoint
+        ]
 
     # See https://elixir.hexdocs.pm/Supervisor.html
     # for other strategies and supported options
@@ -28,5 +32,17 @@ defmodule BoardLive.Application do
   def config_change(changed, _new, removed) do
     BoardLiveWeb.Endpoint.config_change(changed, removed)
     :ok
+  end
+
+  # Gated on config, not Mix.env/0 -- Mix isn't available at runtime in a
+  # compiled release, and this decision has to hold there too, not just in
+  # `mix test`. Defaults to true (every real environment wants the live
+  # socket); config/test.exs is the one place that turns it off.
+  defp parlay_stream_children do
+    if Application.get_env(:board_live, :start_parlay_stream, true) do
+      [{Registry, keys: :unique, name: BoardLive.ParlayRegistry}, BoardLive.ParlaySupervisor]
+    else
+      []
+    end
   end
 end

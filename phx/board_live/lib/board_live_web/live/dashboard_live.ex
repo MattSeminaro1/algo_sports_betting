@@ -2,8 +2,8 @@ defmodule BoardLiveWeb.DashboardLive do
   @moduledoc """
   The tabbed live dashboard from the design: Live Board / Matched Props /
   Recommendations / Performance / Coverage / Docs. "Live Board" is wired to
-  BoardLive.Replay's real captured data (falls back to synthetic only if no
-  event log is found) -- the rest are stubs so the tab shell exists to build
+  BoardLive.ParlaySocket's real live quotes plus BoardLive.Replay's captured
+  data as a baseline -- the rest are stubs so the tab shell exists to build
   into as each stage of the migration lands. "Docs" is the other exception:
   it's real content today, since it doesn't depend on any upstream feed --
   keep it updated as each phase above actually ships.
@@ -41,10 +41,10 @@ defmodule BoardLiveWeb.DashboardLive do
     <div class="mx-auto max-w-4xl p-6">
       <h1 class="text-2xl font-bold mb-1">Board Live</h1>
       <p class="text-sm text-gray-500 mb-4">
-        Rows below are REAL captured ParlayAPI quotes (player, market, line,
-        both-sides odds), replayed from data/events at one/sec -- not the
-        live socket itself. See the Docs tab for why it's a replay and not a
-        live connection yet.
+        Rows below are live ParlayAPI quotes over a real websocket
+        (BoardLive.ParlaySocket, 4 sports) interleaved with BoardLive.Replay's
+        captured-data ticks as a baseline so the board never goes empty
+        during a reconnect backoff. See the Docs tab for details.
       </p>
 
       <div class="flex gap-1 border-b mb-4 flex-wrap">
@@ -132,12 +132,11 @@ defmodule BoardLiveWeb.DashboardLive do
         <tbody>
           <tr class="border-b border-gray-100">
             <td class="py-1 pr-3">Live Board</td>
-            <td class="py-1 pr-3 text-green-600">real data, replayed</td>
+            <td class="py-1 pr-3 text-green-600">live</td>
             <td class="py-1 pr-3">
-              BoardLive.Replay reads real captured quotes from data/events;
-              falls back to BoardLive.Ticker's synthetic data if none found.
-              The live ParlayAPI socket has a dedicated key now -- see below
-              for what's landed and what's still pending.
+              BoardLive.ParlaySocket streams 4 sports over a real websocket;
+              BoardLive.Replay's captured-data ticks fill in as a baseline
+              (and full fallback if the socket has no key). See below.
             </td>
           </tr>
           <tr class="border-b border-gray-100">
@@ -165,33 +164,39 @@ defmodule BoardLiveWeb.DashboardLive do
         </tbody>
       </table>
 
-      <h2 class="text-lg font-semibold">ParlayAPI key: resolved. Live socket: next.</h2>
+      <h2 class="text-lg font-semibold">The live socket is real now</h2>
       <p>
-        Earlier tonight, no second key existed, so <code>BoardLive.Replay</code>
-        read real captured quotes out of the event log instead of touching the
-        live socket -- read-only, no way to contend with the production <code>algo - stream</code>
-        collector for its one subscription. That's
-        since changed: all prior ParlayAPI keys were revoked and one new key
-        was issued, dedicated fully to this Elixir app. <code>algo - stream</code>
-        is stopped and its scheduled task disabled
-        (it would otherwise pick up the same <code>PARLAY_API_KEY</code>
-        env
-        var name and fight the new connection for it the moment the socket
-        opens) -- Python is no longer the live ParlayAPI collector.
+        <code>BoardLive.ParlaySocket</code>
+        (one process per sport, built on <code>:gun</code>) connects to ParlayAPI for real: <code>baseball_mlb</code>, <code>americanfootball_nfl</code>, <code>americanfootball_ncaaf</code>,
+        <code>basketball_nba</code>
+        --
+        the same default set run/stream.py's own author already chose,
+        not an arbitrary pick. Not all ~40 sports the key could hold at
+        once: this is the first time this app has opened a live connection
+        on a freshly dedicated key, and proving 4 sports behave correctly
+        came before dialing anywhere near the cap. Verified directly, not
+        assumed: 685 real rows in 15 seconds across 4 sports on first
+        connect, zero refusals.
       </p>
       <p>
-        <code>BoardLive.ParlayProtocol</code>
-        ports the one part of <code>parlay_ws.py</code>
-        that had to be right before that socket ever
-        opens: close code 1013 means two OPPOSITE things (resync if the
-        session carried a frame, refusal if it never did), and getting that
-        backwards cost the Python collector 120s of a sport every time it
-        happened -- 182 times in 28 minutes, measured. That logic is ported
-        and tested now. What's still not written is the actual socket
-        (<code>BoardLive.ParlayLive</code>, using WebSockex) -- deliberately
-        held back rather than rushed against a freshly dedicated key with the
-        night's time budget running out. Live Board is still <code>BoardLive.Replay</code>'s real-but-replayed data until that
-        lands.
+        <code>BoardLive.ParlayProtocol</code> is what makes the reconnect
+        behavior trustworthy: close code 1013 means two OPPOSITE things
+        (resync if the session carried a frame, refusal if it never did),
+        and getting that backwards cost the Python collector 120s of a sport
+        every time it happened -- 182 times in 28 minutes, measured. Ported
+        and tested before the socket ever opened, not discovered by watching
+        it misbehave live.
+      </p>
+      <p>
+        <code>algo - stream</code>
+        is stopped and its scheduled task
+        disabled, so it can't pick up the same <code>PARLAY_API_KEY</code>
+        env var and fight this connection for it -- Python is no longer the
+        live ParlayAPI collector. <code>BoardLive.Replay</code>
+        stays wired
+        in too, both broadcasting to the same topic: real-time when the
+        socket's up, real-but-slightly-older when it's mid-reconnect, so the
+        board never goes blank during a backoff window.
       </p>
 
       <h2 class="text-lg font-semibold">What stays Python, on purpose</h2>

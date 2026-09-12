@@ -21,7 +21,8 @@ defmodule BoardLive.MixProject do
   def application do
     [
       mod: {BoardLive.Application, []},
-      extra_applications: [:logger, :runtime_tools]
+      # :ssl explicitly -- ParlaySocket connects over wss:// (transport: :tls)
+      extra_applications: [:logger, :runtime_tools, :ssl]
     ]
   end
 
@@ -67,7 +68,12 @@ defmodule BoardLive.MixProject do
       {:gettext, "~> 1.0"},
       {:jason, "~> 1.2"},
       {:dns_cluster, "~> 0.2.0"},
-      {:bandit, "~> 1.5"}
+      {:bandit, "~> 1.5"},
+      # The real ParlayAPI live connection (BoardLive.ParlaySocket). websockex
+      # was tried first but its own mix.exs uses charlist syntax Elixir 1.20
+      # hard-rejects (not just warns on) -- unmaintained, doesn't compile.
+      # :gun is what most current WS clients are built on anyway.
+      {:gun, "~> 2.1"}
     ]
   end
 

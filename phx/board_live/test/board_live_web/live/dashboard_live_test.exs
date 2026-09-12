@@ -57,7 +57,7 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     {:ok, view, _html} = live(conn, "/")
     html = view |> element("button", "Docs") |> render_click()
     assert html =~ "Tab status"
-    assert html =~ "ParlayAPI key: resolved. Live socket: next."
+    assert html =~ "The live socket is real now"
     assert html =~ "BoardLive.ParlayProtocol"
     assert html =~ "What stays Python, on purpose"
   end
