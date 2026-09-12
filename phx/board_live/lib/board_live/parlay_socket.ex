@@ -43,6 +43,34 @@ defmodule BoardLive.ParlaySocket do
 
   defp via(sport), do: {:via, Registry, {BoardLive.ParlayRegistry, sport}}
 
+  @doc """
+  Live stats for one sport's connection -- for the control panel. Returns
+  `:not_running` rather than crashing/timing out when the sport has been
+  stopped (BoardLive.ParlaySupervisor.stop_sport/1) or was never started,
+  since "off" is a normal, expected state a control panel has to render,
+  not an error.
+  """
+  def stats(sport) do
+    GenServer.call(via(sport), :stats)
+  rescue
+    ArgumentError -> :not_running
+  catch
+    :exit, _ -> :not_running
+  end
+
+  @impl true
+  def handle_call(:stats, _from, state) do
+    stats = %{
+      sport: state.sport,
+      connected?: state.conn_pid != nil,
+      published_count: state.published_count,
+      session_frames: state.session_frames,
+      delay_ms: state.delay_ms
+    }
+
+    {:reply, stats, state}
+  end
+
   @impl true
   def init(sport) do
     api_key = System.get_env("PARLAY_API_KEY")

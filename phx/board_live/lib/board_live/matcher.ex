@@ -25,7 +25,11 @@ defmodule BoardLive.Matcher do
   @log_every_n 25
   def topic, do: @out_topic
 
-  def start_link(_opts), do: GenServer.start_link(__MODULE__, %{matched: 0}, name: __MODULE__)
+  def start_link(_opts),
+    do: GenServer.start_link(__MODULE__, %{matched: 0, seen: 0}, name: __MODULE__)
+
+  @doc "Cumulative ticks seen and matches made -- for the control panel."
+  def stats, do: GenServer.call(__MODULE__, :stats)
 
   @impl true
   def init(state) do
@@ -34,7 +38,14 @@ defmodule BoardLive.Matcher do
   end
 
   @impl true
+  def handle_call(:stats, _from, state) do
+    {:reply, %{seen: state.seen, matched: state.matched}, state}
+  end
+
+  @impl true
   def handle_info({:tick, quote_}, state) do
+    state = %{state | seen: state.seen + 1}
+
     case match(quote_) do
       nil ->
         {:noreply, state}

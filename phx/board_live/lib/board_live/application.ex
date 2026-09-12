@@ -17,6 +17,7 @@ defmodule BoardLive.Application do
         BoardLive.Matcher
       ] ++
         parlay_stream_children() ++
+        archive_children() ++
         [
           # Start to serve requests, typically the last entry
           BoardLiveWeb.Endpoint
@@ -43,6 +44,17 @@ defmodule BoardLive.Application do
   defp parlay_stream_children do
     if Application.get_env(:board_live, :start_parlay_stream, true) do
       [{Registry, keys: :unique, name: BoardLive.ParlayRegistry}, BoardLive.ParlaySupervisor]
+    else
+      []
+    end
+  end
+
+  # Same reasoning as parlay_stream_children/0: gated on config so the test
+  # suite's own synthetic {:matched, ...} broadcasts (dashboard_live_test.exs)
+  # don't write real files into data/events.
+  defp archive_children do
+    if Application.get_env(:board_live, :start_archive, true) do
+      [BoardLive.Archive]
     else
       []
     end

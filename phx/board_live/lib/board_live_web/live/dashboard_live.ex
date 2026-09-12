@@ -12,11 +12,14 @@ defmodule BoardLiveWeb.DashboardLive do
 
   @max_rows 25
 
+  @poll_interval_ms 1_000
+
   @impl true
   def mount(_params, _session, socket) do
     if connected?(socket) do
       Phoenix.PubSub.subscribe(BoardLive.PubSub, BoardLive.Replay.topic())
       Phoenix.PubSub.subscribe(BoardLive.PubSub, BoardLive.Matcher.topic())
+      Process.send_after(self(), :poll_control, @poll_interval_ms)
     end
 
     {:ok,
@@ -25,12 +28,29 @@ defmodule BoardLiveWeb.DashboardLive do
      |> assign(:tick_count, 0)
      |> assign(:rows, [])
      |> assign(:match_count, 0)
-     |> assign(:matches, [])}
+     |> assign(:matches, [])
+     |> assign(:tick_rate, 0.0)
+     |> assign(:match_rate, 0.0)
+     |> assign(:sport_stats, poll_sport_stats())
+     |> assign(:control_poll, %{at_ms: now_ms(), seen: 0, matched: 0})}
   end
 
   @impl true
   def handle_event("switch_tab", %{"tab" => tab}, socket) do
     {:noreply, assign(socket, :tab, tab)}
+  end
+
+  def handle_event("toggle_sport", %{"sport" => sport}, socket) do
+    if BoardLive.ParlaySupervisor.running?(sport) do
+      BoardLive.ParlaySupervisor.stop_sport(sport)
+    else
+      BoardLive.ParlaySupervisor.start_sport(sport)
+    end
+
+    # Refresh immediately rather than waiting up to @poll_interval_ms for the
+    # button's own effect to show up -- a control that visibly lags what it
+    # just did reads as broken even when it isn't.
+    {:noreply, assign(socket, :sport_stats, poll_sport_stats())}
   end
 
   @impl true
@@ -43,6 +63,48 @@ defmodule BoardLiveWeb.DashboardLive do
     matches = [matched | socket.assigns.matches] |> Enum.take(@max_rows)
     {:noreply, socket |> assign(:matches, matches) |> update(:match_count, &(&1 + 1))}
   end
+
+  def handle_info(:poll_control, socket) do
+    Process.send_after(self(), :poll_control, @poll_interval_ms)
+
+    prev = socket.assigns.control_poll
+    now = now_ms()
+    matcher_stats = BoardLive.Matcher.stats()
+    elapsed = now - prev.at_ms
+
+    socket =
+      socket
+      |> assign(:tick_rate, rate(matcher_stats.seen - prev.seen, elapsed))
+      |> assign(:match_rate, rate(matcher_stats.matched - prev.matched, elapsed))
+      |> assign(:sport_stats, poll_sport_stats())
+      |> assign(:control_poll, %{
+        at_ms: now,
+        seen: matcher_stats.seen,
+        matched: matcher_stats.matched
+      })
+
+    {:noreply, socket}
+  end
+
+  defp poll_sport_stats do
+    for sport <- BoardLive.ParlaySupervisor.sports() do
+      %{
+        sport: sport,
+        running?: BoardLive.ParlaySupervisor.running?(sport),
+        stats: BoardLive.ParlaySocket.stats(sport)
+      }
+    end
+  end
+
+  defp now_ms, do: System.monotonic_time(:millisecond)
+
+  @doc false
+  # Public and pure so the rate math is testable without a live poll cycle.
+  # A per-second rate from a raw count delta over an elapsed window; 0.0
+  # rather than a division blow-up when elapsed is 0 (the very first poll,
+  # or two polls landing in the same millisecond under test).
+  def rate(_delta, elapsed_ms) when elapsed_ms <= 0, do: 0.0
+  def rate(delta, elapsed_ms), do: Float.round(delta * 1000 / elapsed_ms, 1)
 
   @impl true
   def render(assigns) do
@@ -62,6 +124,7 @@ defmodule BoardLiveWeb.DashboardLive do
         <.tab_button tab="recommendations" current={@tab} label="Recommendations" />
         <.tab_button tab="performance" current={@tab} label="Performance" />
         <.tab_button tab="coverage" current={@tab} label="Coverage" />
+        <.tab_button tab="control" current={@tab} label="Control" />
         <.tab_button tab="docs" current={@tab} label="Docs" />
       </div>
 
@@ -177,6 +240,62 @@ defmodule BoardLiveWeb.DashboardLive do
         Stub -- coverage_audit stays a Python job (it patches this repo's own
         source and commits); this tab would just display its latest results.
       </div>
+      <div :if={@tab == "control"}>
+        <p class="text-xs text-gray-500 mb-3">
+          Rates are computed over a 1s poll window, not a running average --
+          expect them to jitter tick to tick. Stopping a sport calls
+          Supervisor.terminate_child/2 on its BoardLive.ParlaySocket; starting
+          it back up calls Supervisor.restart_child/2 -- the connection
+          reopens fresh (session_frames and delay_ms both reset), not resumed.
+        </p>
+
+        <div class="flex gap-6 mb-4">
+          <div>
+            <div class="text-2xl font-mono">{@tick_rate}/s</div>
+            <div class="text-xs text-gray-500">quotes reaching the matcher</div>
+          </div>
+          <div>
+            <div class="text-2xl font-mono">{@match_rate}/s</div>
+            <div class="text-xs text-gray-500">matched against the board</div>
+          </div>
+        </div>
+
+        <table class="w-full text-sm">
+          <thead>
+            <tr class="text-left border-b">
+              <th class="py-1 pr-3">Sport</th>
+              <th class="py-1 pr-3">On</th>
+              <th class="py-1 pr-3">Connected</th>
+              <th class="py-1 pr-3">Published</th>
+              <th class="py-1 pr-3">Backoff</th>
+              <th class="py-1 pr-3"></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr :for={s <- @sport_stats} class="border-b border-gray-100">
+              <td class="py-1 pr-3 font-mono">{s.sport}</td>
+              <td class="py-1 pr-3">
+                <span :if={s.running?} class="text-green-600">on</span>
+                <span :if={!s.running?} class="text-gray-400">off</span>
+              </td>
+              <td class="py-1 pr-3">
+                {if is_map(s.stats) and s.stats.connected?, do: "yes", else: "no"}
+              </td>
+              <td class="py-1 pr-3">{if is_map(s.stats), do: s.stats.published_count, else: "-"}</td>
+              <td class="py-1 pr-3">{if is_map(s.stats), do: "#{s.stats.delay_ms}ms", else: "-"}</td>
+              <td class="py-1 pr-3">
+                <button
+                  phx-click="toggle_sport"
+                  phx-value-sport={s.sport}
+                  class="px-2 py-1 text-xs rounded border border-gray-300 hover:bg-gray-50"
+                >
+                  {if s.running?, do: "Stop", else: "Start"}
+                </button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
       <.docs_panel :if={@tab == "docs"} />
     </div>
     """
@@ -242,6 +361,14 @@ defmodule BoardLiveWeb.DashboardLive do
             <td class="py-1 pr-3 text-gray-400">stub</td>
             <td class="py-1 pr-3">
               read-only view of coverage_audit's output; the job itself stays Python
+            </td>
+          </tr>
+          <tr class="border-b border-gray-100">
+            <td class="py-1 pr-3">Control</td>
+            <td class="py-1 pr-3 text-green-600">live</td>
+            <td class="py-1 pr-3">
+              Tick/match rate (1s poll window) and per-sport on/off, backed by
+              BoardLive.ParlaySupervisor's stop_sport/1 and start_sport/1. See below.
             </td>
           </tr>
         </tbody>
@@ -319,6 +446,32 @@ defmodule BoardLiveWeb.DashboardLive do
         pitchers) and PrizePicks' own tiered payout multipliers, neither of
         which is ported here. The edge signal is real; the EV framing is
         not attempted.
+      </p>
+
+      <h2 class="text-lg font-semibold">Control panel and the data lake</h2>
+      <p>
+        The Control tab polls BoardLive.Matcher.stats/0 and
+        BoardLive.ParlaySocket.stats/1 every second and computes a rate from
+        the delta -- not a running average, so watch for jitter tick to
+        tick. Stop/Start call Supervisor.terminate_child/2 and
+        restart_child/2 on BoardLive.ParlaySupervisor directly; a plain
+        Supervisor supports this for a child registered at init even
+        without being a DynamicSupervisor. Stopping and restarting reopens
+        the connection fresh -- session_frames and the backoff delay both
+        reset, nothing is resumed.
+      </p>
+      <p>
+        BoardLive.Archive is the "archived data lake" step from the
+        original design, previously entirely missing -- every match
+        existed only as a PubSub broadcast and a bounded in-memory list,
+        gone on restart. It now appends every match to <code>data/events/date=YYYY-MM-DD/venue=board_live/matched.jsonl</code>,
+        the same directory convention run/stream.py's own event log uses,
+        so Python's existing tooling has a real place to find this data
+        rather than a new format to learn. Deliberately minimal: no
+        rotation beyond the daily directory, no compaction, a plain
+        File.write per match rather than a buffered handle -- extend it
+        when a real consumer (a backtest, a Python job) needs more, not
+        speculatively.
       </p>
 
       <h2 class="text-lg font-semibold">What stays Python, on purpose</h2>

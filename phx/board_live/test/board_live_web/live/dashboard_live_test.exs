@@ -81,6 +81,29 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     assert html =~ "NOT PrizePicks-specific EV"
   end
 
+  test "control tab lists all 4 streamed sports and shows rates at zero before any poll", %{
+    conn: conn
+  } do
+    {:ok, view, _html} = live(conn, "/")
+    html = view |> element("button", "Control") |> render_click()
+
+    assert html =~ "baseball_mlb"
+    assert html =~ "americanfootball_nfl"
+    assert html =~ "0.0/s"
+    # ParlaySupervisor isn't running in the test env (config :board_live,
+    # :start_parlay_stream, false) -- every sport should render as off/no
+    # rather than crash the mount.
+    assert html =~ "off"
+  end
+
+  test "toggling a sport in the control panel doesn't crash even with no live infrastructure",
+       %{conn: conn} do
+    {:ok, view, _html} = live(conn, "/")
+    view |> element("button", "Control") |> render_click()
+    html = view |> element("button[phx-value-sport='baseball_mlb']") |> render_click()
+    assert html =~ "baseball_mlb"
+  end
+
   test "docs tab renders real status content, not a stub", %{conn: conn} do
     {:ok, view, _html} = live(conn, "/")
     html = view |> element("button", "Docs") |> render_click()
@@ -88,6 +111,7 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     assert html =~ "The live socket is real now"
     assert html =~ "BoardLive.ParlayProtocol"
     assert html =~ "Matching: real join, real math, narrower coverage"
+    assert html =~ "Control panel and the data lake"
     assert html =~ "What stays Python, on purpose"
   end
 end

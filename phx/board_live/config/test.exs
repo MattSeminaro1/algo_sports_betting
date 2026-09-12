@@ -16,6 +16,12 @@ config :board_live, BoardLiveWeb.Endpoint,
 # Mix.env/0 -- Mix isn't available at runtime in a compiled release.
 config :board_live, :start_parlay_stream, false
 
+# BoardLive.Archive writes to the real data/events directory on every
+# match -- and dashboard_live_test.exs's own tests broadcast synthetic
+# matches to prove the LiveView wire works. Without this, running the test
+# suite would write test fixtures into the project's real data directory.
+config :board_live, :start_archive, false
+
 # Print only warnings and errors during test
 config :logger, level: :warning
 
