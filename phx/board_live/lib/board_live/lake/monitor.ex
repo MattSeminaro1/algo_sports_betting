@@ -10,6 +10,13 @@ defmodule BoardLive.Lake.Monitor do
 
   Read-only: this module never deletes anything. BoardLive.Lake.Purge is
   the (manual, confirmed) delete path.
+
+  Not entirely passive, though: when a scan finds the lake over_warn?, it
+  casts BoardLive.Lake.Compactor.run_now_async/0 -- a size-driven backstop
+  on top of Compactor's own fixed hourly schedule, so crossing the
+  threshold doesn't sit there for up to an hour before anything reacts.
+  A cast, not a call: this GenServer's own 5-minute loop never blocks on
+  however long that compaction pass takes.
   """
   use GenServer
 
@@ -44,6 +51,7 @@ defmodule BoardLive.Lake.Monitor do
   def handle_info(:tick, state) do
     Process.send_after(self(), :tick, @interval_ms)
     result = scan(Application.get_env(:board_live, :repo_root, "."))
+    if result.over_warn?, do: BoardLive.Lake.Compactor.run_now_async()
     {:noreply, %{state | last: result}}
   end
 

@@ -278,6 +278,36 @@ This is `serve` (tailnet only), not `funnel`: the certificate is public, the
 site is not. Off-tailnet exposure is still nobody's plan — no port is
 forwarded.
 
+Current full mapping (`tailscale serve status`):
+
+```
+https://mattspc.tail16be59.ts.net           (tailnet only)
+|-- /        proxy http://127.0.0.1:8789    pick'em UI (prediction.pickem_ui)
+|-- /explore proxy http://127.0.0.1:8790    Datasette over the archive
+|-- /grafana proxy http://127.0.0.1:3000    Grafana dashboards
+
+https://mattspc.tail16be59.ts.net:4443      (tailnet only)
+|-- /        proxy http://127.0.0.1:4000    phx/board_live (Elixir/Phoenix)
+```
+
+The Elixir app is on its own port (`4443`), not a subpath of the main
+hostname, unlike Grafana/Datasette: `Plug.Static` and the LiveView socket
+(`lib/board_live_web/endpoint.ex`) are both mounted at root by default, with
+no subpath-awareness built in, so proxying it under e.g. `/board` would break
+asset and websocket URLs. A dedicated `--https` port sidesteps that entirely
+— same TLS-terminate-then-proxy pattern, just its own port instead of a path
+prefix:
+
+```powershell
+tailscale serve --bg --https=4443 http://127.0.0.1:4000
+```
+
+`mix phx.server` itself isn't a registered scheduled task the way the Python
+services in `install_tasks.ps1` are — it's currently started by hand (or by
+whatever session is doing Elixir work) and needs to be running for this
+mapping to answer. The dev endpoint binds `127.0.0.1` only
+(`config/dev.exs`), same principle as the Python UI's bind.
+
 ## Why the scraper opens a Chrome window
 
 PrizePicks' projections API is behind DataDome bot protection. Findings from

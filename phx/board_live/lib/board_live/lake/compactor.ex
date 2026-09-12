@@ -21,20 +21,53 @@ defmodule BoardLive.Lake.Compactor do
   compacted partition here is transparently readable by
   BoardLive.History, Python's shared.eventlog, and DuckDB alike -- nothing
   downstream needs to know which state a partition is in.
+
+  Three ways a compaction pass gets triggered, on top of the manual
+  "Compact now" button:
+
+    * a short @initial_delay_ms after boot, not the full @interval_ms --
+      a server that's been up 5 minutes shouldn't have to wait most of an
+      hour before its first pass, especially right after a restart where
+      yesterday's partitions are already idle and eligible immediately.
+    * BoardLive.Lake.Monitor casts `run_now_async/0` the moment a scan
+      finds the lake over its configured size warning -- a size-driven
+      backstop on top of the fixed hourly schedule, so growth past the
+      threshold doesn't sit there for up to an hour before the next
+      scheduled pass even looks at it.
+
+  **Found live, the hard way:** the actual work (candidates/2, compress/2
+  -- real gzip + sha256 over however many gigabytes are eligible) used to
+  run straight inside this GenServer's own handle_info/handle_cast. The
+  first real backlog it ever hit was a 7.6 GB leftover events.jsonl from
+  the retired algo-stream collector, and for the several minutes that took
+  to compress, EVERY `stats/0` call -- including the one
+  BoardLiveWeb.DashboardLive.mount/3 makes on every single page load --
+  blocked until it finished, so the whole dashboard 500'd for anyone
+  loading it. Fixed by moving the actual run onto its own unlinked
+  `Task.start/1`, reporting back via a plain message
+  (`{:compaction_result, result}`) -- this GenServer's mailbox, and so
+  every `stats/0` caller, now stays responsive for the entire duration of
+  even a multi-minute pass. `running?` in state guards against two passes
+  racing each other's identical .gz.tmp path if a size-triggered cast
+  lands while the hourly timer's own pass (or another cast) is still out.
   """
   use GenServer
   require Logger
 
   @interval_ms 3_600_000
+  @initial_delay_ms 60_000
   @min_idle_seconds 3600
   @default_keep_days 1
 
-  def start_link(_opts), do: GenServer.start_link(__MODULE__, %{last: nil}, name: __MODULE__)
+  def start_link(_opts),
+    do: GenServer.start_link(__MODULE__, %{last: nil, running?: false}, name: __MODULE__)
 
   @doc """
-  The result of the most recent compaction pass -- nil before the first
-  one, and also when this GenServer isn't running at all (the normal
-  `mix test` state, same reasoning as BoardLive.Lake.Monitor.stats/0).
+  The result of the most recent completed compaction pass -- nil before
+  the first one finishes, and also when this GenServer isn't running at
+  all (the normal `mix test` state, same reasoning as
+  BoardLive.Lake.Monitor.stats/0). Never blocks on a pass that's
+  currently running -- see the moduledoc.
   """
   def stats do
     case Process.whereis(__MODULE__) do
@@ -44,38 +77,81 @@ defmodule BoardLive.Lake.Compactor do
   end
 
   @doc """
-  Runs a pass immediately (used by the Control tab's "Compact now"
-  button). Returns nil rather than crashing if the GenServer isn't
-  running.
+  Triggers a pass (used by the Control tab's "Compact now" button, and by
+  BoardLive.Lake.Monitor when a scan is over_warn?). Returns immediately
+  either way -- the actual work happens off-process (see the moduledoc);
+  poll `stats/0` for the result once it's done. A no-op when the
+  GenServer isn't running, or when a pass is already in flight.
   """
-  def run_now do
+  def run_now_async do
     case Process.whereis(__MODULE__) do
-      nil -> nil
-      _pid -> GenServer.call(__MODULE__, :run_now, 120_000)
+      nil -> :ok
+      _pid -> GenServer.cast(__MODULE__, :run_now)
     end
   end
 
   @impl true
   def init(state) do
-    schedule()
+    Process.send_after(self(), :tick, @initial_delay_ms)
     {:ok, state}
   end
 
   @impl true
   def handle_call(:stats, _from, state), do: {:reply, state.last, state}
 
-  def handle_call(:run_now, _from, state) do
-    result = run(root: repo_root())
-    log_result(result)
-    {:reply, result, %{state | last: result}}
-  end
+  @impl true
+  def handle_cast(:run_now, state), do: {:noreply, start_async_run(state)}
 
   @impl true
   def handle_info(:tick, state) do
     schedule()
-    result = run(root: repo_root())
+    {:noreply, start_async_run(state)}
+  end
+
+  def handle_info({:compaction_result, result}, state) do
     log_result(result)
-    {:noreply, %{state | last: result}}
+    {:noreply, %{state | last: result, running?: false}}
+  end
+
+  # Already running: drop this trigger rather than starting a second Task
+  # against the same repo_root -- two concurrent passes could both pick
+  # the same eligible file and race each other writing the same .gz.tmp
+  # path (compress/2 has no cross-process lock of its own; this state
+  # flag IS the lock).
+  defp start_async_run(%{running?: true} = state), do: state
+
+  defp start_async_run(state) do
+    parent = self()
+    root = repo_root()
+
+    Task.start(fn ->
+      # A bare Task.start/1 is unlinked and unsupervised -- an uncaught
+      # exception here would otherwise die silently with no visible
+      # symptom beyond `running?` getting stuck true forever. compress/2
+      # already rescues per-file; this is the outer belt-and-braces so a
+      # completion message (success or failure) always comes back.
+      result =
+        try do
+          run(root: root)
+        rescue
+          e ->
+            Logger.error("BoardLive.Lake.Compactor: pass crashed: #{Exception.message(e)}")
+
+            %{
+              partitions: 0,
+              failed: 1,
+              before: 0,
+              after: 0,
+              saved: 0,
+              results: [],
+              at: DateTime.utc_now()
+            }
+        end
+
+      send(parent, {:compaction_result, result})
+    end)
+
+    %{state | running?: true}
   end
 
   defp schedule, do: Process.send_after(self(), :tick, @interval_ms)
