@@ -367,9 +367,66 @@ defmodule BoardLiveWeb.DashboardLive do
           no same-team pairs among current matches yet
         </p>
       </div>
-      <div :if={@tab == "performance"} class="text-gray-400 italic">
-        Stub -- mirrors pickem_ui's Performance tab once account/settlement
-        data has a path into this app.
+      <div :if={@tab == "performance"}>
+        <p class="text-xs text-gray-500 mb-2">
+          Reads data/board.db directly (BoardLive.Performance, read-only) --
+          the same database <code>pp_account.py</code>'s scheduled poll
+          writes. Raw stored rows, not accountstore.py's real settlement/P&L
+          math (payout ladders, pick_protection, promo_tag) -- see Docs for
+          why that stays Python.
+        </p>
+        <% snapshots = BoardLive.Performance.recent_snapshots(10) %>
+        <% entries = BoardLive.Performance.recent_entries(15) %>
+
+        <h3 class="text-sm font-semibold mb-1">Balance snapshots</h3>
+        <table class="w-full text-sm mb-4">
+          <thead>
+            <tr class="text-left border-b">
+              <th class="py-1 pr-3">At</th>
+              <th class="py-1 pr-3">Credit</th>
+              <th class="py-1 pr-3">Withdrawable</th>
+              <th class="py-1 pr-3">Deposited</th>
+              <th class="py-1 pr-3">Won</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr :for={s <- snapshots} class="border-b border-gray-100">
+              <td class="py-1 pr-3 text-gray-400">{format_epoch(s.ts)}</td>
+              <td class="py-1 pr-3 font-mono">{format_cents(s.credit_cents)}</td>
+              <td class="py-1 pr-3 font-mono">{format_cents(s.withdrawable_cents)}</td>
+              <td class="py-1 pr-3 font-mono">{format_cents(s.deposited_cents)}</td>
+              <td class="py-1 pr-3 font-mono">{format_cents(s.won_cents)}</td>
+            </tr>
+          </tbody>
+        </table>
+        <p :if={snapshots == []} class="text-gray-400 italic mb-4">
+          no account_snapshots rows yet -- run `python -m prediction.pp_account`
+        </p>
+
+        <h3 class="text-sm font-semibold mb-1">Recent entries</h3>
+        <table class="w-full text-sm">
+          <thead>
+            <tr class="text-left border-b">
+              <th class="py-1 pr-3">Created</th>
+              <th class="py-1 pr-3">Sport</th>
+              <th class="py-1 pr-3">Legs</th>
+              <th class="py-1 pr-3">Bet</th>
+              <th class="py-1 pr-3">Won</th>
+              <th class="py-1 pr-3">Result</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr :for={e <- entries} class="border-b border-gray-100">
+              <td class="py-1 pr-3 text-gray-400">{e.created_at}</td>
+              <td class="py-1 pr-3 font-mono text-xs">{e.sport}</td>
+              <td class="py-1 pr-3">{e.parlay_count}</td>
+              <td class="py-1 pr-3 font-mono">{format_cents(e.amount_bet_cents)}</td>
+              <td class="py-1 pr-3 font-mono">{format_cents(e.amount_won_cents)}</td>
+              <td class="py-1 pr-3 capitalize">{e.result}</td>
+            </tr>
+          </tbody>
+        </table>
+        <p :if={entries == []} class="text-gray-400 italic">no entries rows yet</p>
       </div>
       <div :if={@tab == "coverage"} class="text-gray-400 italic">
         Stub -- coverage_audit stays a Python job (it patches this repo's own
@@ -770,8 +827,12 @@ defmodule BoardLiveWeb.DashboardLive do
           </tr>
           <tr class="border-b border-gray-100">
             <td class="py-1 pr-3">Performance</td>
-            <td class="py-1 pr-3 text-gray-400">stub</td>
-            <td class="py-1 pr-3">a path for account/settlement data (pp_account.py stays Python)</td>
+            <td class="py-1 pr-3 text-green-600">live (raw rows)</td>
+            <td class="py-1 pr-3">
+              BoardLive.Performance reads data/board.db directly; pp_account.py's
+              collection (DataDome-bound) and its real P&amp;L math both stay
+              Python. See below.
+            </td>
           </tr>
           <tr class="border-b border-gray-100">
             <td class="py-1 pr-3">Coverage</td>
@@ -985,6 +1046,56 @@ defmodule BoardLiveWeb.DashboardLive do
         same-team combination."
       </p>
 
+      <h2 class="text-lg font-semibold">Performance: raw rows, real database, no new collection</h2>
+      <p>
+        <code>BoardLive.Performance</code>
+        reads <code>data/board.db</code>
+        directly and read-only, via <code>exqlite</code>
+        -- the same SQLite database <code>shared/accountstore.py</code>
+        already writes (WAL mode, which is what makes a second process
+        reading concurrently with Python's writer a supported thing to do,
+        not a workaround). Collection stays Python for the same reason the
+        board scrape does: <code>pp_account.py</code>
+        reads <code>/users/current</code>
+        and <code>/v1/entries</code>
+        through a headed, DataDome-fingerprinted Chrome
+        profile, which the Elixir ecosystem has no equivalent for -- that's
+        a constraint on the MECHANISM (browser automation defeating a TLS-
+        fingerprint-bound bot check), not on the language, and it doesn't go
+        away by asking whether the poll runs "in Python" versus "as a
+        background process": it already IS a background process
+        (a scheduled poll, decoupled from any interactive session) and
+        still needs that browser regardless. What's shown here is the raw
+        stored rows -- balance snapshots, recent entries -- not
+        accountstore.py's real settlement math (payout ladders per entry,
+        pick_protection/promo_tag handling), which stays Python.
+      </p>
+
+      <h2 class="text-lg font-semibold">Found live: the old event log going stale</h2>
+      <p>
+        <code>data/events/date=*/venue=parlayapi/</code>
+        is the file <code>run/stream.py</code>'s <code>algo - stream</code>
+        used to write, before it was retired in favor of <code>BoardLive.ParlaySocket</code>. BoardLive.Replay was built to read it
+        as a "real captured data" baseline assuming something kept it
+        growing forever. Once <code>algo - stream</code>
+        stopped, that file
+        froze -- and nothing noticed for hours, because a frozen file still
+        parses and still yields 400 rows that look exactly like real
+        captured quotes, just growing more stale by the hour while
+        Replay kept stamping them <code>at: DateTime.utc_now()</code>
+        as if
+        fresh. Same failure shape as the nonsensical-line and NBA/MLB-still-
+        streaming-after-Stop bugs fixed earlier: something that looks live
+        and quietly isn't. Fixed by checking the file's own mtime before
+        trusting it -- older than 10 minutes (comfortably longer than any
+        gap a genuinely running collector leaves) is now treated the same
+        as "no file at all," falling back to BoardLive.Ticker's honestly-
+        synthetic data instead of confidently-wrong old real data. The
+        file itself is left in place -- it's still whatever history
+        algo - stream banked before retiring, real data worth keeping, just
+        not a live-ish source anymore.
+      </p>
+
       <h2 class="text-lg font-semibold">What stays Python, on purpose</h2>
       <ul class="list-disc pl-5">
         <li>
@@ -1060,6 +1171,18 @@ defmodule BoardLiveWeb.DashboardLive do
   # negative numbers when one side is plus money.
   defp format_odds(n) when n > 0, do: "+#{n}"
   defp format_odds(n), do: "#{n}"
+
+  # accountstore.py keeps money as integer cents specifically so it never
+  # accumulates float representation error over a summed column -- display
+  # divides back to dollars only at the very last step, for a human.
+  defp format_cents(nil), do: "-"
+  defp format_cents(cents), do: "$#{:erlang.float_to_binary(cents / 100, decimals: 2)}"
+
+  defp format_epoch(nil), do: "-"
+
+  defp format_epoch(ts) when is_number(ts) do
+    ts |> round() |> DateTime.from_unix!() |> Calendar.strftime("%Y-%m-%d %H:%M")
+  end
 
   defp tab_button(assigns) do
     ~H"""

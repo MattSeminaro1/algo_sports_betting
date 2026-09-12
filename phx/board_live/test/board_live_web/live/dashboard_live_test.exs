@@ -93,6 +93,19 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     assert html =~ "coverage_audit stays a Python job"
   end
 
+  test "performance tab reads the real data/board.db without crashing", %{conn: conn} do
+    {:ok, view, _html} = live(conn, "/")
+    html = view |> element("button", "Performance") |> render_click()
+
+    assert html =~ "Balance snapshots"
+    assert html =~ "Recent entries"
+    # This dev box's real board.db has real rows (416 entries at last
+    # count) -- assert real rows actually rendered, not just that the
+    # empty-state message would have (same standard BoardLive.BoardTest
+    # holds its own real-data test to).
+    refute html =~ "no entries rows yet"
+  end
+
   test "a broadcast match updates Matched Props and Recommendations", %{conn: conn} do
     {:ok, view, _html} = live(conn, "/")
 
@@ -263,6 +276,8 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     assert html =~ "How it fits together"
     assert html =~ "Pipeline diagram"
     assert html =~ "Possible parlays: real payout math, not real correlation"
+    assert html =~ "Performance: raw rows, real database, no new collection"
+    assert html =~ "Found live: the old event log going stale"
     assert html =~ "What stays Python, on purpose"
   end
 end

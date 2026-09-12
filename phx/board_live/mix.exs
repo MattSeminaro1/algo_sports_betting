@@ -73,7 +73,13 @@ defmodule BoardLive.MixProject do
       # was tried first but its own mix.exs uses charlist syntax Elixir 1.20
       # hard-rejects (not just warns on) -- unmaintained, doesn't compile.
       # :gun is what most current WS clients are built on anyway.
-      {:gun, "~> 2.1"}
+      {:gun, "~> 2.1"},
+      # Read-only access to data/board.db (BoardLive.Performance) -- the same
+      # SQLite database shared/accountstore.py already writes, same
+      # read-what-Python-wrote principle as Board/Replay/History use for
+      # their own files. WAL mode (which shared/db.py uses) explicitly
+      # supports a second process reading concurrently with the writer.
+      {:exqlite, "~> 0.40"}
     ]
   end
 

@@ -15,17 +15,20 @@ defmodule BoardLive.Replay do
   key's own collector already wrote down is not that decision.
 
   Falls back to BoardLive.Ticker's synthetic generator if no event log is
-  found (a fresh machine that hasn't captured anything yet), so the
-  PubSub -> LiveView pipeline still works either way.
+  found OR the one that exists is stale (see @max_file_age_s) -- a fresh
+  machine that hasn't captured anything, and a machine whose collector has
+  been retired, both look the same from here: no usable real-and-current
+  data. Either way the PubSub -> LiveView pipeline keeps working.
 
-  Re-scans and reloads its working set every @reload_interval_ms: the event
-  log this reads is actively growing (algo - stream never stops writing to
-  it), and a snapshot taken once at boot would otherwise cycle the exact
-  same 400 rows for as long as the server stays up -- which is its own
-  quiet version of the "stale but looks current" problem the line/odds
-  fixes above were about. A production deploy would want the reload driven
-  by a file-change notification instead of a timer; a fixed interval is the
-  right amount of complexity for a phase-1 demo.
+  Re-scans and reloads its working set every @reload_interval_ms, WHEN the
+  underlying file is still actually being written to. This was written
+  assuming algo - stream would keep growing that file forever; it was
+  retired (2026-09-11, once BoardLive.ParlaySocket took over live
+  ParlayAPI collection) and the file it used to write immediately froze.
+  Nothing here noticed for hours -- a frozen file still parses and still
+  yields 400 "real" quotes, just increasingly stale ones stamped with
+  `at: DateTime.utc_now()` as if fresh. Freshness is now checked before a
+  file is trusted at all, not just before a reload is bothered with.
   """
   use GenServer
   require Logger
@@ -40,6 +43,21 @@ defmodule BoardLive.Replay do
   @max_lines_scanned 500_000
   @max_quotes_kept 400
   @reload_interval_ms 5 * 60 * 1000
+
+  # FOUND LIVE: once algo - stream was retired, data/events/.../venue=
+  # parlayapi/events.jsonl stopped being written to AT ALL -- it was the
+  # thing that used to grow it. Nothing here noticed, because a frozen file
+  # still exists, still parses, and still yields 400 "real captured
+  # quotes"; this kept serving them with `at: DateTime.utc_now()`, which is
+  # exactly the "stale price presented as current" failure relay.js's own
+  # MAX_BUFFER_AGE_MS exists to prevent, just further downstream. A file
+  # untouched for longer than this is treated as NOT a usable live-ish
+  # source -- 10x the reload interval, comfortably longer than any gap a
+  # genuinely running collector would leave, but far short of the
+  # hours-to-days staleness a permanently retired one accumulates.
+  @max_file_age_s 10 * 60
+
+  def max_file_age_s, do: @max_file_age_s
 
   def start_link(_opts), do: GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
 
@@ -158,7 +176,11 @@ defmodule BoardLive.Replay do
   # Most recent date= partition that actually has a parlayapi log -- not
   # hardcoded to "today", since a capture gap (or running this the morning
   # after) shouldn't mean falling all the way back to synthetic data when
-  # yesterday's real capture is right there.
+  # yesterday's real capture is right there. BUT freshness still gates it:
+  # a capture GAP (nothing written recently, collector down or retired) is
+  # not the same situation as "yesterday's file is the newest one that
+  # exists" -- the former means this file is no longer being written by
+  # anything, and serving it as if current is exactly the bug fixed above.
   defp latest_event_log do
     root = events_root()
 
@@ -169,10 +191,34 @@ defmodule BoardLive.Replay do
            |> Enum.filter(&String.starts_with?(&1, "date="))
            |> Enum.sort(:desc),
          path <- Path.join([root, hd(dates), "venue=parlayapi", "events.jsonl"]),
-         true <- File.exists?(path) do
+         true <- File.exists?(path),
+         true <- fresh_enough?(path) do
       {:ok, path}
     else
       _ -> :error
+    end
+  end
+
+  defp fresh_enough?(path) do
+    case File.stat(path, time: :posix) do
+      {:ok, %{mtime: mtime}} ->
+        age_s = System.system_time(:second) - mtime
+
+        if age_s <= @max_file_age_s do
+          true
+        else
+          Logger.warning(
+            "BoardLive.Replay: #{path} hasn't been written to in #{age_s}s " <>
+              "(> #{@max_file_age_s}s) -- treating it as stale, not a live-ish " <>
+              "source. Whatever collector used to write it (algo - stream, " <>
+              "retired 2026-09-11) isn't running."
+          )
+
+          false
+        end
+
+      {:error, _} ->
+        false
     end
   end
 

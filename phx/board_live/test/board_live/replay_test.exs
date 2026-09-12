@@ -7,7 +7,11 @@ defmodule BoardLive.ReplayTest do
   logic itself needs. Same split as batch_pickem/match.py: pure stages get
   unit tests, the live orchestration (the file scan) doesn't need its own.
   """
-  use ExUnit.Case, async: true
+  # async: false -- the "staleness gate" tests mutate the real
+  # BoardLive.Replay singleton's data via the global :repo_root config
+  # (same reasoning as ArchiveTest/HistoryTest), not safe to run
+  # concurrently with itself or with those.
+  use ExUnit.Case, async: false
 
   # A real two-sided player prop -- this is exactly the shape that should
   # end up on the Live Board.
@@ -148,6 +152,58 @@ defmodule BoardLive.ReplayTest do
       # of what "reload the data" means, and resetting it would make
       # Live Board's own tick counter jump backwards mid-demo.
       assert state_after.n == state_before.n
+    end
+  end
+
+  describe "staleness gate (the retired-collector bug, regression-tested)" do
+    setup do
+      tmp =
+        Path.join(
+          System.tmp_dir!(),
+          "board_live_replay_staleness_test_#{System.unique_integer([:positive])}"
+        )
+
+      dir = Path.join([tmp, "data/events", "date=2099-01-01", "venue=parlayapi"])
+      File.mkdir_p!(dir)
+      path = Path.join(dir, "events.jsonl")
+      File.write!(path, JSON.encode!(@two_sided_prop) <> "\n")
+
+      original = Application.get_env(:board_live, :repo_root)
+      Application.put_env(:board_live, :repo_root, tmp)
+
+      on_exit(fn ->
+        Application.put_env(:board_live, :repo_root, original)
+        File.rm_rf!(tmp)
+        send(BoardLive.Replay, :reload)
+      end)
+
+      %{path: path}
+    end
+
+    test "a freshly-written file is loaded normally", %{path: path} do
+      File.touch!(path)
+      send(BoardLive.Replay, :reload)
+      state = :sys.get_state(BoardLive.Replay)
+
+      assert state.quotes != []
+      assert hd(state.quotes).player == "Miguel Vargas"
+    end
+
+    test "a file older than max_file_age_s is treated as no usable source, not served stale",
+         %{path: path} do
+      long_ago =
+        NaiveDateTime.utc_now()
+        |> NaiveDateTime.add(-(BoardLive.Replay.max_file_age_s() + 60))
+        |> NaiveDateTime.to_erl()
+
+      File.touch!(path, long_ago)
+      send(BoardLive.Replay, :reload)
+      state = :sys.get_state(BoardLive.Replay)
+
+      # Falls back to the empty-quotes state, exactly like "no file at
+      # all" -- next_quote/1 then uses BoardLive.Ticker's synthetic data
+      # rather than serving this file's hours-stale rows as if current.
+      assert state.quotes == []
     end
   end
 end
