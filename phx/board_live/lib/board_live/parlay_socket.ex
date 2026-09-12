@@ -199,6 +199,37 @@ defmodule BoardLive.ParlaySocket do
 
   def handle_info({:silence_timeout, _stale_ref}, state), do: {:noreply, state}
 
+  # SAFETY NET, not a theoretical case -- observed live: a reconnect can
+  # complete (new conn_pid/stream_ref in state) while a message from the
+  # PREVIOUS, now-closed connection is still in flight. Every specific
+  # clause above guards on the message's conn_pid/stream_ref matching
+  # CURRENT state, so a stale message falls through to here instead of
+  # crashing the process on a no-matching-clause error -- which is exactly
+  # what happened before this existed (americanfootball_ncaaf, first live
+  # run: an initial_state frame from a dead connection killed the process;
+  # the supervisor restarted it, but a race this routine shouldn't ever
+  # need OTP's safety net to survive). Catches every gun message shape;
+  # deliberately last so every specific, current-connection clause above
+  # still wins when it applies.
+  # Arities matter here -- gun's own message shapes, not a guess:
+  #   {:gun_up, conn, protocol}                                   -- 3
+  #   {:gun_ws, conn, stream_ref, frame}                          -- 4
+  #   {:gun_error, conn, stream_ref, reason}                      -- 4
+  #   {:gun_upgrade, conn, stream_ref, protocols, headers}        -- 5
+  #   {:gun_down, conn, protocol, reason, killed_streams}         -- 5
+  #   {:gun_response, conn, stream_ref, is_fin, status, headers}  -- 6
+  def handle_info({:gun_up, _conn_pid, _protocol}, state), do: {:noreply, state}
+
+  def handle_info({tag, _conn_pid, _a, _b}, state)
+      when tag in [:gun_ws, :gun_error],
+      do: {:noreply, state}
+
+  def handle_info({tag, _conn_pid, _a, _b, _c}, state)
+      when tag in [:gun_upgrade, :gun_down],
+      do: {:noreply, state}
+
+  def handle_info({:gun_response, _conn_pid, _a, _b, _c, _d}, state), do: {:noreply, state}
+
   # ------------------------------------------------------------------ frame
 
   # Logging every published row was how the first live connection got

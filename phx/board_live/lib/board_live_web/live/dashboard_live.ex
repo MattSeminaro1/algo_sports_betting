@@ -14,14 +14,18 @@ defmodule BoardLiveWeb.DashboardLive do
 
   @impl true
   def mount(_params, _session, socket) do
-    if connected?(socket),
-      do: Phoenix.PubSub.subscribe(BoardLive.PubSub, BoardLive.Replay.topic())
+    if connected?(socket) do
+      Phoenix.PubSub.subscribe(BoardLive.PubSub, BoardLive.Replay.topic())
+      Phoenix.PubSub.subscribe(BoardLive.PubSub, BoardLive.Matcher.topic())
+    end
 
     {:ok,
      socket
      |> assign(:tab, "live")
      |> assign(:tick_count, 0)
-     |> assign(:rows, [])}
+     |> assign(:rows, [])
+     |> assign(:match_count, 0)
+     |> assign(:matches, [])}
   end
 
   @impl true
@@ -33,6 +37,11 @@ defmodule BoardLiveWeb.DashboardLive do
   def handle_info({:tick, quote_}, socket) do
     rows = [quote_ | socket.assigns.rows] |> Enum.take(@max_rows)
     {:noreply, socket |> assign(:rows, rows) |> update(:tick_count, &(&1 + 1))}
+  end
+
+  def handle_info({:matched, matched}, socket) do
+    matches = [matched | socket.assigns.matches] |> Enum.take(@max_rows)
+    {:noreply, socket |> assign(:matches, matches) |> update(:match_count, &(&1 + 1))}
   end
 
   @impl true
@@ -49,7 +58,7 @@ defmodule BoardLiveWeb.DashboardLive do
 
       <div class="flex gap-1 border-b mb-4 flex-wrap">
         <.tab_button tab="live" current={@tab} label={"Live Board (#{@tick_count})"} />
-        <.tab_button tab="matched" current={@tab} label="Matched Props" />
+        <.tab_button tab="matched" current={@tab} label={"Matched Props (#{@match_count})"} />
         <.tab_button tab="recommendations" current={@tab} label="Recommendations" />
         <.tab_button tab="performance" current={@tab} label="Performance" />
         <.tab_button tab="coverage" current={@tab} label="Coverage" />
@@ -84,14 +93,81 @@ defmodule BoardLiveWeb.DashboardLive do
         <p :if={@rows == []} class="text-gray-400 italic">waiting for the first tick...</p>
       </div>
 
-      <div :if={@tab == "matched"} class="text-gray-400 italic">
-        Stub -- lands in phase 5, once in-memory matching (ported from
-        batch_pickem/match.py) is wired to real board + book data.
+      <div :if={@tab == "matched"}>
+        <p class="text-xs text-gray-500 mb-2">
+          A live quote joined to a real PrizePicks board row by player + mapped
+          market (BoardLive.MarketMap -- a subset of markets, see Docs), devigged
+          with BoardLive.Devig. <code>line_match</code> is false when PrizePicks' line
+          differs from the book's -- itself a signal, not an error.
+        </p>
+        <table class="w-full text-sm">
+          <thead>
+            <tr class="text-left border-b">
+              <th class="py-1 pr-3">Player</th>
+              <th class="py-1 pr-3">Market</th>
+              <th class="py-1 pr-3">PP Line</th>
+              <th class="py-1 pr-3">Book Line</th>
+              <th class="py-1 pr-3">Fair P(Over)</th>
+              <th class="py-1 pr-3">Tier</th>
+              <th class="py-1 pr-3">Book</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr :for={m <- @matches} class="border-b border-gray-100">
+              <td class="py-1 pr-3">{m.player}</td>
+              <td class="py-1 pr-3">{m.market}</td>
+              <td class="py-1 pr-3">{m.pp_line}</td>
+              <td class="py-1 pr-3">
+                {m.book_line}
+                <span :if={!m.line_match} class="text-amber-600" title="line differs from PrizePicks">
+                  *
+                </span>
+              </td>
+              <td class="py-1 pr-3 font-mono">{m.fair_prob_over}</td>
+              <td class="py-1 pr-3">{m.pp_tier}</td>
+              <td class="py-1 pr-3">{m.book}</td>
+            </tr>
+          </tbody>
+        </table>
+        <p :if={@matches == []} class="text-gray-400 italic">
+          waiting for a live quote to match against the board...
+        </p>
       </div>
-      <div :if={@tab == "recommendations"} class="text-gray-400 italic">
-        Stub -- mirrors pickem_ui's `_scan_recommendations` (top-EV legs from
-        priced props). Depends on Matched Props being real first: EV needs a
-        fair-value probability, which needs a match.
+      <div :if={@tab == "recommendations"}>
+        <p class="text-xs text-gray-500 mb-2">
+          Ranked by edge = |fair probability - 0.50| -- how far the devigged
+          book price is from a coinflip. This is NOT PrizePicks-specific EV:
+          it doesn't account for payout-tier multipliers (batch_pickem's
+          price_tiers.py models those with a playing-time-adjusted
+          probability curve, not ported here). A real edge signal, a
+          simplified one -- see Docs.
+        </p>
+        <table class="w-full text-sm">
+          <thead>
+            <tr class="text-left border-b">
+              <th class="py-1 pr-3">Player</th>
+              <th class="py-1 pr-3">Market</th>
+              <th class="py-1 pr-3">Side</th>
+              <th class="py-1 pr-3">PP Line</th>
+              <th class="py-1 pr-3">Fair Prob</th>
+              <th class="py-1 pr-3">Edge</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr :for={r <- top_recommendations(@matches)} class="border-b border-gray-100">
+              <td class="py-1 pr-3">{r.player}</td>
+              <td class="py-1 pr-3">{r.market}</td>
+              <td class="py-1 pr-3 font-medium">{r.side}</td>
+              <td class="py-1 pr-3">{r.pp_line}</td>
+              <td class="py-1 pr-3 font-mono">{r.prob}</td>
+              <td class="py-1 pr-3 font-mono text-green-600">+{r.edge}</td>
+            </tr>
+          </tbody>
+        </table>
+        <p :if={@matches == []} class="text-gray-400 italic">
+          no matches yet -- Recommendations ranks Matched Props, nothing to rank
+          until that tab has rows.
+        </p>
       </div>
       <div :if={@tab == "performance"} class="text-gray-400 italic">
         Stub -- mirrors pickem_ui's Performance tab once account/settlement
@@ -141,13 +217,20 @@ defmodule BoardLiveWeb.DashboardLive do
           </tr>
           <tr class="border-b border-gray-100">
             <td class="py-1 pr-3">Matched Props</td>
-            <td class="py-1 pr-3 text-gray-400">stub</td>
-            <td class="py-1 pr-3">phase 5: port batch_pickem/match.py + shared/names.py</td>
+            <td class="py-1 pr-3 text-green-600">live</td>
+            <td class="py-1 pr-3">
+              BoardLive.Matcher joins live quotes to BoardLive.Board by
+              BoardLive.Names.name_key + BoardLive.MarketMap (a subset of
+              markets, not all of batch_pickem/league_markets.py). See below.
+            </td>
           </tr>
           <tr class="border-b border-gray-100">
             <td class="py-1 pr-3">Recommendations</td>
-            <td class="py-1 pr-3 text-gray-400">stub</td>
-            <td class="py-1 pr-3">Matched Props (needs a fair-value probability to rank on)</td>
+            <td class="py-1 pr-3 text-green-600">live (simplified metric)</td>
+            <td class="py-1 pr-3">
+              Ranks Matched Props by distance from a coinflip -- not real
+              PrizePicks EV (no payout-tier modeling). See below.
+            </td>
           </tr>
           <tr class="border-b border-gray-100">
             <td class="py-1 pr-3">Performance</td>
@@ -199,6 +282,45 @@ defmodule BoardLiveWeb.DashboardLive do
         board never goes blank during a backoff window.
       </p>
 
+      <h2 class="text-lg font-semibold">Matching: real join, real math, narrower coverage</h2>
+      <p>
+        BoardLive.Board reads <code>data/board_latest.jsonl</code>
+        -- the same file both the scheduled headed-Chrome scrape and the
+        (still Python-only) browser extension relay write to. Read-only,
+        same principle as Replay: this app doesn't scrape or drive a
+        browser, it reads what Python's board capture already wrote down.
+        Not yet built: a direct websocket receiver for the extension relay
+        itself. That would mean editing <code>prediction/pickem_extension/relay.js</code>
+        to either redirect away from <code>pickem_bridge.py</code>
+        or fan out to both -- and that file also captures the live bet slip
+        and account data <code>pickem_ui.py</code>'s
+        betting overlay depends on. Touching it is a decision for whoever
+        relies on that capture path, not something to default into. Reading
+        the file it already writes gets real board data without that risk.
+      </p>
+      <p>
+        BoardLive.Names (name matching) and BoardLive.Devig (vig removal)
+        are faithful ports of shared/names.py and shared/devig.py -- same
+        algorithms, tested against the originals' own hand-computed values.
+        BoardLive.MarketMap is NOT a port of <code>batch_pickem/league_markets.py</code>: that table is large,
+        hand-curated per league, and per <code>run/coverage_audit.py</code>'s
+        own docstring requires judgment an LLM makes ("Player Touchdowns"
+        scored a perfect token-overlap match against the wrong market, and
+        catching that needed reading comprehension, not a formula). This
+        covers the 17 markets actually observed live across the 4 streamed
+        sports, verified against real stat_type strings pulled from the
+        board -- real coverage, deliberately narrower than the full system.
+      </p>
+      <p>
+        Recommendations ranks by |fair probability - 0.50|, not real
+        PrizePicks EV. <code>batch_pickem/price_tiers.py</code>
+        prices legs with a playing-time-adjusted probability model
+        (confirmed lineups, PA-adjusted for hitters, season-based for
+        pitchers) and PrizePicks' own tiered payout multipliers, neither of
+        which is ported here. The edge signal is real; the EV framing is
+        not attempted.
+      </p>
+
       <h2 class="text-lg font-semibold">What stays Python, on purpose</h2>
       <ul class="list-disc pl-5">
         <li>
@@ -217,6 +339,33 @@ defmodule BoardLiveWeb.DashboardLive do
       </ul>
     </div>
     """
+  end
+
+  @doc false
+  # Public so it's directly testable without mounting the LiveView. Dedups
+  # by {player, market} keeping the most recently matched quote (a player
+  # can tick many times; ranking every historical tick would let one noisy
+  # player crowd out everyone else), then ranks by distance from a coinflip.
+  def top_recommendations(matches, n \\ 10) do
+    matches
+    |> Enum.uniq_by(&{&1.player, &1.market})
+    |> Enum.map(fn m ->
+      {side, prob} =
+        if m.fair_prob_over >= m.fair_prob_under,
+          do: {"Over", m.fair_prob_over},
+          else: {"Under", m.fair_prob_under}
+
+      %{
+        player: m.player,
+        market: m.market,
+        pp_line: m.pp_line,
+        side: side,
+        prob: prob,
+        edge: Float.round(prob - 0.5, 4)
+      }
+    end)
+    |> Enum.sort_by(& &1.edge, :desc)
+    |> Enum.take(n)
   end
 
   # American odds are conventionally shown with an explicit sign on the

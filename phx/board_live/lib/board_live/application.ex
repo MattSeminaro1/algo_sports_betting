@@ -12,7 +12,9 @@ defmodule BoardLive.Application do
         BoardLiveWeb.Telemetry,
         {DNSCluster, query: Application.get_env(:board_live, :dns_cluster_query) || :ignore},
         {Phoenix.PubSub, name: BoardLive.PubSub},
-        BoardLive.Replay
+        BoardLive.Replay,
+        BoardLive.Board,
+        BoardLive.Matcher
       ] ++
         parlay_stream_children() ++
         [

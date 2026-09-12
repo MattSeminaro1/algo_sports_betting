@@ -11,7 +11,7 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     {:ok, view, html} = live(conn, "/")
     assert html =~ "Live Board (0)"
     assert html =~ "waiting for the first tick"
-    assert has_element?(view, "button", "Matched Props")
+    assert has_element?(view, "button", "Matched Props (0)")
   end
 
   test "a broadcast tick updates the rendered table with no page reload", %{conn: conn} do
@@ -46,11 +46,39 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     assert html =~ "coverage_audit stays a Python job"
   end
 
-  test "recommendations tab is a stub pointing at what it depends on", %{conn: conn} do
+  test "a broadcast match updates Matched Props and Recommendations", %{conn: conn} do
+    {:ok, view, _html} = live(conn, "/")
+
+    matched = %{
+      player: "Aaron Judge",
+      league: "MLB",
+      market: "Home Runs",
+      book: "draftkings",
+      book_line: 0.5,
+      pp_line: 0.5,
+      pp_tier: "standard",
+      pp_is_discounted: false,
+      line_match: true,
+      fair_prob_over: 0.65,
+      fair_prob_under: 0.35,
+      at: DateTime.utc_now()
+    }
+
+    Phoenix.PubSub.broadcast(BoardLive.PubSub, BoardLive.Matcher.topic(), {:matched, matched})
+
+    matched_html = view |> element("button", "Matched Props (1)") |> render_click()
+    assert matched_html =~ "Aaron Judge"
+    assert matched_html =~ "0.65"
+
+    rec_html = view |> element("button", "Recommendations") |> render_click()
+    assert rec_html =~ "Aaron Judge"
+    assert rec_html =~ "Over"
+  end
+
+  test "recommendations tab explains its edge metric is simplified, not real EV", %{conn: conn} do
     {:ok, view, _html} = live(conn, "/")
     html = view |> element("button", "Recommendations") |> render_click()
-    assert html =~ "_scan_recommendations"
-    assert html =~ "Matched Props being real first"
+    assert html =~ "NOT PrizePicks-specific EV"
   end
 
   test "docs tab renders real status content, not a stub", %{conn: conn} do
@@ -59,6 +87,7 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     assert html =~ "Tab status"
     assert html =~ "The live socket is real now"
     assert html =~ "BoardLive.ParlayProtocol"
+    assert html =~ "Matching: real join, real math, narrower coverage"
     assert html =~ "What stays Python, on purpose"
   end
 end
