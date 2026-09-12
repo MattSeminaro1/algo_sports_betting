@@ -1,11 +1,12 @@
 defmodule BoardLive.Ticker do
   @moduledoc """
-  STUB for the real ParlayAPI GenServer (phase 3 of the migration).
+  Pure synthetic quote generator. Originally the phase-1 stub standing in for
+  the real ParlayAPI GenServer (phase 2 -- still not connected, see
+  BoardLive.Replay's moduledoc for why); now BoardLive.Replay's own fallback
+  for a machine with no captured event log yet, via random_quote/1.
 
-  Produces one fake quote per second so the PubSub -> LiveView pipeline can be
-  proven end to end before any real websocket is wired in. Nothing here reads
-  a network socket; `BoardLive.PubSub` topic "board:ticks" is the only contract
-  the real producer will need to keep.
+  Nothing here reads a network socket; `BoardLive.PubSub` topic "board:ticks"
+  is the only contract the real producer will need to keep.
 
   The fake data is deliberately realistic per market, not just random: an
   earlier version paired any player with any market and drew one uniform
@@ -21,11 +22,15 @@ defmodule BoardLive.Ticker do
   the design's board box means an actual quote (price both ways), and the
   first version of this stub only had the number, not the price attached to
   it. Same field names shared/quotes.py's BookLine uses downstream.
-  """
-  use GenServer
 
-  @topic "board:ticks"
-  def topic, do: @topic
+  Not a GenServer -- it was one, back when it was the thing started in the
+  supervision tree and ticking on its own timer. Now BoardLive.Replay is the
+  process; this is just the pure fallback data it calls, so the GenServer
+  scaffolding (start_link/init/handle_info/schedule) was dead code left over
+  from before that split, and got removed rather than kept "in case" --
+  unused code claiming to be live infrastructure is the same species of
+  confusing as the phase-numbering and nonsensical-line bugs fixed earlier.
+  """
 
   # player -> the markets that player could plausibly have a prop for.
   @player_markets %{
@@ -52,22 +57,6 @@ defmodule BoardLive.Ticker do
     "receptions" => {3.5, 8.5},
     "receiving_yards" => {35.5, 85.5}
   }
-
-  def start_link(_opts), do: GenServer.start_link(__MODULE__, %{n: 0}, name: __MODULE__)
-
-  @impl true
-  def init(state) do
-    schedule()
-    {:ok, state}
-  end
-
-  @impl true
-  def handle_info(:tick, %{n: n} = state) do
-    quote_ = random_quote(n)
-    Phoenix.PubSub.broadcast(BoardLive.PubSub, @topic, {:tick, quote_})
-    schedule()
-    {:noreply, %{state | n: n + 1}}
-  end
 
   @doc false
   # Exposed (not private) so the test suite can assert player/market/line
@@ -115,6 +104,4 @@ defmodule BoardLive.Ticker do
   # a legal American price (nothing in the dead (-100, 100) zone) without
   # wandering into unrealistically long odds for a coinflip-ish prop.
   defp random_odds, do: {Enum.random(-140..-100), Enum.random(-140..-100)}
-
-  defp schedule, do: Process.send_after(self(), :tick, 1_000)
 end

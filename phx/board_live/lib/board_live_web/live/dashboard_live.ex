@@ -1,11 +1,12 @@
 defmodule BoardLiveWeb.DashboardLive do
   @moduledoc """
   The tabbed live dashboard from the design: Live Board / Matched Props /
-  Recommendations / Performance / Coverage / Docs. Only "Live Board" is wired
-  to real data right now (the ticker stub) -- the rest are stubs so the tab
-  shell exists to build into as each stage of the migration lands. "Docs" is
-  the one exception: it's real content today, since it doesn't depend on any
-  upstream feed -- keep it updated as each phase above actually ships.
+  Recommendations / Performance / Coverage / Docs. "Live Board" is wired to
+  BoardLive.Replay's real captured data (falls back to synthetic only if no
+  event log is found) -- the rest are stubs so the tab shell exists to build
+  into as each stage of the migration lands. "Docs" is the other exception:
+  it's real content today, since it doesn't depend on any upstream feed --
+  keep it updated as each phase above actually ships.
   """
   use BoardLiveWeb, :live_view
 
@@ -13,7 +14,8 @@ defmodule BoardLiveWeb.DashboardLive do
 
   @impl true
   def mount(_params, _session, socket) do
-    if connected?(socket), do: Phoenix.PubSub.subscribe(BoardLive.PubSub, BoardLive.Replay.topic())
+    if connected?(socket),
+      do: Phoenix.PubSub.subscribe(BoardLive.PubSub, BoardLive.Replay.topic())
 
     {:ok,
      socket
@@ -155,7 +157,9 @@ defmodule BoardLiveWeb.DashboardLive do
           <tr class="border-b border-gray-100">
             <td class="py-1 pr-3">Coverage</td>
             <td class="py-1 pr-3 text-gray-400">stub</td>
-            <td class="py-1 pr-3">read-only view of coverage_audit's output; the job itself stays Python</td>
+            <td class="py-1 pr-3">
+              read-only view of coverage_audit's output; the job itself stays Python
+            </td>
           </tr>
         </tbody>
       </table>
@@ -165,8 +169,8 @@ defmodule BoardLiveWeb.DashboardLive do
         The real ParlayAPI GenServer (a live websocket connection, phase 2)
         is deliberately still not connected. ParlayAPI allows one
         subscription per (API key, sport) -- run/stream.py measured a second
-        collector on the same key knocking the production
-        <code>algo - stream</code> service off its own subscriptions
+        collector on the same key knocking the production <code>algo - stream</code>
+        service off its own subscriptions
         (2026-09-07: seven sports falsely reported as capturing nothing).
         <code>data/events/date=2026-09-11/venue=parlayapi/events.jsonl</code>
         was 7.1GB and still growing when this was written, which is that
@@ -217,7 +221,10 @@ defmodule BoardLiveWeb.DashboardLive do
       phx-value-tab={@tab}
       class={[
         "px-3 py-2 text-sm border-b-2 -mb-px",
-        if(@tab == @current, do: "border-blue-600 font-medium", else: "border-transparent text-gray-500")
+        if(@tab == @current,
+          do: "border-blue-600 font-medium",
+          else: "border-transparent text-gray-500"
+        )
       ]}
     >
       {@label}
