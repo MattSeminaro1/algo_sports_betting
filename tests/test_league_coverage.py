@@ -1149,3 +1149,97 @@ class TestTheTenthOfSeptemberAuditGrewNothingUnpriceable:
         above, there is no earlier entry they could be accused of overwriting."""
         assert "2026-09-10" in NO_BOOK_REFERENCE["TT"]
         assert "2026-09-10" in NO_BOOK_REFERENCE["LOL"]
+
+
+class TestNFLStatsAddedToTheBoardOnTheTwelfth:
+    """Four stats new to the NFL board since the 2026-09-10 packet.
+
+    None of the four has a candidate market of any shape in today's packet.
+    Sacks Taken is the more interesting rejection: `player_sacks` IS a real,
+    mapped, canonical key, so this is the same trap shape as the
+    player_points hazards elsewhere in the file -- a name match that is the
+    wrong player's event, not an absent market.
+    """
+
+    @pytest.mark.parametrize("stat", [
+        "Quarters with 5+ Rush Yards", "Halves with 25+ Rush Yards", "Punts"])
+    def test_stats_with_no_candidate_market_at_all(self, stat):
+        assert stat.lower() in NFL_MAP
+        assert map_stat_for("NFL", stat) is None
+
+    def test_sacks_taken_is_not_the_defenders_sack_market(self):
+        """player_sacks is mapped and canonical, but it is the DEFENDER's
+        sack total. Sacks Taken is the quarterback's own event, and no market
+        for that exists in today's packet."""
+        assert "sacks taken" in NFL_MAP
+        assert map_stat_for("NFL", "Sacks Taken") is None
+        assert NFL_MAP["sacks"] == "player_sacks"
+        assert normalize_market("player_sacks", 1.5) == "player_sacks"
+
+    def test_the_new_nones_added_no_market_to_the_request_list(self):
+        assert markets_for("NFL") == [
+            "player_kicking_points", "player_pass_attempts",
+            "player_pass_completions", "player_pass_interceptions",
+            "player_pass_tds", "player_pass_yds", "player_reception_yds",
+            "player_receptions", "player_rush_attempts", "player_rush_yds",
+            "player_sacks"]
+
+
+class TestTheTwelfthOfSeptemberAuditGrewNothingUnpriceable:
+    """Same guard as every prior audit, re-armed for today.
+
+    Everything changed on 2026-09-12 was a None or a comment appended to an
+    existing NO_BOOK_REFERENCE reason, so every configured league must still
+    request exactly the markets it requested before.
+    """
+
+    def test_mlb_nfl_and_cfb_request_lists_are_byte_identical(self):
+        assert markets_for("CFB") == [
+            "player_kicking_points", "player_pass_completions",
+            "player_pass_tds", "player_pass_yds", "player_reception_yds",
+            "player_receptions", "player_rush_yds"]
+        assert markets_for("NFL") == [
+            "player_kicking_points", "player_pass_attempts",
+            "player_pass_completions", "player_pass_interceptions",
+            "player_pass_tds", "player_pass_yds", "player_reception_yds",
+            "player_receptions", "player_rush_attempts", "player_rush_yds",
+            "player_sacks"]
+        assert markets_for("MLB") == sorted({m for m in MLB_MAP.values() if m})
+        assert markets_for("WORLD CUP") == [
+            "player_assists", "player_shots", "player_shots_on_target"]
+
+    def test_no_league_moved_between_the_two_piles(self):
+        assert not (set(LEAGUES) & set(NO_BOOK_REFERENCE))
+        assert set(LEAGUES) == {"MLB", "WNBA", "WORLD CUP", "NFL", "NBA",
+                                "NHL", "CFB"}
+
+    def test_every_unmapped_stat_in_a_configured_league_is_on_the_record(self):
+        """The four stats the 2026-09-12 packet added to the NFL board's
+        unmapped pile are now explicit Nones. MLB and CFB's unmapped lists
+        that day had no stat that was not already on record."""
+        stats = ["Sacks Taken", "Quarters with 5+ Rush Yards",
+                 "Halves with 25+ Rush Yards", "Punts"]
+        for stat in stats:
+            assert stat.lower() in NFL_MAP, (
+                f"NFL {stat!r} is unmapped on the board and absent from the "
+                f"map -- rejected stats must be explicit Nones")
+            assert map_stat_for("NFL", stat) is None
+
+    @pytest.mark.parametrize("league", ["SOCCER", "EPL", "TENNIS", "CS2", "LOL"])
+    def test_the_leagues_in_todays_packet_carry_todays_date(self, league):
+        """The five previously-rejected leagues the 2026-09-12 packet
+        returned candidate sports for, each with today's re-probe appended to
+        its older text rather than replacing it."""
+        why = NO_BOOK_REFERENCE[league]
+        assert "2026-09-12" in why, f"{league} reason was not re-probed"
+        assert "consensus" in why.lower()
+
+    @pytest.mark.parametrize("league", [
+        "UFC", "KBO", "NPB", "VAL", "MLBLIVE", "DARTS", "FIBA", "TT"])
+    def test_leagues_absent_from_todays_packet_are_not_restamped(self, league):
+        """No board rows for these on 2026-09-12, so no candidate sports, so
+        nothing about them was checked -- restamping would claim work that
+        was not done."""
+        why = NO_BOOK_REFERENCE[league]
+        assert why
+        assert "2026-09-12" not in why
