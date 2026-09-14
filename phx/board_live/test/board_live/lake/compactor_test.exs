@@ -111,18 +111,26 @@ defmodule BoardLive.Lake.CompactorTest do
       refute File.exists?(path)
     end
 
-    test "a mismatched pre-existing .gz is left alone, original untouched", %{tmp: tmp} do
-      path = write_partition(tmp, "2020-01-01", "board_live", ["a"], age_s: 0)
-      File.write!(path <> ".gz.tmp", "garbage")
+    test "a mismatched pre-existing .gz self-heals: regenerated from the still-intact source", %{
+      tmp: tmp
+    } do
+      # Found live: a stray corrupt .gz (a crash mid-write, two processes
+      # racing the same .tmp path, a disk hiccup -- whatever produced it)
+      # used to be a permanent dead end, logged identically every single
+      # hourly pass forever with no way back except deleting the .gz by
+      # hand. The source was never touched, so it's always safe to just
+      # regenerate the .gz from it instead of giving up.
+      path = write_partition(tmp, "2020-01-01", "board_live", ["a", "b", "c"], age_s: 0)
       {:ok, out} = File.open(path <> ".gz", [:write, :compressed])
       IO.binwrite(out, "totally different content\n")
       File.close(out)
 
       result = Compactor.compress(path)
 
-      refute result.ok
-      assert result.note =~ "does not match"
-      assert File.exists?(path)
+      assert result.ok
+      refute result.note =~ "does not match"
+      refute File.exists?(path)
+      assert File.stream!(path <> ".gz", [:compressed]) |> Enum.to_list() == ["a\n", "b\n", "c\n"]
     end
   end
 
@@ -147,6 +155,38 @@ defmodule BoardLive.Lake.CompactorTest do
       assert result.after == 0
       assert result.saved == 0
       assert result.results == []
+    end
+  end
+
+  describe "aggregate/1" do
+    test "a failed result contributes nothing to before/after/saved, only to :failed" do
+      # Found live: before this fix, a failed compress/2 (before=the real
+      # file size, after=0, since it never got that far) made `saved`
+      # (before - after) equal the FULL size of a file that was never
+      # actually compressed -- a repeatedly-failing 476MB partition
+      # logged "saved 476878923 bytes" on every pass that saved nothing.
+      failed = %{path: "x", before: 476_878_923, after: 0, ok: false, note: "boom"}
+      succeeded = %{path: "y", before: 1000, after: 100, ok: true, note: ""}
+
+      result = Compactor.aggregate([failed, succeeded])
+
+      assert result.partitions == 1
+      assert result.failed == 1
+      assert result.before == 1000
+      assert result.after == 100
+      assert result.saved == 900
+    end
+
+    test "all failures: zeros everywhere except :failed, never negative or inflated" do
+      failed = %{path: "x", before: 500, after: 0, ok: false, note: "boom"}
+
+      result = Compactor.aggregate([failed, failed])
+
+      assert result.partitions == 0
+      assert result.failed == 2
+      assert result.before == 0
+      assert result.after == 0
+      assert result.saved == 0
     end
   end
 

@@ -1224,6 +1224,27 @@ defmodule BoardLiveWeb.DashboardLive do
       </p>
 
       <p>
+        <strong>Found live: a mismatched .gz used to be a permanent dead
+        end.</strong>
+        A real ~476MB partition logged "1 failed" on every single hourly
+        pass, identically, forever -- something (most likely this app's
+        own Compactor racing a one-off manual diagnostic script against
+        the same file before the async rewrite below existed) had left a <code>.gz</code>
+        that didn't match its source, and the code's only
+        response to that was "leave both in place" -- permanently, with no
+        path back except deleting the <code>.gz</code>
+        by hand. Fixed: the
+        source is never touched until AFTER a fresh <code>.gz</code>
+        verifies, so a mismatched one is always safe to just regenerate
+        rather than give up on. The same bug had a second symptom worth
+        naming -- the failing pass's log line read "saved 476878923
+        bytes," because a failed result's full source size was being
+        summed into the run's totals as if it succeeded. Fixed
+        alongside it: only files that actually compressed count toward <code>saved</code>
+        now.
+      </p>
+
+      <p>
         <strong>Three separate triggers, not just a bare hourly timer:</strong>
         an hourly schedule is the steady baseline, but a server that just
         restarted shouldn't sit for most of an hour before its first pass
@@ -1233,7 +1254,7 @@ defmodule BoardLiveWeb.DashboardLive do
         the moment one of its own scans finds the lake over its warn
         threshold (below), so crossing that line doesn't sit there for up
         to an hour before anything reacts. All three (plus the manual
-        "Compact now" button) funnel through the same <code>perform_run/1</code>, so nothing about the safety story above
+        "Compact now" button) funnel through the same <code>start_async_run/1</code>, so nothing about the safety story above
         changes based on who asked for the pass.
       </p>
 

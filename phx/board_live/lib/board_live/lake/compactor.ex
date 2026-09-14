@@ -174,18 +174,33 @@ defmodule BoardLive.Lake.Compactor do
     dry_run = Keyword.get(opts, :dry_run, false)
     now = Keyword.get(opts, :now, System.os_time(:second))
 
-    results =
-      root
-      |> candidates(keep_days: keep_days, now: now)
-      |> Enum.map(&compress(&1, dry_run: dry_run))
+    root
+    |> candidates(keep_days: keep_days, now: now)
+    |> Enum.map(&compress(&1, dry_run: dry_run))
+    |> aggregate()
+  end
 
-    before = results |> Enum.map(& &1.before) |> Enum.sum()
-    aft = results |> Enum.map(& &1.after) |> Enum.sum()
-    ok = Enum.count(results, & &1.ok)
+  @doc false
+  # Split out so the "a failure must not look like a saving" fix is
+  # directly testable against a hand-built results list, rather than
+  # needing to force a real compress/2 failure (mid-write file changes,
+  # permission errors, a genuinely corrupt disk) through the full pipeline
+  # just to prove an arithmetic rule.
+  def aggregate(results) do
+    # Only successful results count toward before/after/saved -- a failed
+    # compress/2 still carries the real source size in :before (useful for
+    # its own log line), but summing that into the run-wide total made a
+    # FAILURE look like it "saved" its full file size (before=size,
+    # after=0, so before-after=size): found live, a repeatedly-failing
+    # 476MB partition was logging "saved 476878923 bytes" on the very
+    # passes that saved nothing at all.
+    succeeded = Enum.filter(results, & &1.ok)
+    before = succeeded |> Enum.map(& &1.before) |> Enum.sum()
+    aft = succeeded |> Enum.map(& &1.after) |> Enum.sum()
 
     %{
-      partitions: ok,
-      failed: length(results) - ok,
+      partitions: length(succeeded),
+      failed: length(results) - length(succeeded),
       before: before,
       after: aft,
       saved: before - aft,
@@ -239,14 +254,19 @@ defmodule BoardLive.Lake.Compactor do
       dry_run ->
         %{res | ok: true, note: "dry-run"}
 
-      File.exists?(gz) ->
-        if same_contents?(path, gz) do
-          drop(path, %{res | after: File.stat!(gz).size, ok: true, note: "resumed"})
-        else
-          %{res | note: "existing .gz does not match; left both in place"}
-        end
+      File.exists?(gz) and same_contents?(path, gz) ->
+        drop(path, %{res | after: File.stat!(gz).size, ok: true, note: "resumed"})
 
       true ->
+        # Either no .gz yet, or a mismatched one -- found live: a mismatch
+        # used to be a permanent dead end ("left both in place", logged
+        # identically every single hourly pass forever with no path back
+        # except manually deleting the .gz by hand). The ORIGINAL source
+        # is still intact either way (nothing here ever deletes it before
+        # a fresh verified .gz exists), so a mismatched .gz is always safe
+        # to just regenerate from it -- whatever produced the bad copy
+        # (a crash mid-write, two processes racing the same .tmp path, a
+        # disk hiccup) doesn't matter; the source of truth never moved.
         write_and_verify(path, gz, res)
     end
   rescue
