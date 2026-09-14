@@ -92,6 +92,34 @@ defmodule BoardLive.MatcherTest do
     end
   end
 
+  describe "GenServer unmapped_markets tracking" do
+    test "a tick with an unmapped market is counted by market key, without needing to match" do
+      # A distinctive key nothing else in the suite (or real traffic) would
+      # ever use, so this assertion can never collide with counts another
+      # test -- or the real board -- happens to be adding concurrently.
+      market = "__test_only_unmapped_market__"
+      q = %{@quote_ | market: market}
+
+      Phoenix.PubSub.broadcast(BoardLive.PubSub, "board:ticks", {:tick, q})
+      # GenServer.call round-trips through the mailbox, so this only
+      # returns once the async broadcast above has actually been handled
+      # -- same trick BoardLive.ArchiveTest uses for a PubSub broadcast.
+      stats = Matcher.stats()
+
+      assert stats.unmapped_markets[market] == 1
+
+      Phoenix.PubSub.broadcast(BoardLive.PubSub, "board:ticks", {:tick, q})
+      assert Matcher.stats().unmapped_markets[market] == 2
+    end
+
+    test "a mapped market is never added to unmapped_markets" do
+      Phoenix.PubSub.broadcast(BoardLive.PubSub, "board:ticks", {:tick, @quote_})
+      stats = Matcher.stats()
+
+      refute Map.has_key?(stats.unmapped_markets, @quote_.market)
+    end
+  end
+
   describe "GenServer tier_filter state" do
     test "all_tiers/0 is the three real tiers observed on the board" do
       assert Matcher.all_tiers() == ~w(standard demon goblin)

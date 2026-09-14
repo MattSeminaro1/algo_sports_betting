@@ -33,6 +33,7 @@ defmodule BoardLiveWeb.DashboardLive do
      |> assign(:match_rate, 0.0)
      |> assign(:sport_stats, poll_sport_stats())
      |> assign(:tier_filter, BoardLive.Matcher.tier_filter())
+     |> assign(:unmapped_markets, BoardLive.Matcher.stats().unmapped_markets)
      |> assign(:control_poll, %{at_ms: now_ms(), seen: 0, matched: 0})
      |> assign(:lake_stats, BoardLive.Lake.Monitor.stats())
      |> assign(:compactor_stats, BoardLive.Lake.Compactor.stats())
@@ -189,6 +190,7 @@ defmodule BoardLiveWeb.DashboardLive do
       |> assign(:tick_rate, rate(matcher_stats.seen - prev.seen, elapsed))
       |> assign(:match_rate, rate(matcher_stats.matched - prev.matched, elapsed))
       |> assign(:sport_stats, poll_sport_stats())
+      |> assign(:unmapped_markets, matcher_stats.unmapped_markets)
       |> assign(:lake_stats, BoardLive.Lake.Monitor.stats())
       |> assign(:compactor_stats, BoardLive.Lake.Compactor.stats())
       |> assign(:relay_stats, BoardLive.Relay.Stats.stats())
@@ -614,6 +616,37 @@ defmodule BoardLiveWeb.DashboardLive do
             /> {tier}
           </label>
         </div>
+
+        <h3 class="text-sm font-semibold mt-6 mb-1">Unmapped markets</h3>
+        <p class="text-xs text-gray-500 mb-2">
+          ParlayAPI market keys seen live that BoardLive.MarketMap has no
+          stat_type for -- the same gap run/coverage_audit.py surfaces for
+          the Python side, now visible here too. Deliberately just a
+          count, not a guess: MarketMap's own moduledoc explains why a
+          wrong guess is worse than the current "simply doesn't match"
+          failure mode, so this is for a human to check against the real
+          board and decide, not something this page fills in on its own.
+        </p>
+        <p :if={@unmapped_markets == %{}} class="text-gray-400 italic">
+          none seen this run
+        </p>
+        <table :if={@unmapped_markets != %{}} class="w-full text-sm">
+          <thead>
+            <tr class="text-left border-b">
+              <th class="py-1 pr-3">Market key</th>
+              <th class="py-1 pr-3">Times seen</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr
+              :for={{market, count} <- Enum.sort_by(@unmapped_markets, fn {_k, v} -> -v end)}
+              class="border-b border-gray-100"
+            >
+              <td class="py-1 pr-3 font-mono">{market}</td>
+              <td class="py-1 pr-3">{count}</td>
+            </tr>
+          </tbody>
+        </table>
 
         <h3 class="text-sm font-semibold mt-6 mb-1">Data lake</h3>
 

@@ -37,12 +37,24 @@ defmodule BoardLive.Matcher do
   def start_link(_opts) do
     GenServer.start_link(
       __MODULE__,
-      %{matched: 0, seen: 0, tier_filter: MapSet.new(@all_tiers)},
+      %{matched: 0, seen: 0, tier_filter: MapSet.new(@all_tiers), unmapped_markets: %{}},
       name: __MODULE__
     )
   end
 
-  @doc "Cumulative ticks seen and matches made -- for the control panel."
+  @doc """
+  Cumulative ticks seen and matches made -- for the control panel.
+
+  `unmapped_markets` is a market_key-to-count map of every
+  ParlayAPI market this Matcher has seen that BoardLive.MarketMap doesn't
+  know a stat_type for -- the same gap run/coverage_audit.py exists to
+  surface on the Python side, with no equivalent here until now. This is
+  deliberately observability, not a guess: MarketMap's own moduledoc
+  explains why a wrong guess ("scored a perfect token-overlap match and
+  was still wrong") is worse than the current "simply doesn't match"
+  failure mode, so this counts what's missing for a human to verify and
+  add, rather than silently attempting to fill the gap itself.
+  """
   def stats, do: GenServer.call(__MODULE__, :stats)
 
   @doc "Currently allowed tiers, as a sorted list -- for the control panel."
@@ -67,7 +79,8 @@ defmodule BoardLive.Matcher do
 
   @impl true
   def handle_call(:stats, _from, state) do
-    {:reply, %{seen: state.seen, matched: state.matched}, state}
+    {:reply,
+     %{seen: state.seen, matched: state.matched, unmapped_markets: state.unmapped_markets}, state}
   end
 
   def handle_call(:tier_filter, _from, state) do
@@ -80,7 +93,9 @@ defmodule BoardLive.Matcher do
 
   @impl true
   def handle_info({:tick, quote_}, state) do
-    state = %{state | seen: state.seen + 1}
+    state =
+      %{state | seen: state.seen + 1}
+      |> track_unmapped_market(quote_)
 
     case match(quote_, nil, state.tier_filter) do
       nil ->
@@ -147,5 +162,22 @@ defmodule BoardLive.Matcher do
     Devig.devig_two_way(over, under)
   rescue
     _ -> nil
+  end
+
+  # Checked independently of match/3's own MarketMap lookup (a small,
+  # deliberate duplication) rather than having match/3 report it: match/3
+  # returns a bare nil on every failure path (unmapped market, no board
+  # row, wrong tier, bad odds alike) precisely so its existing tests and
+  # callers don't have to distinguish reasons -- richening that contract
+  # just for this would touch every caller for one narrow need. A quote's
+  # market key is unbounded (whatever ParlayAPI happens to send), so this
+  # is a plain map, not a fixed-key counter -- Map.update handles both
+  # "seen for the first time" and "seen again" with one call.
+  defp track_unmapped_market(state, quote_) do
+    if is_nil(MarketMap.to_stat_type(quote_.market)) do
+      %{state | unmapped_markets: Map.update(state.unmapped_markets, quote_.market, 1, &(&1 + 1))}
+    else
+      state
+    end
   end
 end

@@ -296,6 +296,53 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     end
   end
 
+  test "control tab's unmapped markets section shows a real gap once one is seen", %{
+    conn: conn
+  } do
+    # BoardLive.Matcher is a real, always-running singleton shared across
+    # the whole suite (same non-isolation the tier_filter tests already
+    # call out) -- unmapped_markets can carry entries from other tests by
+    # the time this one runs, so this only asserts on the section existing
+    # and on the ONE distinctive key this test itself adds, never on the
+    # map being empty.
+    {:ok, view, _html} = live(conn, "/")
+    html = view |> element("button", "Control") |> render_click()
+    assert html =~ "Unmapped markets"
+
+    market = "__dashboard_test_only_unmapped_market__"
+
+    Phoenix.PubSub.broadcast(
+      BoardLive.PubSub,
+      BoardLive.Replay.topic(),
+      {:tick,
+       %{
+         id: 1,
+         player: "Nobody On The Board",
+         sport: "baseball_mlb",
+         market: market,
+         line: 1.5,
+         over_american: -110,
+         under_american: -110,
+         book: "testbook",
+         at: DateTime.utc_now()
+       }}
+    )
+
+    # BoardLive.Matcher.stats/0 round-trips through its own mailbox, so
+    # this only returns once the tick above has actually been handled.
+    # Sending :poll_control directly (rather than waiting out the real
+    # 1s timer already ticking in every mounted LiveView) and then
+    # calling render/1 -- itself a synchronous round-trip to the view's
+    # own process -- gets the same "carry matcher_stats into assigns"
+    # effect without a real sleep: both messages come from this same
+    # test process to the same view.pid, so Erlang's FIFO delivery
+    # guarantees :poll_control is fully handled before render/1 returns.
+    BoardLive.Matcher.stats()
+    send(view.pid, :poll_control)
+
+    assert render(view) =~ market
+  end
+
   test "unchecking a tier updates BoardLive.Matcher's real filter, and re-checking restores it",
        %{conn: conn} do
     # BoardLive.Matcher.tier_filter is a real, shared, running-in-every-env
