@@ -153,14 +153,13 @@ defmodule BoardLive.Relay.Handler do
   defp capture(state, frame) do
     body = Map.get(frame, "data") || ""
 
-    {frame, truncated_note} =
+    frame =
       if is_binary(body) and byte_size(body) > @capture_body_max do
-        {Map.merge(frame, %{"data" => "", "body_omitted_bytes" => byte_size(body)}), true}
+        Map.merge(frame, %{"data" => "", "body_omitted_bytes" => byte_size(body)})
       else
-        {frame, false}
+        frame
       end
 
-    _ = truncated_note
     line = JSON.encode!(frame) <> "\n"
     line_size = byte_size(line)
 
