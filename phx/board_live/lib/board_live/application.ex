@@ -19,6 +19,7 @@ defmodule BoardLive.Application do
         parlay_stream_children() ++
         archive_children() ++
         lake_maintenance_children() ++
+        relay_children() ++
         [
           # Start to serve requests, typically the last entry
           BoardLiveWeb.Endpoint
@@ -68,6 +69,31 @@ defmodule BoardLive.Application do
   defp lake_maintenance_children do
     if Application.get_env(:board_live, :start_archive, true) do
       [BoardLive.Lake.Compactor, BoardLive.Lake.Monitor]
+    else
+      []
+    end
+  end
+
+  # BoardLive.Relay -- receives the SAME frames prediction/pickem_extension's
+  # relay.js already sends, but on a DIFFERENT port than the real bridge
+  # (prediction.pickem_bridge.py, ws://127.0.0.1:8788) by default. Relay only
+  # does raw+slip capture so far, not board.db/account writes (see its
+  # moduledoc) -- binding 8788 here would silently regress that until the
+  # rest is ported, so :board_live, :relay_port defaults to 8791 until a
+  # human deliberately points it at 8788 (and stops the Python bridge first).
+  # Gated on the same :start_archive flag as everything else file-writing --
+  # `mix test`'s synthetic env has no reason to bind a real port either.
+  defp relay_children do
+    if Application.get_env(:board_live, :start_archive, true) do
+      port = Application.get_env(:board_live, :relay_port, 8791)
+
+      bandit_spec =
+        Supervisor.child_spec(
+          {Bandit, plug: BoardLive.Relay.Plug, port: port, ip: {127, 0, 0, 1}},
+          id: BoardLive.Relay.Bandit
+        )
+
+      [bandit_spec, BoardLive.Relay.Stats]
     else
       []
     end

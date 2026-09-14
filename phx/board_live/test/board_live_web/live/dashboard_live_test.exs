@@ -332,6 +332,18 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     assert html =~ "no compaction run yet"
   end
 
+  test "control tab's relay section renders even with BoardLive.Relay.Stats not running", %{
+    conn: conn
+  } do
+    # Same :start_archive gate as the lake section above -- BoardLive.Relay
+    # doesn't start under `mix test` either.
+    {:ok, view, _html} = live(conn, "/")
+    html = view |> element("button", "Control") |> render_click()
+
+    assert html =~ "PrizePicks extension relay"
+    assert html =~ "isn&#39;t running (normal with :start_archive"
+  end
+
   test "compact_lake_now doesn't crash when BoardLive.Lake.Compactor isn't running", %{
     conn: conn
   } do

@@ -38,6 +38,7 @@ defmodule BoardLiveWeb.DashboardLive do
      |> assign(:compactor_stats, BoardLive.Lake.Compactor.stats())
      |> assign(:purge_days, "60")
      |> assign(:purge_result, nil)
+     |> assign(:relay_stats, BoardLive.Relay.Stats.stats())
      |> assign(:live_sport_filter, "all")
      |> assign(:matched_sport_filter, "all")
      |> assign(:recommendations_sport_filter, "all")
@@ -190,6 +191,7 @@ defmodule BoardLiveWeb.DashboardLive do
       |> assign(:sport_stats, poll_sport_stats())
       |> assign(:lake_stats, BoardLive.Lake.Monitor.stats())
       |> assign(:compactor_stats, BoardLive.Lake.Compactor.stats())
+      |> assign(:relay_stats, BoardLive.Relay.Stats.stats())
       |> assign(:control_poll, %{
         at_ms: now,
         seen: matcher_stats.seen,
@@ -714,6 +716,45 @@ defmodule BoardLiveWeb.DashboardLive do
           Last purge: deleted {@purge_result.deleted_dirs} partition(s), freed {format_bytes(
             @purge_result.freed_bytes
           )}.
+        </p>
+
+        <h3 class="text-sm font-semibold mt-6 mb-1">PrizePicks extension relay</h3>
+        <p class="text-xs text-gray-500 mb-2">
+          BoardLive.Relay listens on 127.0.0.1:{Application.get_env(
+            :board_live,
+            :relay_port,
+            8791
+          )} -- the SAME frame format prediction/pickem_extension/relay.js
+          already sends, unchanged. Not the real bridge port (8788) yet:
+          this only does raw + slip capture so far (not board/account
+          writes), so <code>python -m prediction.pickem_bridge</code>
+          keeps running those until that follow-on work exists. See Docs.
+        </p>
+        <div :if={@relay_stats} class="flex flex-wrap gap-6 mb-3">
+          <div>
+            <div class="text-2xl font-mono">{@relay_stats.clients}</div>
+            <div class="text-xs text-gray-500">extension tab(s) connected</div>
+          </div>
+          <div>
+            <div class="text-2xl font-mono">{@relay_stats.frames}</div>
+            <div class="text-xs text-gray-500">frames received this run</div>
+          </div>
+          <div>
+            <div class="text-2xl font-mono">{@relay_stats.slips}</div>
+            <div class="text-xs text-gray-500">slip snapshots</div>
+          </div>
+          <div>
+            <div class="text-2xl font-mono">{@relay_stats.api_frames}</div>
+            <div class="text-xs text-gray-500">PrizePicks API frames seen (not yet parsed)</div>
+          </div>
+          <div>
+            <div class="text-2xl font-mono">{format_bytes(@relay_stats.capture_bytes)}</div>
+            <div class="text-xs text-gray-500">raw capture written this run</div>
+          </div>
+        </div>
+        <p :if={!@relay_stats} class="text-gray-400 italic mb-3">
+          BoardLive.Relay isn't running (normal with :start_archive false,
+          e.g. under `mix test`).
         </p>
       </div>
       <div :if={@tab == "history"}>
@@ -1344,14 +1385,90 @@ defmodule BoardLiveWeb.DashboardLive do
         not a live-ish source anymore.
       </p>
 
+      <h2 class="text-lg font-semibold">
+        BoardLive.Relay: the extension's receiver, half-ported
+      </h2>
+      <p>
+        <code>prediction/pickem_extension</code> (hook.js/relay.js) is already
+        JavaScript -- there was never anything to port there. What WAS
+        Python is <code>prediction/pickem_bridge.py</code>, the local
+        WebSocket server the extension dials into
+        (<code>ws://127.0.0.1:8788</code>, raw JSON text frames, no auth).
+        That receiver has no DataDome constraint at all: it doesn't drive a
+        browser, it just accepts a connection FROM one, so it was a clean
+        candidate to move -- unlike the board scrape and pp_account.py
+        below, which do.
+      </p>
+      <p>
+        <code>BoardLive.Relay.Handler</code>
+        (a raw <code>WebSock</code>
+        connection, upgraded by <code>BoardLive.Relay.Plug</code>
+        on its own
+        Bandit listener) receives the exact same frame shapes relay.js
+        already sends and faithfully replicates two of
+        pickem_bridge.py's three stated jobs: raw capture (bounded per-body
+        and per-run, same 256KB/64MB limits) and slip capture (the fixed <code>slip_latest.json</code>
+        path <code>prediction/price_slip.py</code>
+        reads). <code>BoardLive.Relay.Stats</code>
+        gives the Control tab live
+        counters the same way every other GenServer here does.
+      </p>
+      <p>
+        <strong>NOT ported, honestly:</strong>
+        the bridge's third job -- board and account/entry/transaction
+        capture into <code>data/board.db</code>
+        -- needs <code>shared/identity.py</code>
+        (825 lines: two-pass player/game
+        crosswalk resolution that explicitly REFUSES to guess an ambiguous
+        identity) and <code>shared/accountstore.py</code>
+        (1293 lines: balance
+        snapshots, entry legs, ledger-shaped transaction detection). Both
+        are real, careful, financially-adjacent logic -- rushing a port of
+        either into an unattended pass would risk writing subtly wrong
+        rows into the same database <code>pickem_ui.py</code>'s
+        overlay and <code>accountstore.py</code>'s
+        real settlement math depend on, with no
+        easy way to notice until something downstream is already wrong.
+        That's a deliberate, separate, future body of work -- not started
+        here.
+      </p>
+      <p>
+        <strong>This is why BoardLive.Relay listens on a DIFFERENT port
+        (8791, not the real 8788) by default.</strong> Cutting the real port
+        over today would mean board.db and the account tables stop
+        updating from the live extension capture entirely, silently,
+        the moment <code>python -m prediction.pickem_bridge</code> is
+        stopped -- a real regression nobody asked for. relay.js and
+        hook.js need zero changes either way (nothing about the frame
+        format changed); pointing the extension at BoardLive.Relay instead
+        is one settings change away
+        (<code>:board_live, :relay_port, 8788</code>) once the board/account
+        side is ported too, or if raw+slip capture alone is ever wanted on
+        its own. Until then, <code>pickem_bridge.py</code> keeps running on
+        8788 and BoardLive.Relay idles on 8791 with nothing pointed at it.
+      </p>
+
       <h2 class="text-lg font-semibold">What stays Python, on purpose</h2>
       <ul class="list-disc pl-5">
         <li>
-          The scheduled PrizePicks board scrape and <code>pp_account.py</code> --
+          The scheduled PrizePicks board scrape and <code>pp_account.py</code>
+          --
           both go through a headed, DataDome-fingerprinted Chrome profile, which
-          the Elixir ecosystem has no equivalent for. The extension relay
-          sidesteps DataDome entirely (it isn't automation, it rides your real
-          session) but only captures while a tab is open.
+          the Elixir ecosystem has no equivalent for <em>as currently built</em>
+          -- the DataDome bypass itself (a real
+          headed Chrome, specific launch flags, a trusted persistent
+          profile) is a BROWSER-level trick, not a Python-level one, so it
+          is not flatly impossible in Elixir (Wallaby, or driving Chrome
+          DevTools Protocol directly). Not attempted here: <code>.browser_profile/</code>
+          took real usage to earn trust with DataDome,
+          and a subtly different port could poison it with no quick way
+          back -- a live, working, hard-to-rebuild asset not worth risking
+          on an unverified first attempt.
+        </li>
+        <li>
+          <code>shared/identity.py</code>
+          and <code>shared/accountstore.py</code>
+          -- see BoardLive.Relay above.
         </li>
         <li>
           <code>coverage_audit.py</code> isn't a data pipeline stage at all -- it
