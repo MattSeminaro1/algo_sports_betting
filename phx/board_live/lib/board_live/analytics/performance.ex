@@ -57,12 +57,25 @@ defmodule BoardLive.Performance do
 
   defp query(sql, args, columns) do
     with {:ok, path} <- db_path(),
-         {:ok, conn} <- Exqlite.Sqlite3.open(path, mode: :readonly),
-         {:ok, stmt} <- Exqlite.Sqlite3.prepare(conn, sql),
-         :ok <- Exqlite.Sqlite3.bind(stmt, args),
-         {:ok, rows} <- Exqlite.Sqlite3.fetch_all(conn, stmt) do
-      Exqlite.Sqlite3.close(conn)
-      Enum.map(rows, &row_to_map(&1, columns))
+         {:ok, conn} <- Exqlite.Sqlite3.open(path, mode: :readonly) do
+      # Found on review: the previous single with-chain closed conn only
+      # on the success path. A failure at prepare/bind/fetch_all (a schema
+      # mismatch, a locked file, any transient error) skipped straight to
+      # the outer `else` and left that connection open forever -- a real
+      # handle leak on every failed query, not just an unlikely edge case,
+      # since query/3 runs on every mount and 1s Control-tab poll. try/after
+      # guarantees the close runs whichever way the inner with-chain ends.
+      try do
+        with {:ok, stmt} <- Exqlite.Sqlite3.prepare(conn, sql),
+             :ok <- Exqlite.Sqlite3.bind(stmt, args),
+             {:ok, rows} <- Exqlite.Sqlite3.fetch_all(conn, stmt) do
+          Enum.map(rows, &row_to_map(&1, columns))
+        else
+          _ -> []
+        end
+      after
+        Exqlite.Sqlite3.close(conn)
+      end
     else
       _ -> []
     end

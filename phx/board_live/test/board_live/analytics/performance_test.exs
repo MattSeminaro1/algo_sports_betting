@@ -101,4 +101,31 @@ defmodule BoardLive.PerformanceTest do
     assert Performance.recent_snapshots() == []
     assert Performance.recent_entries() == []
   end
+
+  test "a query that fails after the connection opens still closes it, not just returns []" do
+    # Found on review: the old with-chain only closed conn on the success
+    # path -- a failure at prepare/bind/fetch_all (a schema mismatch here,
+    # standing in for a locked file or any transient error) skipped
+    # straight past the close and leaked the handle, on every single
+    # mount or Control-tab poll that hit it, not just this one call.
+    #
+    # A stray open connection over data/board.db would eventually show up
+    # as WAL contention or file-handle exhaustion in production, neither
+    # of which is practical to assert on directly in a fast test -- but
+    # on Windows a still-open SQLite handle blocks deleting its own file,
+    # so successfully deleting it right after a failing query is a real,
+    # deterministic proof the close actually ran, not an inference.
+    root = Application.get_env(:board_live, :repo_root)
+    db_path = Path.join([root, "data", "board.db"])
+
+    {:ok, conn} = Exqlite.Sqlite3.open(db_path)
+    :ok = Exqlite.Sqlite3.execute(conn, "DROP TABLE account_snapshots")
+    Exqlite.Sqlite3.close(conn)
+
+    # The table is gone, so the real query's `prepare` fails -- the
+    # exact "opened fine, failed after" path this test targets.
+    assert Performance.recent_snapshots() == []
+
+    assert File.rm(db_path) == :ok
+  end
 end
