@@ -48,6 +48,35 @@ defmodule BoardLive.CorrelationTest do
     assert Correlation.candidate_pairs([judge, ohtani]) == []
   end
 
+  test "the same team code in two different sports is never paired across sports" do
+    # Team abbreviations aren't unique across leagues (e.g. NBA/NFL both
+    # have plausible collisions) -- group_by/2 keys on {team, sport}
+    # together specifically so a real collision can't produce a
+    # nonsensical cross-sport parlay. Regression guard: this was
+    # previously true by construction but had no test locking it in.
+    nba_player = match_(%{player: "NBA Player", player_team: "LAC", sport: "basketball_nba"})
+
+    nfl_player =
+      match_(%{player: "NFL Player", player_team: "LAC", sport: "americanfootball_nfl"})
+
+    assert Correlation.candidate_pairs([nba_player, nfl_player]) == []
+  end
+
+  test "an exact 0.5/0.5 tie deterministically sides Over, not Under" do
+    # to_leg/1's >= comparison means a genuine coinflip always picks Over
+    # -- unspecified behavior otherwise, worth locking in so a future
+    # refactor flipping >= to > doesn't silently flip which side every
+    # tied leg reports without any test noticing.
+    tied = match_(%{player: "Aaron Judge", fair_prob_over: 0.5, fair_prob_under: 0.5})
+    other = match_(%{player: "Giancarlo Stanton", fair_prob_over: 0.55, fair_prob_under: 0.45})
+
+    [pair] = Correlation.candidate_pairs([tied, other])
+    tied_leg = if pair.leg_a.player == "Aaron Judge", do: pair.leg_a, else: pair.leg_b
+
+    assert tied_leg.side == "Over"
+    assert tied_leg.prob == 0.5
+  end
+
   test "a match with no team is excluded entirely, not paired with a nil team" do
     a = match_(%{player: "A", player_team: nil})
     b = match_(%{player: "B", player_team: nil})
