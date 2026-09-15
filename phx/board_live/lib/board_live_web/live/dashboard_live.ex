@@ -17,6 +17,7 @@ defmodule BoardLiveWeb.DashboardLive do
     if connected?(socket) do
       Phoenix.PubSub.subscribe(BoardLive.PubSub, BoardLive.ParlaySocket.topic())
       Phoenix.PubSub.subscribe(BoardLive.PubSub, BoardLive.Matcher.topic())
+      Phoenix.PubSub.subscribe(BoardLive.PubSub, BoardLive.Relay.Store.topic())
       Process.send_after(self(), :poll_control, @poll_interval_ms)
     end
 
@@ -41,6 +42,7 @@ defmodule BoardLiveWeb.DashboardLive do
      |> assign(:live_sport_filter, "all")
      |> assign(:matched_sport_filter, "all")
      |> assign(:recommendations_sport_filter, "all")
+     |> assign(:deposits_by_month, BoardLive.Performance.deposits_by_month())
      |> assign_history(%{})}
   end
 
@@ -173,6 +175,14 @@ defmodule BoardLiveWeb.DashboardLive do
   def handle_info({:matched, matched}, socket) do
     matches = [matched | socket.assigns.matches] |> Enum.take(@max_rows)
     {:noreply, socket |> assign(:matches, matches) |> update(:match_count, &(&1 + 1))}
+  end
+
+  # BoardLive.Relay.Store broadcasts this the moment a real deposit or
+  # withdrawal is captured -- the Performance tab's month-by-month table
+  # updates immediately, not on a poll interval, same as Live Board and
+  # Matched Props already do for their own topics above.
+  def handle_info(:transactions_updated, socket) do
+    {:noreply, assign(socket, :deposits_by_month, BoardLive.Performance.deposits_by_month())}
   end
 
   def handle_info(:poll_control, socket) do
@@ -521,10 +531,62 @@ defmodule BoardLiveWeb.DashboardLive do
         <p class="text-xs text-gray-500 mb-2">
           Reads data/board.db directly (BoardLive.Performance, read-only) --
           the same database <code>pp_account.py</code>'s scheduled poll
-          writes. Raw stored rows, not accountstore.py's real settlement/P&L
+          writes, and (as of 2026-09-15) BoardLive.Relay writes to in real
+          time too. Deposits/withdrawals below are a real, if narrower,
+          port of accountstore.py's performance/1 -- everything else on
+          this tab is still raw stored rows, not its full settlement/P&L
           math (payout ladders, pick_protection, promo_tag) -- see Docs for
           why that stays Python.
         </p>
+
+        <h3 class="text-sm font-semibold mb-1">Deposits &amp; withdrawals, by month</h3>
+        <p class="text-xs text-gray-500 mb-2">
+          Grouped the same way <code>accountstore.months/0</code>
+          groups
+          (<code>strftime('%Y-%m', created_at)</code>), so a month here
+          never disagrees with the Python side's own boundary. <strong>Live:</strong>
+          updates the moment a real deposit or withdrawal is captured
+          from the browser extension -- <code>BoardLive.Relay.Store.record_transactions/3</code>
+          broadcasts on write, this page is subscribed, no
+          reload or polling interval involved. A month can show real
+          activity with $0.00 both ways -- that means the account moved
+          money in ways other than a deposit or withdrawal that month
+          (a stake, a return, a cashout), not that nothing happened.
+        </p>
+        <% months = @deposits_by_month %>
+        <table class="w-full text-sm mb-2">
+          <thead>
+            <tr class="text-left border-b">
+              <th class="py-1 pr-3">Month</th>
+              <th class="py-1 pr-3">Deposited</th>
+              <th class="py-1 pr-3">Withdrawn</th>
+              <th class="py-1 pr-3">Net</th>
+              <th class="py-1 pr-3"># deposits</th>
+              <th class="py-1 pr-3"># withdrawals</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr :for={m <- months} class="border-b border-gray-100">
+              <td class="py-1 pr-3">{m.label}</td>
+              <td class="py-1 pr-3 font-mono">{format_cents(m.deposited_cents)}</td>
+              <td class="py-1 pr-3 font-mono">{format_cents(m.withdrawn_cents)}</td>
+              <td class={[
+                "py-1 pr-3 font-mono",
+                if(m.net_cents > 0, do: "text-green-600", else: "text-gray-400")
+              ]}>
+                {if m.net_cents > 0, do: "+"}{format_cents(m.net_cents)}
+              </td>
+              <td class="py-1 pr-3">{m.n_deposits}</td>
+              <td class="py-1 pr-3">{m.n_withdrawals}</td>
+            </tr>
+          </tbody>
+        </table>
+        <p :if={months == []} class="text-gray-400 italic mb-4">
+          no transactions rows yet -- the extension needs to have been open
+          on a page that fetched deposit/withdrawal history at least once,
+          or run `python -m prediction.pp_account --daily` to backfill
+        </p>
+
         <% snapshots = BoardLive.Performance.recent_snapshots(10) %> <% entries =
           BoardLive.Performance.recent_entries(15) %>
         <h3 class="text-sm font-semibold mb-1">Balance snapshots</h3>
@@ -1495,11 +1557,16 @@ defmodule BoardLiveWeb.DashboardLive do
           </tr>
           <tr class="border-b border-gray-100">
             <td class="py-1 pr-3">Performance</td>
-            <td class="py-1 pr-3 text-green-600">live (raw rows)</td>
+            <td class="py-1 pr-3 text-green-600">
+              live (raw rows, plus real-time deposits/withdrawals)
+            </td>
             <td class="py-1 pr-3">
-              BoardLive.Performance reads data/board.db directly; pp_account.py's
-              collection (DataDome-bound) and its real P&amp;L math both stay
-              Python. See below.
+              BoardLive.Performance reads data/board.db directly; deposits/
+              withdrawals by month are a real port of accountstore.py's
+              performance/1, updating live off BoardLive.Relay's capture.
+              pp_account.py's collection (DataDome-bound) and its full
+              P&amp;L math (payout ladders, ROI) both still stay Python.
+              See below.
             </td>
           </tr>
           <tr class="border-b border-gray-100">
@@ -1838,7 +1905,9 @@ defmodule BoardLiveWeb.DashboardLive do
         where it was first built.
       </p>
 
-      <h2 class="text-lg font-semibold">Performance: raw rows, real database, no new collection</h2>
+      <h2 class="text-lg font-semibold">
+        Performance: raw rows, one real port, and a live update
+      </h2>
       <p>
         <code>BoardLive.Performance</code>
         reads <code>data/board.db</code>
@@ -1857,10 +1926,36 @@ defmodule BoardLiveWeb.DashboardLive do
         away by asking whether the poll runs "in Python" versus "as a
         background process": it already IS a background process
         (a scheduled poll, decoupled from any interactive session) and
-        still needs that browser regardless. What's shown here is the raw
-        stored rows -- balance snapshots, recent entries -- not
-        accountstore.py's real settlement math (payout ladders per entry,
-        pick_protection/promo_tag handling), which stays Python.
+        still needs that browser regardless. Balance snapshots and recent
+        entries are the raw stored rows -- not accountstore.py's real
+        settlement math (payout ladders per entry, pick_protection/
+        promo_tag handling), which stays Python.
+      </p>
+      <p>
+        <strong>Deposits &amp; withdrawals, by month (added 2026-09-15) is
+        a real, if narrower, port,</strong>
+        not raw rows: <code>BoardLive.Performance.deposits_by_month/0</code>
+        computes
+        deposited/withdrawn/net per calendar month straight off the <code>transactions</code>
+        table, grouped exactly the way <code>accountstore.months/0</code>
+        already groups
+        (<code>strftime('%Y-%m', created_at)</code>), so the two can never
+        disagree about a month's boundary. What made this possible: <code>BoardLive.Relay</code>
+        gained real transaction capture the same day
+        (<code>BoardLive.Relay.Transactions</code>'s
+        detection heuristic --
+        the endpoint has no fixed name, discovered the same way <code>pp_account.py</code>'s own
+        <code>discover_transactions()</code>
+        found it, by watching what
+        the transaction-log page fetches rather than guessing a URL -- and <code>BoardLive.Relay.Store.record_transactions/3</code>,
+        a full port
+        of <code>accountstore.record_transactions/2</code>'s
+        upsert, not a
+        labeled subset like the board/entries writes). Every write
+        broadcasts on <code>BoardLive.Relay.Store.topic/0</code>,
+        and this
+        page is subscribed -- a real deposit or withdrawal updates the
+        table the moment it's captured, no reload, no polling interval.
       </p>
 
       <h2 class="text-lg font-semibold">Found live: the old event log going stale</h2>
@@ -2012,20 +2107,18 @@ defmodule BoardLiveWeb.DashboardLive do
           that audit going forward.
         </li>
         <li>
-          The whole <code>transactions</code>
-          table (its own vocabulary system
-          -- <code>classify/1</code>, <code>sign_disagrees/2</code>
-          -- built
-          from 185 captured rows, not guessed) is also not written here --
-          but unlike entry_legs, this one is NOT a real gap: <code>prediction/pp_account.py</code>'s
-          own daily batch independently
-          walks the ledger (<code>backfill_transactions/3</code>) and calls
-          the exact same <code>accountstore.record_transactions/2</code>
-          Python's bridge used to call live, regardless of what captured
-          the account. <code>shared/behavior.py</code>
-          and <code>shared/perfstats.py</code>,
-          both real readers, just see data up to a day later than
-          real-time capture would have given them -- not a loss.
+          <strong>No longer on this list, as of 2026-09-15:</strong>
+          the whole <code>transactions</code>
+          table used to sit here as "not written, but not a real gap
+          either" (<code>pp_account.py</code>'s
+          own daily ledger walk backfilled
+          it regardless). It's a real, full port now --
+          <code>BoardLive.Relay.Store.record_transactions/3</code>
+          writes it live, the same column list and upsert semantics as
+          <code>accountstore.record_transactions/2</code>
+          -- see the
+          Performance section below for why (the month-by-month
+          deposits/withdrawals view needed it) and exactly what changed.
         </li>
       </ul>
       <p>
@@ -2084,9 +2177,11 @@ defmodule BoardLiveWeb.DashboardLive do
         </li>
         <li>
           <code>shared/identity.py</code>, the <code>entries</code>/<code>entry_legs</code>
-          columns accountstore.py's real settlement math depends on, and
-          the whole <code>transactions</code>
-          table -- see BoardLive.Relay above.
+          columns accountstore.py's real settlement math depends on -- see
+          BoardLive.Relay above. (The <code>transactions</code>
+          table used
+          to be listed here too; it's a real Elixir port now, not a
+          Python-only one -- same section.)
         </li>
         <li>
           <code>coverage_audit.py</code> isn't a data pipeline stage at all -- it

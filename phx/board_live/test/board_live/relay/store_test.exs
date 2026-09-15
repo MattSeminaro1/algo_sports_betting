@@ -19,6 +19,7 @@ defmodule BoardLive.Relay.StoreTest do
                      amount_won_cents amount_to_win_cents created_at updated_at settled
                      payout_ladder pick_protection is_perfect_lineup promo_tag
                      first_settled_at cashed_out_at leg_ids source raw ingest_ts created_ts)a
+  @transaction_columns ~w(txn_id kind amount_cents status method created_at ts raw ingest_ts)a
 
   setup do
     tmp =
@@ -57,6 +58,14 @@ defmodule BoardLive.Relay.StoreTest do
         payout_ladder TEXT, pick_protection INTEGER, is_perfect_lineup INTEGER,
         promo_tag INTEGER, first_settled_at TEXT, cashed_out_at TEXT, leg_ids TEXT,
         source TEXT, raw TEXT, ingest_ts REAL, created_ts REAL
+      )
+      """)
+
+    :ok =
+      Exqlite.Sqlite3.execute(conn, """
+      CREATE TABLE transactions(
+        txn_id TEXT PRIMARY KEY, kind TEXT, amount_cents INTEGER, status TEXT,
+        method TEXT, created_at TEXT, ts REAL, raw TEXT, ingest_ts REAL NOT NULL
       )
       """)
 
@@ -253,6 +262,105 @@ defmodule BoardLive.Relay.StoreTest do
     test "an entry missing both uuid and id is skipped, not crashed on", %{db_path: db_path} do
       bad = %{"attributes" => %{"result" => "won"}}
       assert Store.record_entries(db_path, [bad], 1_700_000_000.0) == 0
+    end
+  end
+
+  describe "record_transactions/3" do
+    defp txn(overrides \\ %{}) do
+      %{
+        "id" => "t1",
+        "attributes" =>
+          Map.merge(
+            %{
+              "transaction_type" => "deposit",
+              "amount_cents" => 5000,
+              "status" => "completed",
+              "method" => "card",
+              "created_at" => "2026-09-14T20:00:00.000-04:00"
+            },
+            overrides
+          )
+      }
+    end
+
+    test "writes a deposit row, kind derived from transaction_type", %{db_path: db_path} do
+      assert Store.record_transactions(db_path, [txn()], 1_700_000_000.0) == 1
+
+      [row] = Sqlite.query(db_path, "SELECT * FROM transactions", [], @transaction_columns)
+      assert row.txn_id == "t1"
+      assert row.kind == "deposit"
+      assert row.amount_cents == 5000
+      assert row.status == "completed"
+      assert row.method == "card"
+      assert row.raw != nil
+    end
+
+    test "cashout classifies as a return, not a withdrawal" do
+      row = txn(%{"transaction_type" => "cashout"})
+
+      assert BoardLive.Relay.Transactions.classify(row["attributes"]["transaction_type"]) ==
+               "return"
+    end
+
+    test "amount derived from dollars when amount_cents is absent", %{db_path: db_path} do
+      row = txn(%{"amount_cents" => nil, "amount" => 75.5})
+      assert Store.record_transactions(db_path, [row], 1_700_000_000.0) == 1
+      [saved] = Sqlite.query(db_path, "SELECT * FROM transactions", [], @transaction_columns)
+      assert saved.amount_cents == 7550
+    end
+
+    test "an upsert overwrites kind/amount/status on conflict -- NOT COALESCE-preserved", %{
+      db_path: db_path
+    } do
+      # Deliberately the opposite of board/entries: accountstore.py's own
+      # upsert unconditionally overwrites these columns, so a later write
+      # correcting a misclassified row must actually win, not be blocked
+      # by a COALESCE guard meant for a different table's semantics.
+      assert Store.record_transactions(db_path, [txn()], 1_700_000_000.0) == 1
+      corrected = txn(%{"transaction_type" => "withdrawal", "amount_cents" => 9999})
+      assert Store.record_transactions(db_path, [corrected], 1_700_000_001.0) == 1
+
+      [row] = Sqlite.query(db_path, "SELECT * FROM transactions", [], @transaction_columns)
+      assert row.kind == "withdrawal"
+      assert row.amount_cents == 9999
+    end
+
+    test "method is left untouched on conflict, matching Python's own upsert exactly", %{
+      db_path: db_path
+    } do
+      assert Store.record_transactions(db_path, [txn(%{"method" => "card"})], 1_700_000_000.0) ==
+               1
+
+      # No "method" key at all this time -- Python's UPDATE SET never
+      # mentions method, so a second write must not blank it out either.
+      again = txn() |> Map.update!("attributes", &Map.delete(&1, "method"))
+      assert Store.record_transactions(db_path, [again], 1_700_000_001.0) == 1
+
+      [row] = Sqlite.query(db_path, "SELECT * FROM transactions", [], @transaction_columns)
+      assert row.method == "card"
+    end
+
+    test "a row missing every id field is skipped, not crashed on", %{db_path: db_path} do
+      bad = %{"attributes" => %{"amount_cents" => 100}}
+      assert Store.record_transactions(db_path, [bad], 1_700_000_000.0) == 0
+    end
+
+    test "an empty list writes nothing and doesn't error", %{db_path: db_path} do
+      assert Store.record_transactions(db_path, [], 1_700_000_000.0) == 0
+    end
+
+    test "broadcasts on Store.topic/0 the moment a real row is written -- the real-time proof",
+         %{db_path: db_path} do
+      Phoenix.PubSub.subscribe(BoardLive.PubSub, Store.topic())
+      assert Store.record_transactions(db_path, [txn()], 1_700_000_000.0) == 1
+      assert_receive :transactions_updated, 500
+    end
+
+    test "no broadcast when nothing was actually written", %{db_path: db_path} do
+      Phoenix.PubSub.subscribe(BoardLive.PubSub, Store.topic())
+      bad = %{"attributes" => %{"amount_cents" => 100}}
+      assert Store.record_transactions(db_path, [bad], 1_700_000_000.0) == 0
+      refute_receive :transactions_updated, 200
     end
   end
 end

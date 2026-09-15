@@ -98,6 +98,14 @@ defmodule BoardLive.Relay.HandlerTest do
       )
       """)
 
+    :ok =
+      Exqlite.Sqlite3.execute(conn, """
+      CREATE TABLE transactions(
+        txn_id TEXT PRIMARY KEY, kind TEXT, amount_cents INTEGER, status TEXT,
+        method TEXT, created_at TEXT, ts REAL, raw TEXT, ingest_ts REAL NOT NULL
+      )
+      """)
+
     Exqlite.Sqlite3.close(conn)
     db_path
   end
@@ -369,6 +377,105 @@ defmodule BoardLive.Relay.HandlerTest do
       assert row.entry_id == "e1"
       assert row.result == "won"
       assert row.settled == 1
+
+      :gun.close(elem(conn, 0))
+    end
+
+    test "a /member_transactions-shaped frame (list at top level) writes a deposit row", %{
+      port: port,
+      db_path: db_path
+    } do
+      conn = connect(port)
+
+      # The real, never-URL-confirmed shape: a LIST at the top level, each
+      # item wrapping its own row under "data" -- see
+      # BoardLive.Relay.Transactions' moduledoc for why this can't just
+      # match a URL the way /projections or /v1/entries can.
+      body =
+        JSON.encode!([
+          %{
+            "data" => %{
+              "id" => "t1",
+              "attributes" => %{
+                "transaction_type" => "deposit",
+                "amount_cents" => 5000,
+                "created_at" => "2026-09-14T20:00:00.000-04:00"
+              }
+            }
+          }
+        ])
+
+      send_frame(conn, %{
+        kind: "fetch",
+        url: "https://api.prizepicks.com/member_transactions?month=September&year=2026",
+        data: body
+      })
+
+      wait_until(fn -> (BoardLive.Relay.Stats.stats() || %{api_frames: 0}).api_frames == 1 end)
+
+      wait_until(fn ->
+        BoardLive.Sqlite.query(db_path, "SELECT * FROM transactions", [], ~w(txn_id)a) != []
+      end)
+
+      [row] =
+        BoardLive.Sqlite.query(
+          db_path,
+          "SELECT txn_id, kind, amount_cents FROM transactions",
+          [],
+          ~w(txn_id kind amount_cents)a
+        )
+
+      assert row.txn_id == "t1"
+      assert row.kind == "deposit"
+      assert row.amount_cents == 5000
+
+      :gun.close(elem(conn, 0))
+    end
+
+    test "a ledger-shaped frame under an UNRECOGNIZED url still writes via the body heuristic",
+         %{port: port, db_path: db_path} do
+      conn = connect(port)
+
+      # A URL with none of TXN_HINTS' keywords -- must still be recognized
+      # by looks_like_ledger?/1 (an amount key plus a direction word),
+      # matching the never-observed-endpoint reality this heuristic
+      # exists for.
+      body =
+        JSON.encode!(%{
+          "data" => [
+            %{
+              "id" => "t2",
+              "attributes" => %{
+                "transaction_type" => "withdrawal",
+                "amount_cents" => 3000,
+                "created_at" => "2026-09-14T20:00:00.000-04:00"
+              }
+            }
+          ]
+        })
+
+      send_frame(conn, %{
+        kind: "fetch",
+        url: "https://api.prizepicks.com/v2/unknown_endpoint_never_seen_before",
+        data: body
+      })
+
+      wait_until(fn -> (BoardLive.Relay.Stats.stats() || %{api_frames: 0}).api_frames == 1 end)
+
+      wait_until(fn ->
+        BoardLive.Sqlite.query(db_path, "SELECT * FROM transactions", [], ~w(txn_id)a) != []
+      end)
+
+      [row] =
+        BoardLive.Sqlite.query(
+          db_path,
+          "SELECT txn_id, kind, amount_cents FROM transactions",
+          [],
+          ~w(txn_id kind amount_cents)a
+        )
+
+      assert row.txn_id == "t2"
+      assert row.kind == "withdrawal"
 
       :gun.close(elem(conn, 0))
     end

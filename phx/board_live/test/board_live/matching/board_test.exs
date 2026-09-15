@@ -67,11 +67,21 @@ defmodule BoardLive.BoardTest do
   end
 
   test "all_rows/0 flattens the same live table across every player" do
+    # row_count/0 FIRST: it's a GenServer.call, which necessarily blocks
+    # until the process's own handle_continue(:load, ...) has finished --
+    # all_rows/0 reads the ETS table directly, with no such guarantee, so
+    # calling it before anything has forced the initial load to complete
+    # can genuinely see an empty table on a very early/fast test run.
+    # Found exactly that way: 0 rows here, 2487 from row_count/0 moments
+    # later. Calling row_count/0 first makes this deterministic instead
+    # of a startup race.
+    count = BoardLive.Board.row_count()
+    all = BoardLive.Board.all_rows()
+
     # Same real, running table as above -- the Coverage tab's league
     # breakdown reads this directly, so it has to actually flatten every
     # player's row list, not just count keys.
-    all = BoardLive.Board.all_rows()
-    assert length(all) >= BoardLive.Board.row_count()
+    assert length(all) >= count
     assert Enum.all?(all, &Map.has_key?(&1, :stat_type))
     assert Enum.all?(all, &Map.has_key?(&1, :league))
   end

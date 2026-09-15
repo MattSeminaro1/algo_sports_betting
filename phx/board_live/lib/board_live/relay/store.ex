@@ -32,15 +32,31 @@ defmodule BoardLive.Relay.Store do
     read any of them. Left nil and COALESCE-preserved on every UPDATE
     clause below, so a row pickem_bridge.py already wrote in full is
     never regressed to nil by a later Elixir write of the same entry_id.
-  * The entry_legs table and the whole transactions table. Neither is
-    read by anything on the Elixir side yet.
+  * The entry_legs table. Not read by anything on the Elixir side yet.
+  * Several transactions columns accountstore.py's own
+    backfill_transaction_fields (a separate process this doesn't
+    replicate) fills in from `raw` after the fact: credit_at_time_cents,
+    promo_at_time_cents, txn_type, wager_is_gift, promotion_id. Left nil
+    on insert, untouched (not even COALESCE-preserved -- see
+    record_transactions/3's own note) on conflict, matching Python's own
+    upsert exactly.
+
+  record_transactions/3 (added 2026-09-15, for the Performance tab's
+  month-by-month deposits/withdrawals) IS a real port of
+  accountstore.record_transactions/2's core upsert -- not a subset this
+  time, because deposit/withdrawal totals is real business logic
+  something now reads. See its own doc for the one deliberate
+  incompatibility with the "COALESCE never regresses a real value"
+  pattern everything else above follows.
 
   Every INSERT uses the EXACT SAME column list and ON CONFLICT semantics
   as its Python counterpart (boardstore.upsert/3, accountstore.record_account/1,
-  accountstore.record_entries/2) -- not a simplified subset of the SQL,
-  only a subset of the VALUES supplied -- so a row this writes is
-  bit-for-bit compatible with one Python would have written, and safe to
-  interleave with Python's own writes to the same table.
+  accountstore.record_entries/2, accountstore.record_transactions/2) --
+  not a simplified subset of the SQL, only a subset of the VALUES
+  supplied (except record_transactions/3, a full port of its column
+  list) -- so a row this writes is bit-for-bit compatible with one
+  Python would have written, and safe to interleave with Python's own
+  writes to the same table.
 
   Same WAL-adjacent connection care as shared/db.py: a 10s busy timeout,
   matching sqlite3.connect(..., timeout=10.0) -- this writes to the same
@@ -50,9 +66,12 @@ defmodule BoardLive.Relay.Store do
   """
   require Logger
 
-  alias BoardLive.{Names, Relay.Results}
+  alias BoardLive.{Names, Relay.Results, Relay.Transactions}
 
   @busy_timeout_ms 10_000
+
+  @doc "The PubSub topic broadcast on whenever record_transactions/3 actually writes something."
+  def topic, do: "account:updated"
 
   @board_upsert_sql """
   INSERT INTO board VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)
@@ -94,6 +113,16 @@ defmodule BoardLive.Relay.Store do
        raw=excluded.raw,
        ingest_ts=excluded.ingest_ts,
        created_ts=excluded.created_ts
+  """
+
+  @transactions_upsert_sql """
+  INSERT INTO transactions(txn_id, kind, amount_cents, status, method,
+       created_at, ts, raw, ingest_ts)
+     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)
+     ON CONFLICT(txn_id) DO UPDATE SET
+       kind=excluded.kind, amount_cents=excluded.amount_cents,
+       status=excluded.status, created_at=excluded.created_at,
+       ts=excluded.ts, raw=excluded.raw, ingest_ts=excluded.ingest_ts
   """
 
   @doc """
@@ -224,6 +253,81 @@ defmodule BoardLive.Relay.Store do
         nil,
         now,
         epoch(attrs["created_at"])
+      ]
+    end
+  end
+
+  @doc """
+  Upserts transaction rows -- already-unwrapped JSON:API resource objects
+  (each with `"id"`/`"attributes"`, whatever the original envelope shape
+  was; BoardLive.Relay.Transactions.unwrap/1 handles the
+  /member_transactions-specific wrapping before this is ever called) --
+  into board.db's `transactions` table. This is what powers the
+  Performance tab's month-by-month deposits/withdrawals.
+
+  DELIBERATE INCOMPATIBILITY with every other function in this module:
+  accountstore.record_transactions/2's own ON CONFLICT clause does NOT
+  use COALESCE -- kind/amount_cents/status/created_at/ts/raw/ingest_ts
+  are unconditionally overwritten by `excluded.*`, and `method` is left
+  out of the UPDATE SET entirely (untouched on conflict, only set on
+  first insert). That is Python's own real behavior, not a simplification
+  this makes -- matched exactly here rather than "improved" to COALESCE,
+  since diverging from Python's own upsert semantics on a table BOTH
+  still write to is exactly the kind of drift the rest of this module
+  goes out of its way to avoid.
+
+  Broadcasts on BoardLive.Relay.Store.topic/0 whenever at least one row
+  is actually written, so BoardLiveWeb.DashboardLive's Performance tab
+  can update the moment a real deposit or withdrawal is captured, not on
+  a polling interval -- this is the one place in the Relay write path
+  that pushes rather than waiting to be read.
+  """
+  def record_transactions(path, rows, now \\ nil) do
+    now = now || System.os_time(:millisecond) / 1000.0
+    vals = rows |> Enum.map(&transaction_values(&1, now)) |> Enum.reject(&is_nil/1)
+
+    n =
+      write(path, fn conn ->
+        Enum.each(vals, &exec_insert(conn, @transactions_upsert_sql, &1))
+        length(vals)
+      end)
+
+    if n > 0, do: Phoenix.PubSub.broadcast(BoardLive.PubSub, topic(), :transactions_updated)
+    n
+  end
+
+  defp transaction_values(row, now) do
+    attrs = if is_map(row["attributes"]), do: row["attributes"], else: row
+    tid = row["id"] || attrs["id"] || attrs["uuid"] || attrs["transaction_id"]
+
+    if is_nil(tid) do
+      nil
+    else
+      raw_cents =
+        if is_nil(attrs["amount_cents"]),
+          do: to_cents(attrs["amount"]),
+          else: attrs["amount_cents"]
+
+      cents = to_int(raw_cents)
+
+      created =
+        attrs["created_at"] || attrs["processed_at"] || attrs["completed_at"] || attrs["date"]
+
+      kind =
+        Transactions.classify(
+          attrs["transaction_type"] || attrs["kind"] || attrs["type"] || row["type"]
+        )
+
+      [
+        to_string(tid),
+        kind,
+        if(is_nil(cents), do: nil, else: abs(cents)),
+        attrs["status"],
+        attrs["method"] || attrs["payment_method"],
+        created,
+        epoch(created),
+        JSON.encode!(row),
+        now
       ]
     end
   end

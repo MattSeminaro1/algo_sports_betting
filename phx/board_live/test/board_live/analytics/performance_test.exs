@@ -37,11 +37,27 @@ defmodule BoardLive.PerformanceTest do
       )
       """)
 
+    :ok =
+      Exqlite.Sqlite3.execute(conn, """
+      CREATE TABLE transactions(
+        txn_id TEXT PRIMARY KEY, kind TEXT, amount_cents INTEGER, status TEXT,
+        method TEXT, created_at TEXT, ts REAL, raw TEXT, ingest_ts REAL NOT NULL
+      )
+      """)
+
     insert_snapshot(conn, 100.0, 5000)
     insert_snapshot(conn, 200.0, 6000)
 
     insert_entry(conn, "e1", "win", "2026-09-10T00:00:00Z")
     insert_entry(conn, "e2", "loss", "2026-09-11T00:00:00Z")
+
+    # Two Septembers apart, plus a same-month deposit AND withdrawal, plus
+    # a "stake" row in September that must NOT show up as a deposit or
+    # withdrawal but must still leave September in the month list.
+    insert_txn(conn, "t1", "deposit", 10_000, "2026-08-05T00:00:00Z")
+    insert_txn(conn, "t2", "deposit", 5_000, "2026-09-01T00:00:00Z")
+    insert_txn(conn, "t3", "withdrawal", 2_000, "2026-09-15T00:00:00Z")
+    insert_txn(conn, "t4", "stake", 1_500, "2026-09-16T00:00:00Z")
 
     Exqlite.Sqlite3.close(conn)
 
@@ -78,6 +94,17 @@ defmodule BoardLive.PerformanceTest do
     :done = Exqlite.Sqlite3.step(conn, stmt)
   end
 
+  defp insert_txn(conn, id, kind, amount_cents, created_at) do
+    {:ok, stmt} =
+      Exqlite.Sqlite3.prepare(
+        conn,
+        "INSERT INTO transactions(txn_id, kind, amount_cents, created_at, ingest_ts) VALUES (?1, ?2, ?3, ?4, 0)"
+      )
+
+    :ok = Exqlite.Sqlite3.bind(stmt, [id, kind, amount_cents, created_at])
+    :done = Exqlite.Sqlite3.step(conn, stmt)
+  end
+
   test "recent_snapshots/1 returns rows newest-first" do
     [newest, oldest] = Performance.recent_snapshots()
     assert newest.ts == 200.0
@@ -94,6 +121,42 @@ defmodule BoardLive.PerformanceTest do
     assert newest.entry_id == "e2"
     assert newest.result == "loss"
     assert oldest.entry_id == "e1"
+  end
+
+  describe "deposits_by_month/0" do
+    test "groups by calendar month, newest first" do
+      [september, august] = Performance.deposits_by_month()
+      assert september.month == "2026-09"
+      assert august.month == "2026-08"
+    end
+
+    test "deposits and withdrawals sum correctly, stake is excluded from both" do
+      [september, _august] = Performance.deposits_by_month()
+      assert september.deposited_cents == 5_000
+      assert september.withdrawn_cents == 2_000
+      assert september.net_cents == 3_000
+      assert september.n_deposits == 1
+      assert september.n_withdrawals == 1
+    end
+
+    test "a month with only a deposit shows zero (not nil) for withdrawn" do
+      [_september, august] = Performance.deposits_by_month()
+      assert august.deposited_cents == 10_000
+      assert august.withdrawn_cents == 0
+      assert august.net_cents == 10_000
+      assert august.n_withdrawals == 0
+    end
+
+    test "label is a human month name" do
+      [september, august] = Performance.deposits_by_month()
+      assert september.label == "September 2026"
+      assert august.label == "August 2026"
+    end
+
+    test "no transactions at all is an empty list, not an error" do
+      Application.put_env(:board_live, :repo_root, "C:/does/not/exist")
+      assert Performance.deposits_by_month() == []
+    end
   end
 
   test "no database at all returns an empty list, not an error" do
@@ -126,6 +189,13 @@ defmodule BoardLive.PerformanceTest do
     # exact "opened fine, failed after" path this test targets.
     assert Performance.recent_snapshots() == []
 
+    # An explicit collect before the delete: found flaky once the setup
+    # block started opening a fourth table's worth of NIF resources
+    # (the transactions table added alongside deposits_by_month/0) --
+    # same class of Windows SQLite handle-release timing already fixed
+    # this way in handler_test.exs's on_exit and BoardLive.SqliteTest's
+    # own leak-proof test.
+    :erlang.garbage_collect()
     assert File.rm(db_path) == :ok
   end
 end

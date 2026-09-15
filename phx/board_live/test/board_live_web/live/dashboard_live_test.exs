@@ -132,6 +132,35 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     # empty-state message would have (same standard BoardLive.BoardTest
     # holds its own real-data test to).
     refute html =~ "no entries rows yet"
+    # Deposits & withdrawals, by month -- real board.db, verified live
+    # while this test was written: September 2026 shows a real NEGATIVE
+    # net (withdrew more than deposited), so this also exercises the
+    # negative-number display path, not just a happy-path positive month.
+    assert html =~ "Deposits &amp; withdrawals, by month"
+    assert html =~ "September 2026"
+    refute html =~ "no transactions rows yet"
+  end
+
+  test "the Performance tab updates live on :transactions_updated, no reload", %{conn: conn} do
+    {:ok, view, _html} = live(conn, "/")
+    view |> element("button", "Performance") |> render_click()
+
+    # The real broadcast BoardLive.Relay.Store.record_transactions/3 sends
+    # on a real write -- pushed directly here rather than writing to the
+    # shared real board.db (which every other real-data test in this file
+    # only ever reads), same as every other :tick/:matched test in this
+    # file pushes its own PubSub message rather than waiting for a real
+    # collector. Proves the subscription + handle_info + re-render wiring
+    # without mutating shared state.
+    Phoenix.PubSub.broadcast(
+      BoardLive.PubSub,
+      BoardLive.Relay.Store.topic(),
+      :transactions_updated
+    )
+
+    html = render(view)
+    assert html =~ "Deposits &amp; withdrawals, by month"
+    assert html =~ "September 2026"
   end
 
   test "a broadcast match updates Matched Props and Recommendations", %{conn: conn} do
@@ -517,8 +546,6 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     # first (incorrectly) written.
     assert html =~ "Not safe to skip, disclosed anyway"
     assert html =~ "shared/payoutaudit.py"
-    assert html =~ "NOT a real gap"
-    assert html =~ "backfill_transactions/3"
     # The legend explaining every box/color -- added after the user asked
     # what the diagram's boxes were, since the diagram alone (even
     # accurate) doesn't explain itself to someone who didn't build it.
@@ -528,7 +555,21 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     assert html =~ "Reads BoardLive.Archive&#39;s output back on demand"
     assert html =~ "Possible parlays: real payout math, not real correlation"
     assert html =~ "BoardLive.ParlayBuilder"
-    assert html =~ "Performance: raw rows, real database, no new collection"
+    assert html =~ "Performance: raw rows, one real port, and a live update"
+    # Deposits/withdrawals real-time port (2026-09-15) -- regression guard
+    # for the same class of drift the earlier entry_legs/transactions
+    # write-up got wrong twice before being corrected.
+    assert html =~ "a real, if narrower, port"
+    assert html =~ "BoardLive.Relay.Transactions"
+    assert html =~ "BoardLive.Relay.Store.record_transactions/3"
+    assert html =~ "no reload, no polling interval"
+    # The "not ported"/"stays Python" lists must not still claim
+    # transactions is unwritten by Elixir now that it is -- regression
+    # guard against exactly the kind of drift this Docs tab has had
+    # multiple times this session.
+    assert html =~ "No longer on this list, as of 2026-09-15"
+    refute html =~ "this one is NOT a real gap"
+    assert html =~ "it&#39;s a real Elixir port now, not a"
     assert html =~ "Found live: the old event log going stale"
     assert html =~ "What stays Python, on purpose"
     # The pickem_bridge -> BoardLive.Relay cutover and the old event log

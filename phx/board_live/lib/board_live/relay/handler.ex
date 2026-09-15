@@ -20,16 +20,20 @@ defmodule BoardLive.Relay.Handler do
   deliberately not ported; see there for why each one specifically is
   safe to skip).
 
-  Still NOT ported: the whole transactions table (no current reader on
-  the Elixir side) and entry_legs (needs the same JSON:API `included`
+  Still NOT ported: entry_legs (needs the same JSON:API `included`
   resolution accountstore.record_legs/2 does, for a table nothing here
-  reads yet either).
+  reads yet either). The transactions table WAS ported 2026-09-15, for
+  the Performance tab's real-time deposits/withdrawals -- see
+  BoardLive.Relay.Transactions for the detection heuristic (the
+  endpoint has no fixed name, so this can't just match a URL the way
+  /projections or /v1/entries can) and BoardLive.Relay.Store's
+  record_transactions/3 for the write itself.
   """
   @behaviour WebSock
 
   require Logger
 
-  alias BoardLive.Relay.{BoardProjections, Store}
+  alias BoardLive.Relay.{BoardProjections, Store, Transactions}
 
   @api_hosts ~w(api.prizepicks.com api.prizepicks.net prizepicks.com/api)
   @account_url "/users/current"
@@ -168,13 +172,36 @@ defmodule BoardLive.Relay.Handler do
       String.contains?(url, "/projections") -> store_board(body)
       String.contains?(url, @account_url) -> store_account(body)
       String.contains?(url, @entries_url) -> store_entries(body)
-      true -> :ok
+      true -> maybe_store_transactions(url, body)
     end
   rescue
     e -> Logger.warning("BoardLive.Relay: API frame handling failed (#{Exception.message(e)})")
   end
 
   defp route_api_frame(_url, _body), do: :ok
+
+  # The transaction endpoint has no fixed name (see BoardLive.Relay.
+  # Transactions' moduledoc) -- checked LAST, after the three known
+  # routes above, and against the BODY shape, not the URL alone.
+  defp maybe_store_transactions(url, body) do
+    case JSON.decode(body) do
+      # /member_transactions' real shape: a LIST at the top level, each
+      # item wrapping its own row under "data".
+      {:ok, decoded} when is_list(decoded) ->
+        rows = Transactions.unwrap(decoded)
+        if rows != [], do: Store.record_transactions(board_db_path(), rows)
+
+      # Any other endpoint whose `data` list looks like a ledger, by URL
+      # hint or by body shape.
+      {:ok, %{"data" => data}} when is_list(data) ->
+        if Transactions.url_hints_transactions?(url) or Transactions.looks_like_ledger?(data) do
+          Store.record_transactions(board_db_path(), data)
+        end
+
+      _ ->
+        :ok
+    end
+  end
 
   defp store_board(body) do
     with {:ok, doc} <- JSON.decode(body) do
