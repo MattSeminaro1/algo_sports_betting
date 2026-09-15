@@ -756,13 +756,13 @@ defmodule BoardLiveWeb.DashboardLive do
           BoardLive.Relay listens on 127.0.0.1:{Application.get_env(
             :board_live,
             :relay_port,
-            8791
-          )} -- the SAME frame format prediction/pickem_extension/relay.js
-          already sends, unchanged. Not the real bridge port (8788) yet:
-          board/account writes are built (into the same data/board.db
-          tables Python's bridge uses -- a labeled subset, see Docs), but
-          nothing is pointed at this port, so <code>python -m prediction.pickem_bridge</code>
-          keeps running the real, full-fidelity capture. See Docs for why.
+            8788
+          )} -- the real bridge port. Cut over 2026-09-14: <code>prediction/pickem_bridge.py</code>
+          is stopped (its scheduled
+          task disabled) and <code>prediction/pickem_extension/relay.js</code>'s
+          real traffic now lands here, writing board/account rows into the
+          same data/board.db tables Python's bridge used -- a labeled
+          subset, see Docs for exactly what's still nil going forward.
         </p>
         <div :if={@relay_stats} class="flex flex-wrap gap-6 mb-3">
           <div>
@@ -923,7 +923,7 @@ defmodule BoardLiveWeb.DashboardLive do
         viewBox="0 0 820 700"
         class="w-full h-auto"
         role="img"
-        aria-label="Pipeline diagram: ParlayAPI and PrizePicks feed BoardLive.Matcher via board:ticks, which emits board:matched to the LiveView UI and BoardLive.Archive. The PrizePicks browser extension separately feeds either the active Python pickem_bridge.py or the built-but-idle BoardLive.Relay, which now also writes board.db and the account tables, minus identity resolution and a few entries columns."
+        aria-label="Pipeline diagram: ParlayAPI and PrizePicks feed BoardLive.Matcher via board:ticks, which emits board:matched to the LiveView UI and BoardLive.Archive. The PrizePicks browser extension feeds BoardLive.Relay (live, real traffic, cut over 2026-09-14), which writes board.db and the account tables, minus identity resolution and a few entries columns; pickem_bridge.py is retired."
       >
         <defs>
           <marker
@@ -955,18 +955,6 @@ defmodule BoardLiveWeb.DashboardLive do
           <text x="685" y="127" text-anchor="middle">Python: scheduled</text>
           <text x="685" y="143" text-anchor="middle">headed-Chrome scrape</text>
 
-          <rect
-            x="230"
-            y="106"
-            width="160"
-            height="52"
-            rx="6"
-            stroke-dasharray="4 3"
-            fill="#f9fafb"
-            stroke="#9ca3af"
-          />
-          <text x="310" y="127" text-anchor="middle" font-size="10">data/events</text>
-          <text x="310" y="141" text-anchor="middle" font-size="10">venue=parlayapi (old)</text>
           <%!-- board file + replay/board --%>
           <rect x="590" y="190" width="190" height="56" rx="6" fill="#fefce8" stroke="#fde047" />
           <text x="685" y="210" text-anchor="middle">data/board.db, or</text>
@@ -974,10 +962,22 @@ defmodule BoardLiveWeb.DashboardLive do
           <text x="685" y="238" text-anchor="middle" font-size="9" fill="#6b7280">
             db preferred when populated
           </text>
-          <rect x="230" y="196" width="160" height="52" rx="6" fill="#f0fdf4" stroke="#86efac" />
-          <text x="310" y="217" text-anchor="middle">BoardLive.Replay</text>
-          <text x="310" y="233" text-anchor="middle" font-size="10" fill="#6b7280">
-            baseline, sport-aware
+          <rect
+            x="230"
+            y="196"
+            width="160"
+            height="52"
+            rx="6"
+            stroke-dasharray="4 3"
+            fill="#f9fafb"
+            stroke="#9ca3af"
+          />
+          <text x="310" y="213" text-anchor="middle">BoardLive.Replay</text>
+          <text x="310" y="229" text-anchor="middle" font-size="9" fill="#6b7280">
+            synthetic only now -- its
+          </text>
+          <text x="310" y="241" text-anchor="middle" font-size="9" fill="#6b7280">
+            old event log is deleted
           </text>
           <rect x="590" y="270" width="190" height="44" rx="6" fill="#f0fdf4" stroke="#86efac" />
           <text x="685" y="297" text-anchor="middle">BoardLive.Board</text>
@@ -1031,47 +1031,47 @@ defmodule BoardLiveWeb.DashboardLive do
           <text x="680" y="684" text-anchor="middle" font-size="9">backtesting (future)</text>
 
           <%!-- extension relay: the browser extension (unchanged JS) dials
-          into whichever of these two is bound to :8788 -- see the
-          BoardLive.Relay section below for why both exist right now. --%>
-          <rect x="590" y="380" width="190" height="44" rx="6" fill="#fefce8" stroke="#fde047" />
-          <text x="685" y="398" text-anchor="middle">pickem_bridge.py</text>
-          <text x="685" y="413" text-anchor="middle" font-size="10" fill="#6b7280">
-            active, :8788
-          </text>
+          into BoardLive.Relay on :8788 -- pickem_bridge.py's own scheduled
+          task is disabled and no longer binds anything. --%>
           <rect
             x="590"
-            y="440"
+            y="380"
             width="190"
-            height="60"
+            height="44"
             rx="6"
             stroke-dasharray="4 3"
-            fill="#f0fdf4"
-            stroke="#86efac"
+            fill="#f9fafb"
+            stroke="#9ca3af"
           />
+          <text x="685" y="398" text-anchor="middle">pickem_bridge.py</text>
+          <text x="685" y="413" text-anchor="middle" font-size="10" fill="#6b7280">
+            retired 2026-09-14
+          </text>
+          <rect x="590" y="440" width="190" height="60" rx="6" fill="#f0fdf4" stroke="#86efac" />
           <text x="685" y="459" text-anchor="middle">BoardLive.Relay</text>
           <text x="685" y="474" text-anchor="middle" font-size="10" fill="#6b7280">
-            built, idle on :8791
+            live, real traffic on :8788
           </text>
           <text x="685" y="488" text-anchor="middle" font-size="9" fill="#6b7280">
-            board+account writes built
+            board+account writes, subset
           </text>
         </g>
 
         <g stroke="#6b7280" stroke-width="1.5" fill="none" marker-end="url(#arrow)">
           <path d="M115,66 L115,106" /> <path d="M685,66 L685,106" /> <path d="M685,158 L685,190" />
-          <path d="M310,158 L310,196" /> <path d="M115,158 L150,290" /> <path d="M310,248 L280,290" />
+          <path d="M115,158 L150,290" /> <path d="M310,248 L280,290" />
           <path d="M685,314 L685,270" /> <path d="M225,330 L340,380" />
           <path d="M685,270 L685,330 L470,405" /> <path d="M400,446 L400,480" />
           <path d="M340,520 L280,570" /> <path d="M480,520 L580,570" />
           <%!-- PrizePicks.com, via the browser extension (unchanged JS,
-          not drawn separately): today's real traffic still lands on
-          pickem_bridge.py, the active one of the two boxes below. --%>
-          <path d="M770,43 L800,43 L800,402 L780,402" />
-          <%!-- pickem_bridge.py also upserts into the same board.db the
+          not drawn separately): real traffic lands on BoardLive.Relay --
+          cut over 2026-09-14, pickem_bridge.py stopped. --%>
+          <path d="M770,43 L800,43 L800,470 L780,470" />
+          <%!-- BoardLive.Relay also upserts into the same board.db the
           scheduled scrape writes -- board.db's own `source` column tells
           a live row from a scraped one, live naturally winning since
           it's written later. --%>
-          <path d="M780,392 L810,392 L810,218 L780,218" />
+          <path d="M780,460 L810,460 L810,218 L780,218" />
         </g>
         <g
           stroke="#9ca3af"
@@ -1227,16 +1227,6 @@ defmodule BoardLiveWeb.DashboardLive do
           </tr>
           <tr class="border-b border-gray-100">
             <td class="py-1 pr-3 font-mono text-xs whitespace-nowrap">
-              data/events venue=parlayapi (old)
-            </td>
-            <td class="py-1 pr-3">
-              The retired algo-stream collector's old event log -- real
-              history, kept, but nothing writes it anymore (see "Found
-              live" below).
-            </td>
-          </tr>
-          <tr class="border-b border-gray-100">
-            <td class="py-1 pr-3 font-mono text-xs whitespace-nowrap">
               data/board.db, or board_latest.jsonl
             </td>
             <td class="py-1 pr-3">
@@ -1248,8 +1238,12 @@ defmodule BoardLiveWeb.DashboardLive do
           <tr class="border-b border-gray-100">
             <td class="py-1 pr-3 font-mono text-xs whitespace-nowrap">BoardLive.Replay</td>
             <td class="py-1 pr-3">
-              Replays captured ParlayAPI data as a baseline, and fills in
-              during a live-socket reconnect so the board never goes blank.
+              Fills in during a live-socket reconnect so the board never
+              goes blank. Deliberately synthetic-only now: its old
+              captured event log (data/events/venue=parlayapi) was the
+              retired algo-stream collector's real history, deleted
+              2026-09-14 (see "Found live" below) -- nothing writes that
+              venue anymore, so there was nothing left worth keeping.
             </td>
           </tr>
           <tr class="border-b border-gray-100">
@@ -1311,16 +1305,18 @@ defmodule BoardLiveWeb.DashboardLive do
           <tr class="border-b border-gray-100">
             <td class="py-1 pr-3 font-mono text-xs whitespace-nowrap">pickem_bridge.py</td>
             <td class="py-1 pr-3">
-              The currently-active receiver for the browser extension's
-              captured traffic -- port 8788.
+              Retired 2026-09-14 -- its scheduled task is disabled, port
+              8788 is free, and BoardLive.Relay has taken its place.
+              Left in the repo, not running.
             </td>
           </tr>
           <tr class="border-b border-gray-100">
             <td class="py-1 pr-3 font-mono text-xs whitespace-nowrap">BoardLive.Relay</td>
             <td class="py-1 pr-3">
-              The built (but not live) Elixir equivalent of
-              pickem_bridge.py -- idles on port 8791. Its own section
-              below covers exactly what it does and doesn't do yet.
+              The live receiver for the browser extension's captured
+              traffic, port 8788 -- pickem_bridge.py's Elixir replacement.
+              Its own section below covers exactly what it does and
+              doesn't do (a disclosed, accepted subset).
             </td>
           </tr>
         </tbody>
@@ -1446,7 +1442,7 @@ defmodule BoardLiveWeb.DashboardLive do
         doesn't. board.db is a strict superset of the jsonl file by
         construction: <code>batch_pickem/scrape.py</code>
         upserts into <em>both</em>
-        on every scheduled run, and <code>prediction/pickem_bridge.py</code>'s
+        on every scheduled run, and (as of the 2026-09-14 cutover below) <code>BoardLive.Relay</code>'s
         live extension capture ALSO upserts into board.db
         (never the jsonl file) whenever the extension tab is open --
         board.db's own <code>source</code>
@@ -1457,11 +1453,13 @@ defmodule BoardLiveWeb.DashboardLive do
         it was preferred.
       </p>
       <p>
-        This needed zero Python changes -- pickem_bridge.py was already
-        writing board.db before this was built, for its OWN reasons
+        Before the cutover, this needed zero Python changes either --
+        <code>prediction/pickem_bridge.py</code>
+        was already writing board.db, for its OWN reasons
         (<code>pp_account.py</code>'s
         settlement math and <code>pickem_ui.py</code>'s
-        overlay). Reading it read-only from a second process is exactly
+        overlay, both file-based and untouched by which process writes the
+        row). Reading it read-only from a second process is exactly
         the same WAL-mode-enabled pattern BoardLive.Performance already
         used for the account tables -- the two now share one
         connection-lifecycle helper, <code>BoardLive.Sqlite</code>,
@@ -1469,13 +1467,15 @@ defmodule BoardLiveWeb.DashboardLive do
         otherwise have needed fixing twice.
       </p>
       <p>
-        <code>BoardLive.Relay</code> (its own section below) CAN also write board.db now
-        -- it receives the same extension traffic pickem_bridge.py does,
-        on a different port, and can upsert into the same `board` table
-        this paragraph is about. It's not a second writer competing with
-        pickem_bridge.py today, though: nothing is pointed at its port,
-        so in practice it writes nothing right now. See its section for
-        why that switch hasn't been flipped.
+        <strong>Cut over 2026-09-14:</strong>
+        <code>BoardLive.Relay</code> (its own section below) is now the ONLY
+        receiver of the extension's traffic -- pickem_bridge.py is stopped,
+        its scheduled task disabled, port 8788 free and reassigned to
+        Relay. It writes into the same <code>board</code> table this
+        paragraph is about, with the same COALESCE-preserving upsert
+        semantics, so nothing already written by Python regresses. See its
+        section for exactly what's a faithful subset vs. what's disclosed
+        as permanently nil going forward.
       </p>
       <p>
         BoardLive.Names (name matching) and BoardLive.Devig (vig removal)
@@ -1728,7 +1728,7 @@ defmodule BoardLiveWeb.DashboardLive do
       <h2 class="text-lg font-semibold">Found live: the old event log going stale</h2>
       <p>
         <code>data/events/date=*/venue=parlayapi/</code>
-        is the file <code>run/stream.py</code>'s <code>algo - stream</code>
+        was the file <code>run/stream.py</code>'s <code>algo - stream</code>
         used to write, before it was retired in favor of <code>BoardLive.ParlaySocket</code>. BoardLive.Replay was built to read it
         as a "real captured data" baseline assuming something kept it
         growing forever. Once <code>algo - stream</code>
@@ -1744,25 +1744,42 @@ defmodule BoardLiveWeb.DashboardLive do
         trusting it -- older than 10 minutes (comfortably longer than any
         gap a genuinely running collector leaves) is now treated the same
         as "no file at all," falling back to BoardLive.Ticker's honestly-
-        synthetic data instead of confidently-wrong old real data. The
-        file itself is left in place -- it's still whatever history
-        algo - stream banked before retiring, real data worth keeping, just
-        not a live-ish source anymore.
+        synthetic data instead of confidently-wrong old real data.
+      </p>
+      <p>
+        <strong>Deleted 2026-09-14</strong>
+        (~276MB across three date= partitions): with the freshness check
+        above, this file had not been usable as a live-ish source since
+        algo - stream retired, and nothing on either side of the stack
+        (Python or Elixir) reads it for anything else -- it was purely
+        retired history taking up disk space. Removed with a plain,
+        targeted <code>rm -rf</code>
+        of the <code>venue=parlayapi</code>
+        subdirectories only, leaving each date='s <code>venue=board_live</code>
+        partition (BoardLive.Archive's live output) untouched. Not run
+        through <code>BoardLive.Lake.Purge</code>: that module deletes a
+        whole <code>date=</code>
+        directory, both venues together, which would
+        have taken the live board_live history down with it for any date
+        the two venues shared. BoardLive.Replay keeps running, unchanged
+        code, permanently on its synthetic-fallback path now that its
+        input is gone -- see its row in the box-by-box table above.
       </p>
 
       <h2 class="text-lg font-semibold">
-        BoardLive.Relay: the extension's receiver, now most of the way ported
+        BoardLive.Relay: the extension's receiver, now live on 8788
       </h2>
       <p>
         <code>prediction/pickem_extension</code> (hook.js/relay.js) is already
         JavaScript -- there was never anything to port there. What WAS
         Python is <code>prediction/pickem_bridge.py</code>, the local
-        WebSocket server the extension dials into
-        (<code>ws://127.0.0.1:8788</code>, raw JSON text frames, no auth).
-        That receiver has no DataDome constraint at all: it doesn't drive a
-        browser, it just accepts a connection FROM one, so it was a clean
-        candidate to move -- unlike the board scrape and pp_account.py
-        below, which do.
+        WebSocket server the extension used to dial into
+        (<code>ws://127.0.0.1:8788</code>, raw JSON text frames, no auth) --
+        now retired, replaced by BoardLive.Relay on that same port and
+        address. That receiver never had a DataDome constraint: it doesn't
+        drive a browser, it just accepts a connection FROM one, so it was
+        a clean candidate to move -- unlike the board scrape and
+        pp_account.py below, which do and stay Python.
       </p>
       <p>
         <code>BoardLive.Relay.Handler</code>
@@ -1839,23 +1856,27 @@ defmodule BoardLiveWeb.DashboardLive do
         over it from Elixir, then confirming those values survived.
       </p>
       <p>
-        <strong>This is why BoardLive.Relay still listens on a DIFFERENT
-        port (8791, not the real 8788) by default.</strong>
-        Even with board/account writes now built, cutting the real port
-        over is a deliberate decision this Docs tab doesn't make for you:
-        it would mean every future entry settles with <code>payout_ladder</code>/<code>pick_protection</code>/<code>promo_tag</code>
+        <strong>Cut over 2026-09-14: BoardLive.Relay now listens on the
+        real port, 8788.</strong>
+        This was a deliberate, explicitly-confirmed decision, not a
+        default this Docs tab made for you -- the subset above means
+        every entry captured from here on settles with <code>payout_ladder</code>/<code>pick_protection</code>/<code>promo_tag</code>
         permanently nil (Python's bridge no longer running to fill them
         in), and every board row's <code>player_id</code>/<code>game_id</code>
         stays nil forever rather than the gap closing once identity.py
-        exists. Those are real regressions against today's full-fidelity
-        Python writes, not neutral ones -- so <code>pickem_bridge.py</code>
-        keeps running on 8788, and BoardLive.Relay keeps idling on 8791
-        with nothing pointed at it, until a human decides the subset
-        above is enough (or ports the rest first). relay.js and hook.js
-        need zero changes either way; pointing the extension at
-        BoardLive.Relay instead is one config change
-        (<code>:board_live, :relay_port, 8788</code>), not a code change,
-        whenever that decision gets made.
+        exists. Those are real, accepted regressions against the
+        full-fidelity Python writes this replaces. The mechanics were one
+        config change, exactly as planned: <code>:board_live, :relay_port</code>
+        default flipped from 8791 to 8788, <code>prediction/pickem_bridge.py</code>'s
+        <code>algo - bridge</code>
+        scheduled task ended and disabled so it can't relaunch and fight
+        Bandit for the port, and relay.js/hook.js needed zero changes --
+        they always dialed <code>ws://127.0.0.1:8788</code>, they just
+        now reach a different process on the other end. <code>prediction/pickem_ui.py</code>
+        and <code>pp_account.py</code>
+        are unaffected: both are file-based
+        against paths (<code>data/pickem_slips/slip_latest.json</code>, <code>data/board.db</code>) BoardLive.Relay writes at the identical
+        location, not a direct dependency on pickem_bridge.py's process.
       </p>
 
       <h2 class="text-lg font-semibold">What stays Python, on purpose</h2>

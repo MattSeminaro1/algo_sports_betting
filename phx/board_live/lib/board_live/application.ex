@@ -75,17 +75,30 @@ defmodule BoardLive.Application do
   end
 
   # BoardLive.Relay -- receives the SAME frames prediction/pickem_extension's
-  # relay.js already sends, but on a DIFFERENT port than the real bridge
-  # (prediction.pickem_bridge.py, ws://127.0.0.1:8788) by default. Relay only
-  # does raw+slip capture so far, not board.db/account writes (see its
-  # moduledoc) -- binding 8788 here would silently regress that until the
-  # rest is ported, so :board_live, :relay_port defaults to 8791 until a
-  # human deliberately points it at 8788 (and stops the Python bridge first).
+  # relay.js sends. Cut over 2026-09-14: relay.js already pointed at
+  # ws://127.0.0.1:8788 and needed zero changes -- prediction/pickem_bridge.py
+  # was the thing listening there, and is now stopped (its "algo - bridge"
+  # scheduled task disabled so it doesn't relaunch and fight Bandit for the
+  # port on next logon). :board_live, :relay_port now defaults to the real
+  # 8788, not the old 8791 shadow port this ran on while board.db/account
+  # writes were still being built and verified inert.
+  #
+  # Disclosed, accepted regression from this cutover: BoardLive.Relay does
+  # NOT port shared/identity.py or shared/accountstore.py's full column set
+  # (see BoardLive.Relay.Store's moduledoc) -- player_id/game_id resolution
+  # and several entries columns (payout_ladder, pick_protection,
+  # is_perfect_lineup, promo_tag, first_settled_at, cashed_out_at, leg_ids,
+  # entry_legs, transactions) go permanently nil for any row first captured
+  # from here on, since Python's bridge is no longer running to fill them
+  # in. Matching (BoardLive.Board/Matcher) never read player_id/game_id, so
+  # this doesn't affect the board; it affects downstream consumers of those
+  # specific columns (analytics/backtesting) for future data.
+  #
   # Gated on the same :start_archive flag as everything else file-writing --
   # `mix test`'s synthetic env has no reason to bind a real port either.
   defp relay_children do
     if Application.get_env(:board_live, :start_archive, true) do
-      port = Application.get_env(:board_live, :relay_port, 8791)
+      port = Application.get_env(:board_live, :relay_port, 8788)
 
       bandit_spec =
         Supervisor.child_spec(

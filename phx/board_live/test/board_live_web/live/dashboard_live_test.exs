@@ -473,8 +473,8 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     # for the diagram going stale the way it did when BoardLive.Relay was
     # added without a matching diagram update.
     assert html =~ "pickem_bridge.py"
-    assert html =~ "built, idle on :8791"
-    assert html =~ "board+account writes built"
+    assert html =~ "live, real traffic on :8788"
+    assert html =~ "retired 2026-09-14"
     assert html =~ "db preferred when populated"
     # The board/account write scope itself, not just that Relay exists --
     # regression guard for the same class of drift as the diagram: this
@@ -493,5 +493,11 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     assert html =~ "Performance: raw rows, real database, no new collection"
     assert html =~ "Found live: the old event log going stale"
     assert html =~ "What stays Python, on purpose"
+    # The pickem_bridge -> BoardLive.Relay cutover and the old event log
+    # deletion (2026-09-14) -- regression guard so this Docs tab can't
+    # drift back to describing the pre-cutover state.
+    assert html =~ "Cut over 2026-09-14"
+    assert html =~ "synthetic only now"
+    refute html =~ "venue=parlayapi (old)"
   end
 end
