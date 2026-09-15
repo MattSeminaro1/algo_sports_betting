@@ -469,6 +469,11 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     assert html =~ "read side"
     assert html =~ "How it fits together"
     assert html =~ "Pipeline diagram"
+    # The diagram itself, not just the prose beside it -- regression guard
+    # for the diagram going stale the way it did when BoardLive.Relay was
+    # added without a matching diagram update.
+    assert html =~ "pickem_bridge.py"
+    assert html =~ "built, idle on :8791"
     assert html =~ "Possible parlays: real payout math, not real correlation"
     assert html =~ "BoardLive.ParlayBuilder"
     assert html =~ "Performance: raw rows, real database, no new collection"

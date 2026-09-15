@@ -919,10 +919,10 @@ defmodule BoardLiveWeb.DashboardLive do
         originally planned -- see research/ at the repo root).
       </p>
       <svg
-        viewBox="0 0 800 700"
+        viewBox="0 0 820 700"
         class="w-full h-auto"
         role="img"
-        aria-label="Pipeline diagram: ParlayAPI and PrizePicks feed BoardLive.Matcher via board:ticks, which emits board:matched to the LiveView UI and BoardLive.Archive."
+        aria-label="Pipeline diagram: ParlayAPI and PrizePicks feed BoardLive.Matcher via board:ticks, which emits board:matched to the LiveView UI and BoardLive.Archive. The PrizePicks browser extension separately feeds either the active Python pickem_bridge.py or the built-but-idle BoardLive.Relay."
       >
         <defs>
           <marker
@@ -951,8 +951,8 @@ defmodule BoardLiveWeb.DashboardLive do
             x4 sports, :gun, live
           </text>
           <rect x="590" y="106" width="190" height="52" rx="6" fill="#fefce8" stroke="#fde047" />
-          <text x="685" y="127" text-anchor="middle">Python: scrape +</text>
-          <text x="685" y="143" text-anchor="middle">extension relay</text>
+          <text x="685" y="127" text-anchor="middle">Python: scheduled</text>
+          <text x="685" y="143" text-anchor="middle">headed-Chrome scrape</text>
 
           <rect
             x="230"
@@ -1024,6 +1024,32 @@ defmodule BoardLiveWeb.DashboardLive do
           />
           <text x="680" y="673" text-anchor="middle" font-size="9">Python ML /</text>
           <text x="680" y="684" text-anchor="middle" font-size="9">backtesting (future)</text>
+
+          <%!-- extension relay: the browser extension (unchanged JS) dials
+          into whichever of these two is bound to :8788 -- see the
+          BoardLive.Relay section below for why both exist right now. --%>
+          <rect x="590" y="380" width="190" height="44" rx="6" fill="#fefce8" stroke="#fde047" />
+          <text x="685" y="398" text-anchor="middle">pickem_bridge.py</text>
+          <text x="685" y="413" text-anchor="middle" font-size="10" fill="#6b7280">
+            active, :8788
+          </text>
+          <rect
+            x="590"
+            y="440"
+            width="190"
+            height="60"
+            rx="6"
+            stroke-dasharray="4 3"
+            fill="#f0fdf4"
+            stroke="#86efac"
+          />
+          <text x="685" y="459" text-anchor="middle">BoardLive.Relay</text>
+          <text x="685" y="474" text-anchor="middle" font-size="10" fill="#6b7280">
+            built, idle on :8791
+          </text>
+          <text x="685" y="488" text-anchor="middle" font-size="9" fill="#6b7280">
+            raw+slip capture only
+          </text>
         </g>
 
         <g stroke="#6b7280" stroke-width="1.5" fill="none" marker-end="url(#arrow)">
@@ -1032,6 +1058,10 @@ defmodule BoardLiveWeb.DashboardLive do
           <path d="M685,314 L685,270" /> <path d="M225,330 L340,380" />
           <path d="M685,270 L685,330 L470,405" /> <path d="M400,446 L400,480" />
           <path d="M340,520 L280,570" /> <path d="M480,520 L580,570" />
+          <%!-- PrizePicks.com, via the browser extension (unchanged JS,
+          not drawn separately): today's real traffic still lands on
+          pickem_bridge.py, the active one of the two boxes below. --%>
+          <path d="M770,43 L800,43 L800,402 L780,402" />
         </g>
         <g
           stroke="#9ca3af"
@@ -1153,18 +1183,25 @@ defmodule BoardLiveWeb.DashboardLive do
       <h2 class="text-lg font-semibold">Matching: real join, real math, narrower coverage</h2>
       <p>
         BoardLive.Board reads <code>data/board_latest.jsonl</code>
-        -- the same file both the scheduled headed-Chrome scrape and the
-        (still Python-only) browser extension relay write to. Read-only,
-        same principle as Replay: this app doesn't scrape or drive a
-        browser, it reads what Python's board capture already wrote down.
-        Not yet built: a direct websocket receiver for the extension relay
-        itself. That would mean editing <code>prediction/pickem_extension/relay.js</code>
-        to either redirect away from <code>pickem_bridge.py</code>
-        or fan out to both -- and that file also captures the live bet slip
-        and account data <code>pickem_ui.py</code>'s
-        betting overlay depends on. Touching it is a decision for whoever
-        relies on that capture path, not something to default into. Reading
-        the file it already writes gets real board data without that risk.
+        -- the scheduled headed-Chrome scrape's output only. The browser
+        extension's own live board updates go somewhere else entirely
+        (<code>data/board.db</code>, via <code>shared/boardstore.py</code>'s <code>upsert/2</code>, not this file) -- an earlier version of this
+        paragraph said both write here, which was never quite right.
+        Read-only, same principle as Replay: this app doesn't scrape or
+        drive a browser, it reads what Python's board capture already
+        wrote down.
+      </p>
+      <p>
+        A direct websocket receiver for the extension relay itself <em>has</em>
+        since been built -- <code>BoardLive.Relay</code>, covered in its
+        own section below -- and needed no edit to <code>prediction/pickem_extension/relay.js</code>
+        at all (an
+        earlier version of this paragraph assumed one would be required).
+        It's not live yet, and not wired into BoardLive.Board's join
+        above either way: it currently does raw + slip capture only, not
+        the board/account writes that would actually feed this pipeline
+        or <code>pickem_ui.py</code>'s betting overlay. See BoardLive.Relay's
+        section for the full reasoning.
       </p>
       <p>
         BoardLive.Names (name matching) and BoardLive.Devig (vig removal)
