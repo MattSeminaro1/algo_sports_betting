@@ -66,6 +66,16 @@ defmodule BoardLive.BoardTest do
     assert BoardLive.Board.row_count() > 0
   end
 
+  test "all_rows/0 flattens the same live table across every player" do
+    # Same real, running table as above -- the Coverage tab's league
+    # breakdown reads this directly, so it has to actually flatten every
+    # player's row list, not just count keys.
+    all = BoardLive.Board.all_rows()
+    assert length(all) >= BoardLive.Board.row_count()
+    assert Enum.all?(all, &Map.has_key?(&1, :stat_type))
+    assert Enum.all?(all, &Map.has_key?(&1, :league))
+  end
+
   describe "index_db_rows/1 (data/board.db, the live-updated source)" do
     @judge_db_row %{
       player: "Aaron Judge",

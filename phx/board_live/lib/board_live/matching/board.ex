@@ -60,6 +60,18 @@ defmodule BoardLive.Board do
     end
   end
 
+  @doc """
+  Every row on the board right now, flattened across every player -- for the
+  Coverage tab's live sport/market breakdown. `:ets.tab2list/1` on a `:set`
+  table this size (thousands of players, a handful of rows each) is a single
+  cheap pass; this is not on any hot path BoardLive.Matcher itself uses.
+  """
+  def all_rows do
+    __MODULE__
+    |> :ets.tab2list()
+    |> Enum.flat_map(fn {_name_key, rows} -> rows end)
+  end
+
   @doc false
   def row_count, do: GenServer.call(__MODULE__, :row_count)
 

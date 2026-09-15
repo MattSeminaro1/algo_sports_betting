@@ -111,6 +111,14 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     assert html =~ "player_home_runs"
     assert html =~ "Home Runs"
     assert html =~ "Unmapped markets"
+    # Grouped by league, computed live off the real board.db this dev box
+    # has -- same standard the Performance tab test below holds to. MLB is
+    # asserted specifically because it's the one league confirmed (via a
+    # live query while this was written) to carry exactly the 7 MLB market
+    # keys BoardLive.MarketMap knows.
+    assert html =~ "by league"
+    assert html =~ "BoardLive.Board.all_rows/0"
+    assert html =~ "MLB ("
   end
 
   test "performance tab reads the real data/board.db without crashing", %{conn: conn} do

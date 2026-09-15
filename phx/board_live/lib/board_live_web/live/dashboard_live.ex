@@ -214,6 +214,55 @@ defmodule BoardLiveWeb.DashboardLive do
   defp now_ms, do: System.monotonic_time(:millisecond)
 
   @doc false
+  # Coverage tab: which PrizePicks league(s) each KNOWN market_key/stat_type
+  # is actually observed under RIGHT NOW, live off BoardLive.Board.all_rows/0
+  # -- not a hardcoded guess. Verified against the real board before writing
+  # this: "Pass Yards" et al. are carried under BOTH league="NFL" and
+  # league="CFB" (BoardLive.MarketMap covers both americanfootball_nfl and
+  # americanfootball_ncaaf with the identical 7 market keys), so a market_key
+  # can legitimately appear under more than one league group below --
+  # grouping by league, not assuming one league per market_key, is why this
+  # reads live data instead of a static table.
+  #
+  # Returns leagues sorted so the biggest/most relevant show first: the 4
+  # streamed sports' real board leagues (MLB, NFL, CFB, NBA) before anything
+  # else, then alphabetically -- a known stat_type currently absent from the
+  # board entirely (no rows at all, briefly, between matches) still shows
+  # under "not currently on the board" rather than silently disappearing.
+  defp known_markets_by_league do
+    stat_to_leagues =
+      BoardLive.Board.all_rows()
+      |> Enum.reduce(%{}, fn row, acc ->
+        Map.update(acc, row.stat_type, MapSet.new([row.league]), &MapSet.put(&1, row.league))
+      end)
+
+    by_league =
+      for {market_key, stat_type} <- BoardLive.MarketMap.known_markets_map(),
+          league <- leagues_for(stat_to_leagues, stat_type),
+          reduce: %{} do
+        acc -> Map.update(acc, league, [{market_key, stat_type}], &[{market_key, stat_type} | &1])
+      end
+
+    priority = ~w(MLB NFL CFB NBA)
+
+    by_league
+    |> Enum.sort_by(fn {league, _rows} ->
+      case Enum.find_index(priority, &(&1 == league)) do
+        nil -> {1, league}
+        idx -> {0, idx}
+      end
+    end)
+    |> Enum.map(fn {league, rows} -> {league, Enum.sort(rows)} end)
+  end
+
+  defp leagues_for(stat_to_leagues, stat_type) do
+    case Map.get(stat_to_leagues, stat_type) do
+      nil -> ["not currently on the board"]
+      leagues -> MapSet.to_list(leagues)
+    end
+  end
+
+  @doc false
   # Public and pure so the rate math is testable without a live poll cycle.
   # A per-second rate from a raw count delta over an elapsed window; 0.0
   # rather than a division blow-up when elapsed is 0 (the very first poll,
@@ -597,7 +646,8 @@ defmodule BoardLiveWeb.DashboardLive do
         </ol>
 
         <h3 class="text-sm font-semibold mt-4 mb-1">
-          The {map_size(BoardLive.MarketMap.known_markets_map())} markets step 2 actually knows
+          The {map_size(BoardLive.MarketMap.known_markets_map())} markets step 2 actually knows,
+          by league
         </h3>
         <p class="text-xs text-gray-500 mb-2">
           A deliberate subset of <code>batch_pickem/league_markets.py</code>'s
@@ -605,31 +655,42 @@ defmodule BoardLiveWeb.DashboardLive do
           hand-curated table -- just the markets observed live across the 4
           streamed sports (baseball_mlb, americanfootball_nfl,
           americanfootball_ncaaf, basketball_nba), verified against real
-          stat_type strings pulled from the board. Anything not in this
-          table is real, narrower coverage, not a bug -- see the Docs tab's
+          stat_type strings pulled from the board. Anything not listed here
+          is real, narrower coverage, not a bug -- see the Docs tab's
           BoardLive.MarketMap section for the full reasoning and its one
           known ambiguity (<code>player_strikeouts</code>).
         </p>
-        <table class="w-full text-sm mb-3">
-          <thead>
-            <tr class="text-left border-b">
-              <th class="py-1 pr-3">ParlayAPI market key</th>
-              <th class="py-1 pr-3">PrizePicks stat_type</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr
-              :for={
-                {market_key, stat_type} <-
-                  Enum.sort_by(BoardLive.MarketMap.known_markets_map(), fn {k, _v} -> k end)
-              }
-              class="border-b border-gray-100"
-            >
-              <td class="py-1 pr-3 font-mono text-xs">{market_key}</td>
-              <td class="py-1 pr-3">{stat_type}</td>
-            </tr>
-          </tbody>
-        </table>
+        <p class="text-xs text-gray-500 mb-2">
+          Grouped by <code>board.league</code> (the board row's own field --
+          PrizePicks' spelling, e.g. "CFB" for college football, not
+          ParlayAPI's <code>americanfootball_ncaaf</code>), computed live
+          off <code>BoardLive.Board.all_rows/0</code> right now -- not a
+          hardcoded guess. A market key can legitimately appear under more
+          than one league: every football stat_type below is genuinely
+          carried under BOTH "NFL" and "CFB" on the real board, since
+          BoardLive.MarketMap makes no distinction between them (nothing in
+          BoardLive.Matcher.match/3 checks league/sport at all -- name +
+          stat_type + tier is the entire join, see step 1 above).
+        </p>
+        <div :for={{league, rows} <- known_markets_by_league()} class="mb-4">
+          <h4 class="text-xs font-semibold text-gray-600 mb-1">
+            {league} ({length(rows)})
+          </h4>
+          <table class="w-full text-sm mb-1">
+            <thead>
+              <tr class="text-left border-b">
+                <th class="py-1 pr-3">ParlayAPI market key</th>
+                <th class="py-1 pr-3">PrizePicks stat_type</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr :for={{market_key, stat_type} <- rows} class="border-b border-gray-100">
+                <td class="py-1 pr-3 font-mono text-xs">{market_key}</td>
+                <td class="py-1 pr-3">{stat_type}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
         <p class="text-xs text-gray-500">
           The real-time gap in step 2 -- market keys actually seen live that
           aren't in this table yet -- is the Control tab's "Unmapped
