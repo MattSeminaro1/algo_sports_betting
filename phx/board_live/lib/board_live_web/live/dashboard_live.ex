@@ -1,11 +1,10 @@
 defmodule BoardLiveWeb.DashboardLive do
   @moduledoc """
   The tabbed live dashboard from the design: Live Board / Matched Props /
-  Recommendations / Performance / Coverage / Docs. "Live Board" is wired to
-  BoardLive.ParlaySocket's real live quotes -- the rest are stubs so the tab
-  shell exists to build into as each stage of the migration lands. "Docs" is
-  the other exception: it's real content today, since it doesn't depend on
-  any upstream feed -- keep it updated as each phase above actually ships.
+  Recommendations / Performance / Coverage / Docs. See the Tab status table
+  in the Docs tab for each tab's actual current status -- most have shipped
+  real content since this line was first written and calling them all
+  "stubs" stopped being true well before Coverage did.
   """
   use BoardLiveWeb, :live_view
 
@@ -529,9 +528,115 @@ defmodule BoardLiveWeb.DashboardLive do
         </table>
         <p :if={entries == []} class="text-gray-400 italic">no entries rows yet</p>
       </div>
-      <div :if={@tab == "coverage"} class="text-gray-400 italic">
-        Stub -- coverage_audit stays a Python job (it patches this repo's own
-        source and commits); this tab would just display its latest results.
+      <div :if={@tab == "coverage"}>
+        <p class="text-xs text-gray-500 mb-3">
+          <code>run/coverage_audit.py</code> is a DIFFERENT thing and stays Python
+          -- it patches <code>batch_pickem/league_markets.py</code>'s
+          own hand-curated table and commits, which needs the judgment calls
+          its own docstring describes ("Player Touchdowns" scored a perfect
+          token-overlap match against the wrong market). This tab doesn't
+          show its results. What follows is the OTHER coverage question:
+          given the in-memory board BoardLive.Board already holds, how does
+          a live quote actually get matched against it, and how much of the
+          real board is even reachable that way.
+        </p>
+
+        <h3 class="text-sm font-semibold mt-4 mb-1">How a quote gets matched, in order</h3>
+        <p class="text-xs text-gray-500 mb-2">
+          <code>BoardLive.Matcher.match/3</code>, one <code>with</code> chain --
+          every step below has to succeed, in this order, or the quote is
+          simply not matched (never matched wrong; see BoardLive.MarketMap's
+          own moduledoc for why a guess is worse than a miss).
+        </p>
+        <ol class="list-decimal pl-5 text-sm space-y-1 mb-3">
+          <li>
+            <strong>Name join.</strong>
+            <code>BoardLive.Names.name_key(quote.player)</code>
+            looks up <code>BoardLive.Board</code>'s
+            in-memory index -- the same normalization <code>shared/names.py</code>
+            uses, so "A. Judge" and "Aaron Judge"
+            key identically. No board rows for this name at all -> no match.
+          </li>
+          <li>
+            <strong>Market join.</strong>
+            <code>BoardLive.MarketMap.to_stat_type/1</code> converts the quote's ParlayAPI
+            market key (e.g. <code>player_home_runs</code>) to a PrizePicks
+            stat_type string (e.g. <code>"Home Runs"</code>) -- the table
+            below. A market key not in that table (see "Unmapped markets" on
+            the Control tab for what's actually being missed live) fails
+            here, before any board row is even filtered.
+          </li>
+          <li>
+            <strong>Stat + tier filter.</strong>
+            Of the board rows for that player, keep only the ones whose <code>stat_type</code>
+            matches AND whose <code>tier</code>
+            is currently
+            enabled (Control tab's tier checkboxes -- standard/demon/goblin).
+            Unchecking a tier here means a quote can satisfy every other
+            step and still not match.
+          </li>
+          <li>
+            <strong>Devig.</strong>
+            <code>BoardLive.Devig.devig_two_way/2</code> needs real American
+            odds on both sides of the quote. A quote with a missing or
+            malformed price fails here regardless of how well everything
+            else lines up -- it isn't a real two-way price.
+          </li>
+          <li>
+            <strong>Line selection.</strong>
+            Among whatever board rows survive every step above, the CLOSEST
+            line to the quote's own line wins
+            (<code>Enum.min_by(&abs(row.line - quote.line))</code>) -- not
+            necessarily an exact match. The result carries
+            <code>line_match: row.line_score == quote.line</code>
+            as an
+            honest flag rather than silently picking only exact lines,
+            since PrizePicks and a given book often disagree by half a
+            point on the same real leg.
+          </li>
+        </ol>
+
+        <h3 class="text-sm font-semibold mt-4 mb-1">
+          The {map_size(BoardLive.MarketMap.known_markets_map())} markets step 2 actually knows
+        </h3>
+        <p class="text-xs text-gray-500 mb-2">
+          A deliberate subset of <code>batch_pickem/league_markets.py</code>'s
+          full,
+          hand-curated table -- just the markets observed live across the 4
+          streamed sports (baseball_mlb, americanfootball_nfl,
+          americanfootball_ncaaf, basketball_nba), verified against real
+          stat_type strings pulled from the board. Anything not in this
+          table is real, narrower coverage, not a bug -- see the Docs tab's
+          BoardLive.MarketMap section for the full reasoning and its one
+          known ambiguity (<code>player_strikeouts</code>).
+        </p>
+        <table class="w-full text-sm mb-3">
+          <thead>
+            <tr class="text-left border-b">
+              <th class="py-1 pr-3">ParlayAPI market key</th>
+              <th class="py-1 pr-3">PrizePicks stat_type</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr
+              :for={
+                {market_key, stat_type} <-
+                  Enum.sort_by(BoardLive.MarketMap.known_markets_map(), fn {k, _v} -> k end)
+              }
+              class="border-b border-gray-100"
+            >
+              <td class="py-1 pr-3 font-mono text-xs">{market_key}</td>
+              <td class="py-1 pr-3">{stat_type}</td>
+            </tr>
+          </tbody>
+        </table>
+        <p class="text-xs text-gray-500">
+          The real-time gap in step 2 -- market keys actually seen live that
+          aren't in this table yet -- is the Control tab's "Unmapped
+          markets" section, not repeated here: it's live, per-run counter
+          state, and belongs where the tier filter and stream on/off
+          controls already are.
+        </p>
       </div>
       <div :if={@tab == "control"}>
         <p class="text-xs text-gray-500 mb-3">
@@ -1338,9 +1443,12 @@ defmodule BoardLiveWeb.DashboardLive do
           </tr>
           <tr class="border-b border-gray-100">
             <td class="py-1 pr-3">Coverage</td>
-            <td class="py-1 pr-3 text-gray-400">stub</td>
+            <td class="py-1 pr-3 text-green-600">live (matching coverage, not coverage_audit)</td>
             <td class="py-1 pr-3">
-              read-only view of coverage_audit's output; the job itself stays Python
+              Explains BoardLive.Matcher's real join order and shows
+              BoardLive.MarketMap's live table -- NOT a view of
+              run/coverage_audit.py's output, which stays Python and isn't
+              wired in. See below.
             </td>
           </tr>
           <tr class="border-b border-gray-100">

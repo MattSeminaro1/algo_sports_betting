@@ -51,4 +51,11 @@ defmodule BoardLive.MarketMap do
 
   @doc false
   def known_markets, do: Map.keys(@map)
+
+  @doc """
+  The full ParlayAPI market key -> PrizePicks stat_type map, for display
+  (the Coverage tab shows this live rather than a hand-copied static list,
+  so it can never drift from what BoardLive.Matcher actually uses).
+  """
+  def known_markets_map, do: @map
 end

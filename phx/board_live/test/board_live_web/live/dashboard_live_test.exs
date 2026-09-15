@@ -90,10 +90,27 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     assert html_all =~ "MLB Player"
   end
 
-  test "switching tabs shows the matching stub panel", %{conn: conn} do
+  test "coverage tab explains the real matching join, not coverage_audit.py's output", %{
+    conn: conn
+  } do
     {:ok, view, _html} = live(conn, "/")
     html = view |> element("button", "Coverage") |> render_click()
-    assert html =~ "coverage_audit stays a Python job"
+    # It's a DIFFERENT coverage question than run/coverage_audit.py's --
+    # regression guard so a future edit can't collapse the two back together.
+    assert html =~ "is a DIFFERENT thing and stays Python"
+    assert html =~ "How a quote gets matched, in order"
+    assert html =~ "Name join"
+    assert html =~ "BoardLive.Names.name_key"
+    assert html =~ "Market join"
+    assert html =~ "Stat + tier filter"
+    assert html =~ "Devig"
+    assert html =~ "Line selection"
+    assert html =~ "Enum.min_by"
+    # The live market table, sourced from BoardLive.MarketMap itself, not a
+    # hand-copied list that could drift.
+    assert html =~ "player_home_runs"
+    assert html =~ "Home Runs"
+    assert html =~ "Unmapped markets"
   end
 
   test "performance tab reads the real data/board.db without crashing", %{conn: conn} do
