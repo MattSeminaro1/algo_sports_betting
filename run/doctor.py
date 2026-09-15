@@ -714,8 +714,15 @@ def check_scheduled_tasks() -> Check:
 # fails, which looks like a crash and is the opposite. What matters for a
 # service is whether something is listening, so that is what gets checked.
 SERVICES = {
-    "bridge": (8788, "captures placed entries WITH their legs -- the only path "
-                     "that fills entry_legs"),
+    # Was prediction.pickem_bridge.py; replaced 2026-09-15 by BoardLive.Relay
+    # (phx/board_live, an Elixir/Bandit process -- this check just probes the
+    # port, so which language is listening does not matter to it). UNLIKE the
+    # old bridge, BoardLive.Relay does not capture entry_legs -- that specific
+    # capability has no replacement, so "up" here no longer implies entry_legs
+    # is still growing. See phx/board_live's Docs tab, "BoardLive.Relay"
+    # section, for the full list of what did and did not carry over.
+    "relay": (8788, "captures live board/account/entry updates from the "
+                    "browser extension -- NOT entry_legs, see comment above"),
     "ui": (8789, "the pages"),
     "datasette (explore)": (8790, "ad-hoc SQL over the archive"),
     "grafana (dashboards)": (3000, "the dashboards"),
@@ -725,10 +732,11 @@ SERVICES = {
 def check_services() -> Check:
     """Is each long-running piece actually accepting connections?
 
-    A TCP connect, not a task state. The bridge in particular is worth knowing
-    about: it is the only path that captures an entry's legs, so while it is
-    down `entry_legs` silently stops growing and nothing else notices -- the
-    ledger sweep keeps working and keeps recording entries with no legs.
+    A TCP connect, not a task state. The relay (8788) is worth knowing about
+    for a different reason than it used to be: entry_legs capture has no
+    replacement at all now (see the SERVICES comment above), so this check
+    can no longer say anything about entry_legs one way or the other --
+    finding that out means reading the code, not watching this port.
     """
     import socket
 
@@ -754,8 +762,13 @@ def check_services() -> Check:
 # Long-lived modules and the scheduled task that is supposed to own each one.
 # Only modules that RUN CONTINUOUSLY belong here: a batch job is expected to
 # have no process most of the time, so its absence says nothing.
+#
+# prediction.pickem_bridge / "algo - bridge" retired 2026-09-15 (superseded by
+# BoardLive.Relay, an Elixir/Bandit process this check has no way to name --
+# it isn't a `python -m X` module, and its own task is permanently disabled)
+# -- see check_orphans' docstring for the real outage that module was the
+# subject of; the incident is real history even though the module is gone.
 SUPERVISED_MODULES = {
-    "prediction.pickem_bridge": "algo - bridge",
     "prediction.pickem_ui": "algo - ui",
     "run.explore": "algo - explore",
     "run.dashboards": "algo - dashboards",

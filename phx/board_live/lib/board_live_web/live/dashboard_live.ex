@@ -1824,14 +1824,39 @@ defmodule BoardLiveWeb.DashboardLive do
           UPDATE the same way.
         </li>
         <li>
-          The <code>entry_legs</code>
+          <strong>Not safe to skip, disclosed anyway:</strong>
+          the <code>entry_legs</code>
           table (needs the same JSON:API <code>included</code>
           resolution <code>accountstore.record_legs/2</code>
-          does) and the whole <code>transactions</code>
-          table (its own
-          vocabulary system -- <code>classify/1</code>, <code>sign_disagrees/2</code>
-          -- built from 185 captured rows, not guessed). Neither is read
-          by anything on the Elixir side yet.
+          does) goes permanently empty for any entry captured from
+          2026-09-15 on -- and unlike the columns above, nothing backfills
+          this one. <code>pp_account.py</code>'s
+          own daily batch explicitly can't (<code>_entries_pages</code>
+          returns only <code>data</code>, not <code>included</code>
+          --
+          the bridge was the only path that ever saw legs), and <code>shared/payoutaudit.py</code>
+          reads <code>entry_legs</code>
+          for its
+          same-team-aware payout audit, so that audit's coverage quietly
+          stops growing past this date. Found while investigating a
+          cleanup, not before the cutover -- worth knowing if you rely on
+          that audit going forward.
+        </li>
+        <li>
+          The whole <code>transactions</code>
+          table (its own vocabulary system
+          -- <code>classify/1</code>, <code>sign_disagrees/2</code>
+          -- built
+          from 185 captured rows, not guessed) is also not written here --
+          but unlike entry_legs, this one is NOT a real gap: <code>prediction/pp_account.py</code>'s
+          own daily batch independently
+          walks the ledger (<code>backfill_transactions/3</code>) and calls
+          the exact same <code>accountstore.record_transactions/2</code>
+          Python's bridge used to call live, regardless of what captured
+          the account. <code>shared/behavior.py</code>
+          and <code>shared/perfstats.py</code>,
+          both real readers, just see data up to a day later than
+          real-time capture would have given them -- not a loss.
         </li>
       </ul>
       <p>

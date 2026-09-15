@@ -36,9 +36,10 @@ $TsUrl = "https://mattspc.tail16be59.ts.net"
 # principals. Every task below used to be "algo: something" and every
 # registration silently failed.
 $Tasks = @(
-  @{ Name = "algo - bridge"
-     Args = "-m prediction.pickem_bridge"
-     Desc = "PrizePicks capture bridge on 127.0.0.1:8788" },
+  # "algo - bridge" (prediction.pickem_bridge, port 8788) retired 2026-09-15 --
+  # superseded by BoardLive.Relay (phx/board_live), which the extension now
+  # dials into on the same port with zero JS changes. See
+  # phx/board_live's Docs tab ("BoardLive.Relay") for the full writeup.
   @{ Name = "algo - ui"
      Args = "-m prediction.pickem_ui --host $Bind --auth --url-base $TsUrl"
      Desc = "Slip monitor / ops UI, tailnet only" },

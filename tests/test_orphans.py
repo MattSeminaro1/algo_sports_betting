@@ -12,6 +12,12 @@ check_services probes PORTS, and a bound socket says nothing about WHO bound
 it. check_scheduled_tasks reads Last Result, which was describing a task that
 had correctly declined to start a second copy. The MISMATCH between them was
 the signal, and no check compared them.
+
+prediction.pickem_bridge itself was retired 2026-09-15 (superseded by
+BoardLive.Relay, see run/doctor.py's SUPERVISED_MODULES comment) -- the
+fixtures below use "algo - dashboards"/"run.dashboards" (still real,
+supervised, continuously-running) to exercise the SAME check_orphans logic
+this incident is why the check exists at all.
 """
 
 import csv
@@ -53,23 +59,24 @@ def system(monkeypatch):
 # ------------------------------------------------------------ the outage
 
 def test_a_task_that_is_idle_while_its_processes_run(system):
-    """The live failure, exactly as it presented."""
-    system([("algo - bridge", "Ready"), ("algo - ui", "Running")],
-           ["prediction.pickem_bridge", "prediction.pickem_bridge",
+    """The live failure, exactly as it presented (module renamed -- see the
+    module docstring -- the shape of the fault is what this locks in)."""
+    system([("algo - dashboards", "Ready"), ("algo - ui", "Running")],
+           ["run.dashboards", "run.dashboards",
             "prediction.pickem_ui"])
 
     c = doctor.check_orphans()
     assert c.status != doctor.OK
     assert "ORPHANED" in c.detail
-    assert "prediction.pickem_bridge" in c.detail
+    assert "run.dashboards" in c.detail
     assert "2 proc" in c.detail
-    assert "algo - bridge" in c.detail
+    assert "algo - dashboards" in c.detail
 
 
 def test_the_fix_hint_names_the_consequence(system):
     """A hint that only says "restart it" does not convey that this can stop
     every write in the system."""
-    system([("algo - bridge", "Ready")], ["prediction.pickem_bridge"])
+    system([("algo - dashboards", "Ready")], ["run.dashboards"])
     assert "write lock" in doctor.check_orphans().fix
 
 
@@ -80,7 +87,7 @@ def test_a_supervised_module_with_processes_is_healthy(system):
 
 def test_an_idle_task_with_no_processes_is_healthy(system):
     """A stopped service is check_services' business, not this check's."""
-    system([("algo - bridge", "Ready")], [])
+    system([("algo - dashboards", "Ready")], [])
     assert doctor.check_orphans().status == doctor.OK
 
 
@@ -96,8 +103,8 @@ def test_a_task_running_nothing_is_a_ghost(system):
 
 
 def test_both_directions_are_reported_together(system):
-    system([("algo - bridge", "Ready"), ("algo - ui", "Running")],
-           ["prediction.pickem_bridge"])
+    system([("algo - dashboards", "Ready"), ("algo - ui", "Running")],
+           ["run.dashboards"])
     d = doctor.check_orphans().detail
     assert "ORPHANED" in d and "GHOST" in d
 
@@ -115,7 +122,7 @@ def test_only_continuous_modules_are_supervised():
     """A BATCH job is expected to have no process almost all the time, so its
     absence says nothing and would be a permanent false ghost."""
     for module in doctor.SUPERVISED_MODULES:
-        assert module in ("prediction.pickem_bridge", "prediction.pickem_ui",
+        assert module in ("prediction.pickem_ui",
                           "run.explore", "run.dashboards", "run.stream")
     assert "batch_pickem.daily" not in doctor.SUPERVISED_MODULES
     assert "run.sample_metrics" not in doctor.SUPERVISED_MODULES

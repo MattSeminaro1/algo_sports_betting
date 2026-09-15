@@ -6,13 +6,21 @@ book feed instead of paid polling.
 Start it with:
 
 ```
-python -m prediction.pickem_bridge      # capture,  port 8788
-python -m prediction.pickem_ui          # monitor,  port 8789
+cd phx/board_live && mix phx.server        # capture,  port 8788 (BoardLive.Relay)
+python -m prediction.pickem_ui             # monitor,  port 8789
 ```
 
 then open <http://127.0.0.1:8789>. **Run the UI from the repo root** — starting
 it from another directory is what produced a misleading "no ParlayAPI key"
 error, since the config path is resolved relative to the module, not the CWD.
+
+**Capture moved to Elixir 2026-09-15.** `prediction/pickem_bridge.py` (the
+WebSocket server the extension used to dial into) is retired; `BoardLive.Relay`
+(phx/board_live) listens on the same `ws://127.0.0.1:8788` now, and
+`prediction/pickem_extension`'s hook.js/relay.js needed zero changes to keep
+working. See phx/board_live's Docs tab ("BoardLive.Relay" section) for exactly
+what's a faithful port versus a disclosed, accepted gap (notably: it does not
+capture `entry_legs`, which the old bridge did).
 
 ## Reaching it from a phone
 
@@ -31,7 +39,7 @@ It persists in `data/.ui_token`, so a restart does not mean re-scanning;
 `--rotate-token` invalidates every paired device. `--no-auth` exists and says
 what it costs.
 
-The bridge on 8788 stays on loopback: the extension runs on this machine, so it
+The relay on 8788 stays on loopback: the extension runs on this machine, so it
 never needs to be exposed.
 
 This is one bearer token over plain HTTP. It stops a housemate, a guest and a
@@ -51,15 +59,21 @@ a port.
          reads the slip off the screen                |
               |                                       |
               v ws://127.0.0.1:8788                   |
-         pickem_bridge.py                             |
+         BoardLive.Relay (Elixir)                     |
            writes slip_latest.json                    |
-           writes board_live.jsonl                    |
+           writes board.db (board+account+entries)    |
               |                                       |
               v (file)                                v (in-process thread)
          pickem_ui.py  :8789 ---------------- parlay_ws.py producer
            worker reprices every 3s            -> in-memory quote store
            browser polls /api/slip every 1s
 ```
+
+(`board.db` replaced the old `board_live.jsonl` the bridge used to also
+write -- `prediction/pickem_slip.py`'s `_use_store()` already preferred the
+SQLite store over that file whenever it had rows, well before the capture
+side moved to Elixir, so pricing was never actually depending on the file
+that stopped being written.)
 
 ---
 
@@ -96,17 +110,40 @@ reach the relay through an isolated-world global rather than `postMessage`,
 which crosses worlds and would broadcast everything read off the page straight
 back into it.
 
-### `pickem_bridge.py` — capture (port 8788)
+### `BoardLive.Relay` — capture (port 8788)
 
-The extension dials in (a browser cannot accept inbound connections). The
-bridge:
+The extension dials in (a browser cannot accept inbound connections). Was
+`prediction/pickem_bridge.py` until 2026-09-15; now `phx/board_live`'s
+`BoardLive.Relay`, listening on the identical address, receiving the
+identical frame shapes. It:
 
 * writes `data/pickem_slips/slip_latest.json` — the slip currently on screen
-* writes `data/pickem_live/board_live.jsonl` — the live board, flattened from
-  the `/projections` calls the page makes anyway. This is how a leg added
-  *after* the 17:00 scrape still resolves.
+* writes `data/board.db`'s `board`/`account_snapshots`/`entries` tables --
+  the live board and account state, flattened from the `/projections` and
+  `/users/current`/`/v1/entries` calls the page makes anyway. This is how a
+  leg added *after* the 17:00 scrape still resolves.
 * appends raw frames for schema work, with bulk payloads stubbed out and a
   64MB per-run budget (an earlier unbounded version filled the disk)
+
+**Not carried over, and this one does NOT self-heal:** `entry_legs` (needs
+the same JSON:API `included` resolution the old bridge did for placed-entry
+legs) goes permanently empty for any entry captured from 2026-09-15 on.
+Nothing else fills it in -- `pp_account.py`'s own daily batch explicitly
+can't (`_entries_pages` returns only `data`, not `included`; the bridge was
+the only path that ever saw legs), and `shared/payoutaudit.py` reads
+`entry_legs` for its same-team-aware payout audit, so that audit's coverage
+quietly stops growing past this date.
+
+Two other gaps look similar but are NOT permanent -- both self-heal within
+about a day through mechanisms that have nothing to do with the bridge or
+relay: `player_id`/`game_id` via the next scheduled board scrape
+(re-resolves identity, re-upserts), and `transactions` via `pp_account.py`'s
+own daily `backfill_transactions()` ledger walk, which independently calls
+`accountstore.record_transactions()` regardless of what captured the
+account live -- `shared/behavior.py` and `shared/perfstats.py`, both real
+readers of `transactions`, just see data up to a day later than they would
+have with the bridge's real-time capture, not a loss. See phx/board_live's
+Docs tab for the complete, disclosed list.
 
 ### `pickem_ui.py` — pricing and display (port 8789)
 

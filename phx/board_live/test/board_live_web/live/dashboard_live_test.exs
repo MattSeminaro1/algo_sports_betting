@@ -484,6 +484,16 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     # session's CLAUDE.md rule now requires checking BOTH.
     assert html =~ "identity.py"
     assert html =~ "COALESCE"
+    # entry_legs vs. transactions -- found during a repo cleanup pass that
+    # entry_legs is a real, permanent gap (shared/payoutaudit.py reads it,
+    # nothing backfills it) while transactions is not (pp_account.py's own
+    # daily ledger walk independently fills it). Regression guard so this
+    # distinction can't collapse back into "neither is read" the way it was
+    # first (incorrectly) written.
+    assert html =~ "Not safe to skip, disclosed anyway"
+    assert html =~ "shared/payoutaudit.py"
+    assert html =~ "NOT a real gap"
+    assert html =~ "backfill_transactions/3"
     # The legend explaining every box/color -- added after the user asked
     # what the diagram's boxes were, since the diagram alone (even
     # accurate) doesn't explain itself to someone who didn't build it.

@@ -2767,7 +2767,6 @@ def main() -> None:
                      name="quote-flush").start()
     with Server((args.host, args.port), Handler) as srv:
         print(lanauth.banner(args.port, args.host, AUTH))
-        print("keep `python -m prediction.pickem_bridge` running alongside this.")
         print("Ctrl-C to stop.")
         try:
             srv.serve_forever()

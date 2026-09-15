@@ -2,7 +2,8 @@
 
 Three things were being called "the stream" and they are not the same:
 
-  pickem_bridge   captures PrizePicks traffic into accountstore
+  BoardLive.Relay captures PrizePicks traffic into accountstore (Elixir,
+                  phx/board_live -- was pickem_bridge until 2026-09-15)
   the event log   kalshi_weather / nws / parlayapi, hive-partitioned JSONL
   `quotes`        written by an ON-DEMAND odds fetch in the UI -- not a
                   stream at all
