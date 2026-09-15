@@ -3,17 +3,22 @@ defmodule BoardLive.Board do
   Holds the current PrizePicks board in memory, indexed by BoardLive.Names'
   name_key for BoardLive.Matcher to look up against live quotes.
 
-  Reads data/board_latest.jsonl -- the same file both the scheduled headed-
-  Chrome scrape and the (not-yet-wired-in-Elixir) browser extension relay
-  write to. Read-only, same principle as BoardLive.Replay: this doesn't
-  scrape or drive a browser itself, it reads what Python's board capture
-  already wrote down. 30MB and finite (unlike the multi-GB, ever-growing
-  ParlayAPI event log), so this reads the WHOLE file rather than a bounded
-  prefix -- there's no reason to see only part of today's board.
+  Reads data/board_latest.jsonl -- written solely by
+  batch_pickem/scrape.py's scheduled headed-Chrome scrape. The browser
+  extension's own live captures go somewhere else entirely
+  (data/board.db, via shared/boardstore.py's upsert/2 -- see
+  BoardLive.Relay, which reads the same extension traffic but doesn't
+  write board.db yet either), not this file -- an earlier version of
+  this comment said both wrote here, which was never accurate. Read-only,
+  same principle as BoardLive.Replay: this doesn't scrape or drive a
+  browser itself, it reads what Python's board capture already wrote
+  down. 30MB and finite (unlike the multi-GB, ever-growing ParlayAPI
+  event log), so this reads the WHOLE file rather than a bounded prefix
+  -- there's no reason to see only part of today's board.
 
   Reloads every @reload_interval_ms for the same reason Replay does: the
-  file keeps getting rewritten (scrape runs, extension captures while a tab
-  is open) and a snapshot taken once at boot would go stale silently.
+  scheduled scrape rewrites this file periodically, and a snapshot taken
+  once at boot would go stale silently.
   """
   use GenServer
   require Logger
