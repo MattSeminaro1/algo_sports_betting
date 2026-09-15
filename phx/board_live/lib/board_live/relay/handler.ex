@@ -11,22 +11,29 @@ defmodule BoardLive.Relay.Handler do
 
   Ported here, faithfully: raw capture (bounded per-body and per-run,
   same limits as Python), slip snapshot capture (the fixed slip_latest.json
-  path prediction.price_slip.py reads), and the same kind/heartbeat
-  counters BoardLive.Relay.Stats exposes to the Control tab.
+  path prediction.price_slip.py reads), the same kind/heartbeat counters
+  BoardLive.Relay.Stats exposes to the Control tab, AND (as of the second
+  pass) board upserts into data/board.db's `board` table plus
+  account_snapshots/entries writes -- see BoardLive.Relay.Store's
+  moduledoc for exactly what those do and don't populate (identity.py's
+  player/game resolution and several accountstore.py columns are
+  deliberately not ported; see there for why each one specifically is
+  safe to skip).
 
-  NOT ported here (see the moduledoc on BoardLive.Relay for the honest
-  reason): board upserts into board.db (needs shared/identity.py's
-  player/game resolver, 825 lines, a project of its own) and account/
-  entry/transaction capture (needs shared/accountstore.py, 1293 lines).
-  Both endpoints are still recognized and counted (api_frames), just not
-  parsed or written anywhere yet -- board.db and the account tables stay
-  exclusively Python's to write until that follow-on work exists.
+  Still NOT ported: the whole transactions table (no current reader on
+  the Elixir side) and entry_legs (needs the same JSON:API `included`
+  resolution accountstore.record_legs/2 does, for a table nothing here
+  reads yet either).
   """
   @behaviour WebSock
 
   require Logger
 
+  alias BoardLive.Relay.{BoardProjections, Store}
+
   @api_hosts ~w(api.prizepicks.com api.prizepicks.net prizepicks.com/api)
+  @account_url "/users/current"
+  @entries_url "/v1/entries"
   @capture_body_max 256 * 1024
   @capture_budget 64 * 1024 * 1024
 
@@ -135,17 +142,60 @@ defmodule BoardLive.Relay.Handler do
 
   defp maybe_handle_heartbeat(state, _frame, _kind), do: state
 
-  # -- API frame recognition (board/account) -- counted, not yet parsed;
-  # see the moduledoc for why board.db and account writes stay Python --
+  # -- API frame recognition + board/account writes --
+  #
+  # Frame shape: {"url": "...", "data": "<the response body, as a STRING>"}
+  # -- hook.js hands the body over unparsed, so every branch below does its
+  # own json.loads-equivalent on frame["data"], separate from the outer
+  # frame decode that already happened in handle_in/2. Never let a bad
+  # body (a truncated capture, a non-JSON error page) crash the
+  # connection -- same "capture first, never gate on interpreting it"
+  # principle pickem_bridge.py itself follows.
 
   defp maybe_handle_api(state, frame) do
     url = to_string(Map.get(frame, "url") || "")
 
     if url != "" and Enum.any?(@api_hosts, &String.contains?(url, &1)) do
       BoardLive.Relay.Stats.api_frame_received()
+      route_api_frame(url, Map.get(frame, "data"))
     end
 
     state
+  end
+
+  defp route_api_frame(url, body) when is_binary(body) do
+    cond do
+      String.contains?(url, "/projections") -> store_board(body)
+      String.contains?(url, @account_url) -> store_account(body)
+      String.contains?(url, @entries_url) -> store_entries(body)
+      true -> :ok
+    end
+  rescue
+    e -> Logger.warning("BoardLive.Relay: API frame handling failed (#{Exception.message(e)})")
+  end
+
+  defp route_api_frame(_url, _body), do: :ok
+
+  defp store_board(body) do
+    with {:ok, doc} <- JSON.decode(body) do
+      rows = BoardProjections.rows(doc)
+
+      if rows != [] do
+        Store.upsert_board_rows(board_db_path(), rows, "live")
+      end
+    end
+  end
+
+  defp store_account(body) do
+    with {:ok, %{"data" => %{"attributes" => attrs}}} when is_map(attrs) <- JSON.decode(body) do
+      Store.record_account(board_db_path(), attrs)
+    end
+  end
+
+  defp store_entries(body) do
+    with {:ok, %{"data" => data}} when is_list(data) <- JSON.decode(body) do
+      Store.record_entries(board_db_path(), data)
+    end
   end
 
   # -- raw capture: every frame, big bodies stubbed out, budget-capped --
@@ -201,4 +251,5 @@ defmodule BoardLive.Relay.Handler do
   defp repo_root, do: Application.get_env(:board_live, :repo_root, ".")
   defp capture_dir, do: Path.join(repo_root(), "data/pickem_capture")
   defp slip_dir, do: Path.join(repo_root(), "data/pickem_slips")
+  defp board_db_path, do: Path.join(repo_root(), "data/board.db")
 end

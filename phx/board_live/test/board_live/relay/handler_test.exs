@@ -20,6 +20,7 @@ defmodule BoardLive.Relay.HandlerTest do
     File.mkdir_p!(tmp)
     original_root = Application.get_env(:board_live, :repo_root)
     Application.put_env(:board_live, :repo_root, tmp)
+    db_path = create_scratch_board_db(tmp)
 
     {:ok, stats_pid} = BoardLive.Relay.Stats.start_link([])
     port = 20_000 + :erlang.phash2(self(), 5000)
@@ -48,7 +49,48 @@ defmodule BoardLive.Relay.HandlerTest do
       end
     end)
 
-    %{tmp: tmp, port: port}
+    %{tmp: tmp, port: port, db_path: db_path}
+  end
+
+  defp create_scratch_board_db(tmp) do
+    dir = Path.join(tmp, "data")
+    File.mkdir_p!(dir)
+    db_path = Path.join(dir, "board.db")
+    {:ok, conn} = Exqlite.Sqlite3.open(db_path)
+
+    :ok =
+      Exqlite.Sqlite3.execute(conn, """
+      CREATE TABLE board(
+        projection_id TEXT PRIMARY KEY, player TEXT, player_key TEXT, team TEXT,
+        league TEXT, stat TEXT, stat_key TEXT, line REAL, tier TEXT, status TEXT,
+        start_time TEXT, is_promo INTEGER, source TEXT, updated REAL,
+        player_id TEXT, game_id TEXT, wager_sides TEXT, flash_line REAL
+      )
+      """)
+
+    :ok =
+      Exqlite.Sqlite3.execute(conn, """
+      CREATE TABLE account_snapshots(
+        ts REAL PRIMARY KEY, credit_cents INTEGER, withdrawable_cents INTEGER,
+        deposited_cents INTEGER, won_cents INTEGER, promo_cents INTEGER,
+        n_entries INTEGER, entries_won INTEGER
+      )
+      """)
+
+    :ok =
+      Exqlite.Sqlite3.execute(conn, """
+      CREATE TABLE entries(
+        entry_id TEXT PRIMARY KEY, code TEXT, result TEXT, game_mode TEXT, sport TEXT,
+        parlay_count INTEGER, amount_bet_cents INTEGER, amount_won_cents INTEGER,
+        amount_to_win_cents INTEGER, created_at TEXT, updated_at TEXT, settled INTEGER,
+        payout_ladder TEXT, pick_protection INTEGER, is_perfect_lineup INTEGER,
+        promo_tag INTEGER, first_settled_at TEXT, cashed_out_at TEXT, leg_ids TEXT,
+        source TEXT, raw TEXT, ingest_ts REAL, created_ts REAL
+      )
+      """)
+
+    Exqlite.Sqlite3.close(conn)
+    db_path
   end
 
   defp connect(port) do
@@ -196,5 +238,148 @@ defmodule BoardLive.Relay.HandlerTest do
     assert Map.get(stats.by_kind, "unparseable") == 1
 
     :gun.close(elem(conn, 0))
+  end
+
+  describe "board/account writes" do
+    test "a /projections frame upserts into board.db's board table", %{
+      port: port,
+      db_path: db_path
+    } do
+      conn = connect(port)
+
+      body =
+        JSON.encode!(%{
+          "data" => [
+            %{
+              "id" => "p1",
+              "attributes" => %{"line_score" => 0.5, "stat_type" => "Home Runs"},
+              "relationships" => %{
+                "new_player" => %{"data" => %{"type" => "new_player", "id" => "np1"}}
+              }
+            }
+          ],
+          "included" => [
+            %{
+              "type" => "new_player",
+              "id" => "np1",
+              "attributes" => %{"display_name" => "Aaron Judge", "team" => "NYY"}
+            }
+          ]
+        })
+
+      send_frame(conn, %{kind: "fetch", url: "https://api.prizepicks.com/projections", data: body})
+
+      wait_until(fn -> (BoardLive.Relay.Stats.stats() || %{api_frames: 0}).api_frames == 1 end)
+
+      wait_until(fn ->
+        BoardLive.Sqlite.query(db_path, "SELECT * FROM board", [], ~w(player)a) != []
+      end)
+
+      [row] =
+        BoardLive.Sqlite.query(
+          db_path,
+          "SELECT player, source FROM board",
+          [],
+          ~w(player source)a
+        )
+
+      assert row.player == "Aaron Judge"
+      assert row.source == "live"
+
+      :gun.close(elem(conn, 0))
+    end
+
+    test "a /users/current frame writes an account_snapshots row", %{port: port, db_path: db_path} do
+      conn = connect(port)
+
+      body =
+        JSON.encode!(%{
+          "data" => %{"attributes" => %{"credit" => 100.0, "number_of_entries" => 5}}
+        })
+
+      send_frame(conn, %{
+        kind: "fetch",
+        url: "https://api.prizepicks.com/users/current",
+        data: body
+      })
+
+      wait_until(fn -> (BoardLive.Relay.Stats.stats() || %{api_frames: 0}).api_frames == 1 end)
+
+      wait_until(fn ->
+        BoardLive.Sqlite.query(db_path, "SELECT * FROM account_snapshots", [], ~w(ts)a) != []
+      end)
+
+      [row] =
+        BoardLive.Sqlite.query(
+          db_path,
+          "SELECT credit_cents, n_entries FROM account_snapshots",
+          [],
+          ~w(credit_cents n_entries)a
+        )
+
+      assert row.credit_cents == 10000
+      assert row.n_entries == 5
+
+      :gun.close(elem(conn, 0))
+    end
+
+    test "a /v1/entries frame writes an entries row", %{port: port, db_path: db_path} do
+      conn = connect(port)
+
+      body =
+        JSON.encode!(%{
+          "data" => [
+            %{
+              "id" => "e1",
+              "attributes" => %{
+                "uuid" => "e1",
+                "result" => "won",
+                "amount_bet_cents" => 2000,
+                "amount_won_cents" => 6000
+              }
+            }
+          ]
+        })
+
+      send_frame(conn, %{kind: "fetch", url: "https://api.prizepicks.com/v1/entries", data: body})
+
+      wait_until(fn -> (BoardLive.Relay.Stats.stats() || %{api_frames: 0}).api_frames == 1 end)
+
+      wait_until(fn ->
+        BoardLive.Sqlite.query(db_path, "SELECT * FROM entries", [], ~w(entry_id)a) != []
+      end)
+
+      [row] =
+        BoardLive.Sqlite.query(
+          db_path,
+          "SELECT entry_id, result, settled FROM entries",
+          [],
+          ~w(entry_id result settled)a
+        )
+
+      assert row.entry_id == "e1"
+      assert row.result == "won"
+      assert row.settled == 1
+
+      :gun.close(elem(conn, 0))
+    end
+
+    test "a malformed API body doesn't crash the connection", %{port: port} do
+      conn = connect(port)
+
+      send_frame(conn, %{
+        kind: "fetch",
+        url: "https://api.prizepicks.com/projections",
+        data: "not json{{{"
+      })
+
+      wait_until(fn -> (BoardLive.Relay.Stats.stats() || %{api_frames: 0}).api_frames == 1 end)
+      # Still alive and responsive after the bad body -- a second, valid
+      # frame proves the connection wasn't killed by the failure above.
+      send_frame(conn, %{kind: "hook_installed"})
+      wait_until(fn -> (BoardLive.Relay.Stats.stats() || %{heartbeats: 0}).heartbeats >= 1 end)
+
+      :gun.close(elem(conn, 0))
+    end
   end
 end

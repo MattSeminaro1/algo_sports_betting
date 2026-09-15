@@ -759,9 +759,10 @@ defmodule BoardLiveWeb.DashboardLive do
             8791
           )} -- the SAME frame format prediction/pickem_extension/relay.js
           already sends, unchanged. Not the real bridge port (8788) yet:
-          this only does raw + slip capture so far (not board/account
-          writes), so <code>python -m prediction.pickem_bridge</code>
-          keeps running those until that follow-on work exists. See Docs.
+          board/account writes are built (into the same data/board.db
+          tables Python's bridge uses -- a labeled subset, see Docs), but
+          nothing is pointed at this port, so <code>python -m prediction.pickem_bridge</code>
+          keeps running the real, full-fidelity capture. See Docs for why.
         </p>
         <div :if={@relay_stats} class="flex flex-wrap gap-6 mb-3">
           <div>
@@ -778,7 +779,7 @@ defmodule BoardLiveWeb.DashboardLive do
           </div>
           <div>
             <div class="text-2xl font-mono">{@relay_stats.api_frames}</div>
-            <div class="text-xs text-gray-500">PrizePicks API frames seen (not yet parsed)</div>
+            <div class="text-xs text-gray-500">PrizePicks API frames seen (board/account parsed)</div>
           </div>
           <div>
             <div class="text-2xl font-mono">{format_bytes(@relay_stats.capture_bytes)}</div>
@@ -922,7 +923,7 @@ defmodule BoardLiveWeb.DashboardLive do
         viewBox="0 0 820 700"
         class="w-full h-auto"
         role="img"
-        aria-label="Pipeline diagram: ParlayAPI and PrizePicks feed BoardLive.Matcher via board:ticks, which emits board:matched to the LiveView UI and BoardLive.Archive. The PrizePicks browser extension separately feeds either the active Python pickem_bridge.py or the built-but-idle BoardLive.Relay."
+        aria-label="Pipeline diagram: ParlayAPI and PrizePicks feed BoardLive.Matcher via board:ticks, which emits board:matched to the LiveView UI and BoardLive.Archive. The PrizePicks browser extension separately feeds either the active Python pickem_bridge.py or the built-but-idle BoardLive.Relay, which now also writes board.db and the account tables, minus identity resolution and a few entries columns."
       >
         <defs>
           <marker
@@ -1052,7 +1053,7 @@ defmodule BoardLiveWeb.DashboardLive do
             built, idle on :8791
           </text>
           <text x="685" y="488" text-anchor="middle" font-size="9" fill="#6b7280">
-            raw+slip capture only
+            board+account writes built
           </text>
         </g>
 
@@ -1226,12 +1227,13 @@ defmodule BoardLiveWeb.DashboardLive do
         otherwise have needed fixing twice.
       </p>
       <p>
-        <code>BoardLive.Relay</code> (its own section below) is a SEPARATE thing from any of this: it
-        receives the same extension traffic pickem_bridge.py does, on a
-        different port, but doesn't write board.db itself yet -- only raw
-        + slip capture so far. It's not a second writer competing with
-        pickem_bridge.py; today it does nothing this paragraph depends on
-        at all.
+        <code>BoardLive.Relay</code> (its own section below) CAN also write board.db now
+        -- it receives the same extension traffic pickem_bridge.py does,
+        on a different port, and can upsert into the same `board` table
+        this paragraph is about. It's not a second writer competing with
+        pickem_bridge.py today, though: nothing is pointed at its port,
+        so in practice it writes nothing right now. See its section for
+        why that switch hasn't been flipped.
       </p>
       <p>
         BoardLive.Names (name matching) and BoardLive.Devig (vig removal)
@@ -1507,7 +1509,7 @@ defmodule BoardLiveWeb.DashboardLive do
       </p>
 
       <h2 class="text-lg font-semibold">
-        BoardLive.Relay: the extension's receiver, half-ported
+        BoardLive.Relay: the extension's receiver, now most of the way ported
       </h2>
       <p>
         <code>prediction/pickem_extension</code> (hook.js/relay.js) is already
@@ -1526,47 +1528,92 @@ defmodule BoardLiveWeb.DashboardLive do
         connection, upgraded by <code>BoardLive.Relay.Plug</code>
         on its own
         Bandit listener) receives the exact same frame shapes relay.js
-        already sends and faithfully replicates two of
-        pickem_bridge.py's three stated jobs: raw capture (bounded per-body
-        and per-run, same 256KB/64MB limits) and slip capture (the fixed <code>slip_latest.json</code>
+        already sends and now replicates all three of pickem_bridge.py's
+        stated jobs: raw capture (bounded per-body and per-run, same
+        256KB/64MB limits), slip capture (the fixed <code>slip_latest.json</code>
         path <code>prediction/price_slip.py</code>
-        reads). <code>BoardLive.Relay.Stats</code>
-        gives the Control tab live
-        counters the same way every other GenServer here does.
+        reads), and -- as of the second
+        pass -- board upserts into <code>data/board.db</code>'s <code>board</code>
+        table plus <code>account_snapshots</code>/<code>entries</code>
+        writes. <code>BoardLive.Relay.Stats</code>
+        gives the Control tab live counters
+        the same way every other GenServer here does.
       </p>
       <p>
-        <strong>NOT ported, honestly:</strong>
-        the bridge's third job -- board and account/entry/transaction
-        capture into <code>data/board.db</code>
-        -- needs <code>shared/identity.py</code>
-        (825 lines: two-pass player/game
-        crosswalk resolution that explicitly REFUSES to guess an ambiguous
-        identity) and <code>shared/accountstore.py</code>
-        (1293 lines: balance
-        snapshots, entry legs, ledger-shaped transaction detection). Both
-        are real, careful, financially-adjacent logic -- rushing a port of
-        either into an unattended pass would risk writing subtly wrong
-        rows into the same database <code>pickem_ui.py</code>'s
-        overlay and <code>accountstore.py</code>'s
-        real settlement math depend on, with no
-        easy way to notice until something downstream is already wrong.
-        That's a deliberate, separate, future body of work -- not started
-        here.
+        <strong>The board/account writes are a labeled SUBSET, not a full
+        port -- here's exactly what's missing and why each part is safe
+        to skip:</strong>
+      </p>
+      <ul class="list-disc pl-5">
+        <li>
+          <code>shared/identity.py</code>'s
+          player/game resolution (825 lines,
+          two-pass crosswalk that explicitly REFUSES to guess an ambiguous
+          identity) is NOT run -- board rows are written with <code>player_id</code>/<code>game_id</code>
+          left nil. This isn't a shortfall: <code>boardstore.upsert/3</code>'s
+          own comment calls that resolution "an
+          enrichment, not a gate" (a resolver fault there never costs a
+          board row in Python either), and BoardLive.Board never reads
+          those two columns at all -- it matches purely on
+          BoardLive.Names.name_key, independent of identity.py entirely.
+          COALESCE semantics on every upsert mean a row Python's own
+          bridge already resolved in full is never regressed to nil by a
+          later Elixir write of the same projection_id.
+        </li>
+        <li>
+          Several <code>entries</code>
+          columns -- <code>payout_ladder</code>, <code>pick_protection</code>, <code>is_perfect_lineup</code>, <code>promo_tag</code>, <code>first_settled_at</code>, <code>cashed_out_at</code>, <code>leg_ids</code>, <code>raw</code>,
+          <code>code</code>
+          -- real business logic <code>shared/accountstore.py</code>'s
+          own read side (<code>performance/1</code>, <code>pnl/1</code>
+          --
+          neither ported) depends on getting right, and <code>BoardLive.Performance</code>'s
+          own <code>recent_entries/1</code>
+          doesn't read any of them. Left nil, COALESCE-preserved on every
+          UPDATE the same way.
+        </li>
+        <li>
+          The <code>entry_legs</code>
+          table (needs the same JSON:API <code>included</code>
+          resolution <code>accountstore.record_legs/2</code>
+          does) and the whole <code>transactions</code>
+          table (its own
+          vocabulary system -- <code>classify/1</code>, <code>sign_disagrees/2</code>
+          -- built from 185 captured rows, not guessed). Neither is read
+          by anything on the Elixir side yet.
+        </li>
+      </ul>
+      <p>
+        Every INSERT that IS written uses the exact same column list and <code>ON CONFLICT</code>
+        semantics as its Python counterpart
+        (<code>boardstore.upsert/3</code>, <code>accountstore.record_account/1</code>, <code>accountstore.record_entries/2</code>) -- not a simplified SQL
+        shape, only a subset of the VALUES supplied -- so a row this
+        writes is bit-for-bit compatible with one Python would have
+        written, and safe to interleave with Python's own writes to the
+        same tables. Verified against a real write-then-read-back, not
+        just asserted: <code>BoardLive.Relay.Store</code>'s
+        own tests include writing a Python-shaped row with real <code>player_id</code>/<code>payout_ladder</code>
+        values, then upserting
+        over it from Elixir, then confirming those values survived.
       </p>
       <p>
-        <strong>This is why BoardLive.Relay listens on a DIFFERENT port
-        (8791, not the real 8788) by default.</strong> Cutting the real port
-        over today would mean board.db and the account tables stop
-        updating from the live extension capture entirely, silently,
-        the moment <code>python -m prediction.pickem_bridge</code> is
-        stopped -- a real regression nobody asked for. relay.js and
-        hook.js need zero changes either way (nothing about the frame
-        format changed); pointing the extension at BoardLive.Relay instead
-        is one settings change away
-        (<code>:board_live, :relay_port, 8788</code>) once the board/account
-        side is ported too, or if raw+slip capture alone is ever wanted on
-        its own. Until then, <code>pickem_bridge.py</code> keeps running on
-        8788 and BoardLive.Relay idles on 8791 with nothing pointed at it.
+        <strong>This is why BoardLive.Relay still listens on a DIFFERENT
+        port (8791, not the real 8788) by default.</strong>
+        Even with board/account writes now built, cutting the real port
+        over is a deliberate decision this Docs tab doesn't make for you:
+        it would mean every future entry settles with <code>payout_ladder</code>/<code>pick_protection</code>/<code>promo_tag</code>
+        permanently nil (Python's bridge no longer running to fill them
+        in), and every board row's <code>player_id</code>/<code>game_id</code>
+        stays nil forever rather than the gap closing once identity.py
+        exists. Those are real regressions against today's full-fidelity
+        Python writes, not neutral ones -- so <code>pickem_bridge.py</code>
+        keeps running on 8788, and BoardLive.Relay keeps idling on 8791
+        with nothing pointed at it, until a human decides the subset
+        above is enough (or ports the rest first). relay.js and hook.js
+        need zero changes either way; pointing the extension at
+        BoardLive.Relay instead is one config change
+        (<code>:board_live, :relay_port, 8788</code>), not a code change,
+        whenever that decision gets made.
       </p>
 
       <h2 class="text-lg font-semibold">What stays Python, on purpose</h2>
@@ -1587,9 +1634,10 @@ defmodule BoardLiveWeb.DashboardLive do
           on an unverified first attempt.
         </li>
         <li>
-          <code>shared/identity.py</code>
-          and <code>shared/accountstore.py</code>
-          -- see BoardLive.Relay above.
+          <code>shared/identity.py</code>, the <code>entries</code>/<code>entry_legs</code>
+          columns accountstore.py's real settlement math depends on, and
+          the whole <code>transactions</code>
+          table -- see BoardLive.Relay above.
         </li>
         <li>
           <code>coverage_audit.py</code> isn't a data pipeline stage at all -- it

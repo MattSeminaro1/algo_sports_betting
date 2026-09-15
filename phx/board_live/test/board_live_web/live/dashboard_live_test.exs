@@ -474,7 +474,13 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     # added without a matching diagram update.
     assert html =~ "pickem_bridge.py"
     assert html =~ "built, idle on :8791"
+    assert html =~ "board+account writes built"
     assert html =~ "db preferred when populated"
+    # The board/account write scope itself, not just that Relay exists --
+    # regression guard for the same class of drift as the diagram: this
+    # session's CLAUDE.md rule now requires checking BOTH.
+    assert html =~ "identity.py"
+    assert html =~ "COALESCE"
     assert html =~ "Possible parlays: real payout math, not real correlation"
     assert html =~ "BoardLive.ParlayBuilder"
     assert html =~ "Performance: raw rows, real database, no new collection"
