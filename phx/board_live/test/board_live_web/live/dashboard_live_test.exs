@@ -474,6 +474,7 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     # added without a matching diagram update.
     assert html =~ "pickem_bridge.py"
     assert html =~ "built, idle on :8791"
+    assert html =~ "db preferred when populated"
     assert html =~ "Possible parlays: real payout math, not real correlation"
     assert html =~ "BoardLive.ParlayBuilder"
     assert html =~ "Performance: raw rows, real database, no new collection"

@@ -23,15 +23,21 @@ defmodule BoardLive.Performance do
   WAL mode (shared/db.py opens board.db in WAL) is what makes reading this
   safely from a second process, concurrently with Python's own writer, a
   supported thing to do at all -- not a workaround.
+
+  The actual query mechanics (open/prepare/bind/fetch, and the connection-
+  lifecycle care that takes) live in BoardLive.Sqlite, shared with
+  BoardLive.Board -- this module is just the two queries and their column
+  shapes.
   """
-  require Logger
+  alias BoardLive.Sqlite
 
   @snapshot_columns ~w(ts credit_cents withdrawable_cents deposited_cents won_cents promo_cents n_entries entries_won)a
   @entry_columns ~w(entry_id result game_mode sport parlay_count amount_bet_cents amount_won_cents created_at settled)a
 
   @doc "Most recent `limit` account balance snapshots, newest first."
   def recent_snapshots(limit \\ 30) do
-    query(
+    Sqlite.query(
+      db_path(),
       """
       SELECT ts, credit_cents, withdrawable_cents, deposited_cents, won_cents,
              promo_cents, n_entries, entries_won
@@ -44,7 +50,8 @@ defmodule BoardLive.Performance do
 
   @doc "Most recently created entries, newest first."
   def recent_entries(limit \\ 30) do
-    query(
+    Sqlite.query(
+      db_path(),
       """
       SELECT entry_id, result, game_mode, sport, parlay_count, amount_bet_cents,
              amount_won_cents, created_at, settled
@@ -55,41 +62,8 @@ defmodule BoardLive.Performance do
     )
   end
 
-  defp query(sql, args, columns) do
-    with {:ok, path} <- db_path(),
-         {:ok, conn} <- Exqlite.Sqlite3.open(path, mode: :readonly) do
-      # Found on review: the previous single with-chain closed conn only
-      # on the success path. A failure at prepare/bind/fetch_all (a schema
-      # mismatch, a locked file, any transient error) skipped straight to
-      # the outer `else` and left that connection open forever -- a real
-      # handle leak on every failed query, not just an unlikely edge case,
-      # since query/3 runs on every mount and 1s Control-tab poll. try/after
-      # guarantees the close runs whichever way the inner with-chain ends.
-      try do
-        with {:ok, stmt} <- Exqlite.Sqlite3.prepare(conn, sql),
-             :ok <- Exqlite.Sqlite3.bind(stmt, args),
-             {:ok, rows} <- Exqlite.Sqlite3.fetch_all(conn, stmt) do
-          Enum.map(rows, &row_to_map(&1, columns))
-        else
-          _ -> []
-        end
-      after
-        Exqlite.Sqlite3.close(conn)
-      end
-    else
-      _ -> []
-    end
-  rescue
-    e ->
-      Logger.warning("BoardLive.Performance: query failed (#{Exception.message(e)})")
-      []
-  end
-
-  defp row_to_map(row, columns), do: columns |> Enum.zip(row) |> Map.new()
-
   defp db_path do
     root = Application.get_env(:board_live, :repo_root, ".")
-    path = Path.join(root, "data/board.db")
-    if File.exists?(path), do: {:ok, path}, else: :error
+    Path.join(root, "data/board.db")
   end
 end

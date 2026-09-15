@@ -3,29 +3,52 @@ defmodule BoardLive.Board do
   Holds the current PrizePicks board in memory, indexed by BoardLive.Names'
   name_key for BoardLive.Matcher to look up against live quotes.
 
-  Reads data/board_latest.jsonl -- written solely by
-  batch_pickem/scrape.py's scheduled headed-Chrome scrape. The browser
-  extension's own live captures go somewhere else entirely
-  (data/board.db, via shared/boardstore.py's upsert/2 -- see
-  BoardLive.Relay, which reads the same extension traffic but doesn't
-  write board.db yet either), not this file -- an earlier version of
-  this comment said both wrote here, which was never accurate. Read-only,
-  same principle as BoardLive.Replay: this doesn't scrape or drive a
-  browser itself, it reads what Python's board capture already wrote
-  down. 30MB and finite (unlike the multi-GB, ever-growing ParlayAPI
-  event log), so this reads the WHOLE file rather than a bounded prefix
-  -- there's no reason to see only part of today's board.
+  TWO SOURCES NOW, PREFERRED IN ORDER:
 
-  Reloads every @reload_interval_ms for the same reason Replay does: the
-  scheduled scrape rewrites this file periodically, and a snapshot taken
-  once at boot would go stale silently.
+  1. data/board.db's `board` table (shared/boardstore.py), when it has
+     any rows. This is the SAME table batch_pickem/scrape.py's own
+     upsert(rows, source: "scrape") writes into AND the one
+     prediction/pickem_bridge.py's live extension capture writes into
+     (upsert(rows, source: "live")) -- one row per PrizePicks
+     projection_id, live rows naturally overwriting scraped ones since
+     they're written later. Reading this instead of the plain scrape file
+     costs nothing (same scheduled scrape already keeps it populated) and
+     gains real intraday freshness whenever the extension has been open,
+     entirely for free: no BoardLive.Relay work needed, since Python's
+     bridge is already the one keeping it current today.
+  2. data/board_latest.jsonl, written solely by the scheduled scrape,
+     as a fallback for whenever board.db doesn't exist yet or a read
+     against it fails for any reason (matching BoardLive.Sqlite's own
+     "never raise, return no rows" contract) -- this is the only source
+     that existed before board.db reading was added here, so it's the
+     safety net, not a second live source competing with the first.
+
+  Prefers whichever ACTUALLY HAS ROWS rather than something more clever
+  (an explicit freshness comparison, say): board.db is a strict superset
+  of what board_latest.jsonl has by construction (see above), so "has any
+  rows at all" already means "board.db is populated and current," and
+  falling through only when it genuinely has nothing keeps the two
+  sources from needing to agree on what "fresher" means.
+
+  scrape.py also runs shared/boardstore.py's own prune() right after
+  every scrape (DELETE WHERE updated < 36h ago), so board.db's `board`
+  table doesn't accumulate stale rows unboundedly the way an upsert-only
+  table otherwise would.
+
+  Read-only either way, same principle as BoardLive.Replay: this doesn't
+  scrape or drive a browser itself, it reads what Python's board capture
+  already wrote down. Reloads every @reload_interval_ms for the same
+  reason Replay does: both sources keep getting rewritten, and a snapshot
+  taken once at boot would go stale silently.
   """
   use GenServer
   require Logger
 
-  alias BoardLive.Names
+  alias BoardLive.{Names, Sqlite}
 
   @reload_interval_ms 5 * 60 * 1000
+
+  @db_columns ~w(player team league stat line tier is_promo flash_line)a
 
   def start_link(_opts), do: GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
 
@@ -78,12 +101,33 @@ defmodule BoardLive.Board do
     %{state | loaded_players: map_size(index)}
   end
 
-  defp board_path do
-    root = Application.get_env(:board_live, :repo_root, ".")
-    Path.join(root, "data/board_latest.jsonl")
+  defp repo_root, do: Application.get_env(:board_live, :repo_root, ".")
+  defp board_path, do: Path.join(repo_root(), "data/board_latest.jsonl")
+  defp db_path, do: Path.join(repo_root(), "data/board.db")
+
+  defp load_index, do: prefer(load_from_db(), load_from_jsonl())
+
+  @doc false
+  # Public and pure, split out from load_index/0 specifically so the
+  # preference rule (board.db whenever it has anything, jsonl only as a
+  # fallback) is testable with two fixture maps -- no file, no database,
+  # no touching the real, shared, always-running BoardLive.Board process
+  # to prove it.
+  def prefer(db_index, jsonl_index) do
+    if map_size(db_index) > 0, do: db_index, else: jsonl_index
   end
 
-  defp load_index do
+  defp load_from_db do
+    db_path()
+    |> Sqlite.query(
+      "SELECT player, team, league, stat, line, tier, is_promo, flash_line FROM board",
+      [],
+      @db_columns
+    )
+    |> index_db_rows()
+  end
+
+  defp load_from_jsonl do
     path = board_path()
 
     if File.exists?(path) do
@@ -98,7 +142,7 @@ defmodule BoardLive.Board do
     end
   rescue
     e ->
-      Logger.warning("BoardLive.Board: could not read board (#{Exception.message(e)})")
+      Logger.warning("BoardLive.Board: could not read #{board_path()} (#{Exception.message(e)})")
       %{}
   end
 
@@ -136,6 +180,47 @@ defmodule BoardLive.Board do
       line_score: row["line_score"] * 1.0,
       tier: row["tier"] || "standard",
       is_discounted: !!row["is_discounted"]
+    }
+  end
+
+  @doc false
+  # Public and pure for the same reason index_rows/1 is -- board.db rows
+  # (BoardLive.Sqlite's atom-keyed maps) have a different shape than the
+  # JSONL's string-keyed ones, so this is a distinct function rather than
+  # a branch inside row_summary/1, but produces the identical output
+  # shape BoardLive.Matcher and BoardLive.Board.rows_for/1 already expect
+  # -- callers never need to know which source a row came from.
+  def index_db_rows(db_rows) do
+    db_rows
+    |> Enum.filter(&valid_db_row?/1)
+    |> Enum.group_by(&Names.name_key(&1.player), &db_row_summary/1)
+  end
+
+  # Map.get, not dot access -- index_db_rows/1 is public, and a caller
+  # (a test fixture, a future partial-column query) supplying a map
+  # missing one of these keys entirely should filter the row out the same
+  # way a nil value already does, not raise. Same reasoning valid_row?/1
+  # already applies to the JSONL side's bracket access.
+  defp valid_db_row?(row) do
+    is_binary(Map.get(row, :player)) and is_binary(Map.get(row, :stat)) and
+      is_number(Map.get(row, :line))
+  end
+
+  defp db_row_summary(row) do
+    %{
+      player: row.player,
+      player_team: Map.get(row, :team),
+      league: Map.get(row, :league),
+      stat_type: row.stat,
+      line_score: row.line * 1.0,
+      tier: Map.get(row, :tier) || "standard",
+      # parse.py's own definition on the scrape side: a flash sale line
+      # counts as a discount even when the raw is_promo flag doesn't --
+      # board.db carries both as separate columns (is_promo, flash_line),
+      # so this reconstructs the same boolean board_latest.jsonl already
+      # computes as is_discounted, rather than treating is_promo alone as
+      # equivalent and quietly under-counting flash-only discounts.
+      is_discounted: Map.get(row, :is_promo) == 1 or not is_nil(Map.get(row, :flash_line))
     }
   end
 end

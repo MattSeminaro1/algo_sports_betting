@@ -60,8 +60,79 @@ defmodule BoardLive.BoardTest do
 
   test "rows_for/1 reads the live ETS table maintained by the running Board process" do
     # BoardLive.Board is already running as part of the app's supervision
-    # tree, loaded from the real data/board_latest.jsonl on this box --
-    # this exercises the real table rather than a fixture.
+    # tree, loaded from data/board.db or data/board_latest.jsonl on this
+    # box (whichever it preferred -- see prefer/2 below) -- this exercises
+    # the real table rather than a fixture.
     assert BoardLive.Board.row_count() > 0
+  end
+
+  describe "index_db_rows/1 (data/board.db, the live-updated source)" do
+    @judge_db_row %{
+      player: "Aaron Judge",
+      team: "NYY",
+      league: "MLB",
+      stat: "Home Runs",
+      line: 0.5,
+      tier: "standard",
+      is_promo: 0,
+      flash_line: nil
+    }
+
+    test "groups by name_key, same output shape as index_rows/1" do
+      index = Board.index_db_rows([@judge_db_row])
+      [row] = index["aaron judge"]
+
+      assert row.player == "Aaron Judge"
+      assert row.player_team == "NYY"
+      assert row.league == "MLB"
+      assert row.stat_type == "Home Runs"
+      assert row.line_score == 0.5
+      assert row.tier == "standard"
+      assert row.is_discounted == false
+    end
+
+    test "is_discounted is true when is_promo is set" do
+      row = %{@judge_db_row | is_promo: 1}
+      [indexed] = Board.index_db_rows([row])["aaron judge"]
+      assert indexed.is_discounted == true
+    end
+
+    test "is_discounted is true from flash_line alone, even when is_promo is 0" do
+      # parse.py's own definition on the scrape side: flash_sale_line_score
+      # present OR is_promo -- board.db carries these as two separate
+      # columns, so treating is_promo alone as equivalent would silently
+      # under-count flash-only discounts.
+      row = %{@judge_db_row | is_promo: 0, flash_line: 0.5}
+      [indexed] = Board.index_db_rows([row])["aaron judge"]
+      assert indexed.is_discounted == true
+    end
+
+    test "a row missing a required field is dropped, not crashed on" do
+      missing_line = Map.delete(@judge_db_row, :line)
+      assert Board.index_db_rows([missing_line]) == %{}
+    end
+
+    test "line is always a float, even from an integer value" do
+      int_line = %{@judge_db_row | line: 1}
+      [row] = Board.index_db_rows([int_line])["aaron judge"]
+      assert row.line_score === 1.0
+    end
+  end
+
+  describe "prefer/2 (board.db vs. the board_latest.jsonl fallback)" do
+    test "board.db wins whenever it has any rows at all" do
+      db = %{"aaron judge" => [%{player: "from db"}]}
+      jsonl = %{"aaron judge" => [%{player: "from jsonl"}]}
+      assert Board.prefer(db, jsonl) == db
+    end
+
+    test "falls back to jsonl only when board.db is completely empty" do
+      jsonl = %{"aaron judge" => [%{player: "from jsonl"}]}
+      assert Board.prefer(%{}, jsonl) == jsonl
+    end
+
+    test "both empty is still just an empty index, not an error" do
+      assert Board.prefer(%{}, %{}) == %{}
+    end
   end
 end

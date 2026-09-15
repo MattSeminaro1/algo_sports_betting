@@ -967,8 +967,12 @@ defmodule BoardLiveWeb.DashboardLive do
           <text x="310" y="127" text-anchor="middle" font-size="10">data/events</text>
           <text x="310" y="141" text-anchor="middle" font-size="10">venue=parlayapi (old)</text>
           <%!-- board file + replay/board --%>
-          <rect x="590" y="196" width="190" height="44" rx="6" fill="#fefce8" stroke="#fde047" />
-          <text x="685" y="223" text-anchor="middle">data/board_latest.jsonl</text>
+          <rect x="590" y="190" width="190" height="56" rx="6" fill="#fefce8" stroke="#fde047" />
+          <text x="685" y="210" text-anchor="middle">data/board.db, or</text>
+          <text x="685" y="224" text-anchor="middle">board_latest.jsonl</text>
+          <text x="685" y="238" text-anchor="middle" font-size="9" fill="#6b7280">
+            db preferred when populated
+          </text>
           <rect x="230" y="196" width="160" height="52" rx="6" fill="#f0fdf4" stroke="#86efac" />
           <text x="310" y="217" text-anchor="middle">BoardLive.Replay</text>
           <text x="310" y="233" text-anchor="middle" font-size="10" fill="#6b7280">
@@ -1053,7 +1057,7 @@ defmodule BoardLiveWeb.DashboardLive do
         </g>
 
         <g stroke="#6b7280" stroke-width="1.5" fill="none" marker-end="url(#arrow)">
-          <path d="M115,66 L115,106" /> <path d="M685,66 L685,106" /> <path d="M685,158 L685,196" />
+          <path d="M115,66 L115,106" /> <path d="M685,66 L685,106" /> <path d="M685,158 L685,190" />
           <path d="M310,158 L310,196" /> <path d="M115,158 L150,290" /> <path d="M310,248 L280,290" />
           <path d="M685,314 L685,270" /> <path d="M225,330 L340,380" />
           <path d="M685,270 L685,330 L470,405" /> <path d="M400,446 L400,480" />
@@ -1062,6 +1066,11 @@ defmodule BoardLiveWeb.DashboardLive do
           not drawn separately): today's real traffic still lands on
           pickem_bridge.py, the active one of the two boxes below. --%>
           <path d="M770,43 L800,43 L800,402 L780,402" />
+          <%!-- pickem_bridge.py also upserts into the same board.db the
+          scheduled scrape writes -- board.db's own `source` column tells
+          a live row from a scraped one, live naturally winning since
+          it's written later. --%>
+          <path d="M780,392 L810,392 L810,218 L780,218" />
         </g>
         <g
           stroke="#9ca3af"
@@ -1182,26 +1191,47 @@ defmodule BoardLiveWeb.DashboardLive do
 
       <h2 class="text-lg font-semibold">Matching: real join, real math, narrower coverage</h2>
       <p>
-        BoardLive.Board reads <code>data/board_latest.jsonl</code>
-        -- the scheduled headed-Chrome scrape's output only. The browser
-        extension's own live board updates go somewhere else entirely
-        (<code>data/board.db</code>, via <code>shared/boardstore.py</code>'s <code>upsert/2</code>, not this file) -- an earlier version of this
-        paragraph said both write here, which was never quite right.
-        Read-only, same principle as Replay: this app doesn't scrape or
-        drive a browser, it reads what Python's board capture already
-        wrote down.
+        <strong>Third revision of this paragraph -- previous two were
+        each wrong in a different way, both caught by the same question
+        asked twice: "what actually feeds this."</strong>
+        BoardLive.Board now
+        prefers <code>data/board.db</code>'s <code>board</code>
+        table
+        (BoardLive.Board.prefer/2, whenever it has any rows at all),
+        falling back to <code>data/board_latest.jsonl</code>
+        only when it
+        doesn't. board.db is a strict superset of the jsonl file by
+        construction: <code>batch_pickem/scrape.py</code>
+        upserts into <em>both</em>
+        on every scheduled run, and <code>prediction/pickem_bridge.py</code>'s
+        live extension capture ALSO upserts into board.db
+        (never the jsonl file) whenever the extension tab is open --
+        board.db's own <code>source</code>
+        column tells a live row from a
+        scraped one, live naturally winning since it's written later.
+        Verified on this box, not assumed: switching to board.db took the
+        indexed player count from ~1,846 (jsonl only) to 2,487 the moment
+        it was preferred.
       </p>
       <p>
-        A direct websocket receiver for the extension relay itself <em>has</em>
-        since been built -- <code>BoardLive.Relay</code>, covered in its
-        own section below -- and needed no edit to <code>prediction/pickem_extension/relay.js</code>
-        at all (an
-        earlier version of this paragraph assumed one would be required).
-        It's not live yet, and not wired into BoardLive.Board's join
-        above either way: it currently does raw + slip capture only, not
-        the board/account writes that would actually feed this pipeline
-        or <code>pickem_ui.py</code>'s betting overlay. See BoardLive.Relay's
-        section for the full reasoning.
+        This needed zero Python changes -- pickem_bridge.py was already
+        writing board.db before this was built, for its OWN reasons
+        (<code>pp_account.py</code>'s
+        settlement math and <code>pickem_ui.py</code>'s
+        overlay). Reading it read-only from a second process is exactly
+        the same WAL-mode-enabled pattern BoardLive.Performance already
+        used for the account tables -- the two now share one
+        connection-lifecycle helper, <code>BoardLive.Sqlite</code>,
+        after a leaked-connection bug found in Performance would
+        otherwise have needed fixing twice.
+      </p>
+      <p>
+        <code>BoardLive.Relay</code> (its own section below) is a SEPARATE thing from any of this: it
+        receives the same extension traffic pickem_bridge.py does, on a
+        different port, but doesn't write board.db itself yet -- only raw
+        + slip capture so far. It's not a second writer competing with
+        pickem_bridge.py; today it does nothing this paragraph depends on
+        at all.
       </p>
       <p>
         BoardLive.Names (name matching) and BoardLive.Devig (vig removal)
