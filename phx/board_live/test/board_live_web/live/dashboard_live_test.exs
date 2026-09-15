@@ -481,6 +481,13 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     # session's CLAUDE.md rule now requires checking BOTH.
     assert html =~ "identity.py"
     assert html =~ "COALESCE"
+    # The legend explaining every box/color -- added after the user asked
+    # what the diagram's boxes were, since the diagram alone (even
+    # accurate) doesn't explain itself to someone who didn't build it.
+    assert html =~ "What every box and color is"
+    assert html =~ "Every box, in reading order"
+    assert html =~ "An external, third-party service"
+    assert html =~ "Reads BoardLive.Archive&#39;s output back on demand"
     assert html =~ "Possible parlays: real payout math, not real correlation"
     assert html =~ "BoardLive.ParlayBuilder"
     assert html =~ "Performance: raw rows, real database, no new collection"

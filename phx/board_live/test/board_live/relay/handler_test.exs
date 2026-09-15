@@ -30,6 +30,15 @@ defmodule BoardLive.Relay.HandlerTest do
 
     on_exit(fn ->
       Application.put_env(:board_live, :repo_root, original_root)
+      # Found running the full suite (flaky, not every run): the scratch
+      # board.db's SQLite connection from create_scratch_board_db/1 is
+      # already closed by the time we get here, but the NIF resource
+      # behind it isn't necessarily reclaimed yet -- same class of issue
+      # BoardLive.SqliteTest's own leak-proof test hit and fixed the same
+      # way. An explicit collect makes the file genuinely free to delete
+      # on Windows instead of leaving it to however fast GC happens to
+      # run on a given pass.
+      :erlang.garbage_collect()
       File.rm_rf!(tmp)
       # A connection's own :terminate/2 (BoardLive.Relay.Handler) or Bandit
       # itself may already be tearing these down concurrently with this

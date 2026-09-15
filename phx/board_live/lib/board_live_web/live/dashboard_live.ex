@@ -1084,6 +1084,248 @@ defmodule BoardLiveWeb.DashboardLive do
         </g>
       </svg>
 
+      <h3 class="text-sm font-semibold mt-4 mb-1">What every box and color is</h3>
+      <p class="text-xs text-gray-500 mb-2">
+        Color is what a box IS, not what it does -- an external service,
+        a running Elixir process, a Python process, a plain data file, or
+        a PubSub topic (not a process at all) all get their own color so
+        the KIND of thing is visible before reading a single label.
+      </p>
+      <table class="w-full text-sm mb-4">
+        <thead>
+          <tr class="text-left border-b">
+            <th class="py-1 pr-3">Color</th>
+            <th class="py-1 pr-3">Means</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr class="border-b border-gray-100">
+            <td class="py-1 pr-3">
+              <span
+                class="inline-block w-4 h-4 rounded border align-middle mr-1"
+                style="background:#eff6ff;border-color:#93c5fd"
+              ></span>
+              blue
+            </td>
+            <td class="py-1 pr-3">
+              An external, third-party service -- not part of this app at
+              all (ParlayAPI, PrizePicks.com).
+            </td>
+          </tr>
+          <tr class="border-b border-gray-100">
+            <td class="py-1 pr-3">
+              <span
+                class="inline-block w-4 h-4 rounded border align-middle mr-1"
+                style="background:#fefce8;border-color:#fde047"
+              ></span>
+              yellow
+            </td>
+            <td class="py-1 pr-3">
+              Python, currently running -- either a live process
+              (pickem_bridge.py) or a file Python writes on a schedule
+              (the scrape, board.db/board_latest.jsonl).
+            </td>
+          </tr>
+          <tr class="border-b border-gray-100">
+            <td class="py-1 pr-3">
+              <span
+                class="inline-block w-4 h-4 rounded border align-middle mr-1"
+                style="background:#f0fdf4;border-color:#86efac"
+              ></span>
+              green
+            </td>
+            <td class="py-1 pr-3">
+              Elixir. Solid border: live and running. Dashed border
+              (BoardLive.Relay only): built and tested, but not currently
+              receiving real traffic -- see its own section below for why.
+            </td>
+          </tr>
+          <tr class="border-b border-gray-100">
+            <td class="py-1 pr-3">
+              <span
+                class="inline-block w-4 h-4 rounded border align-middle mr-1"
+                style="background:#eef2ff;border-color:#a5b4fc"
+              ></span>
+              indigo
+            </td>
+            <td class="py-1 pr-3">
+              The two Elixir "hub" pieces everything else routes through:
+              the matcher that joins a quote to the board, and the
+              LiveView that renders every tab.
+            </td>
+          </tr>
+          <tr class="border-b border-gray-100">
+            <td class="py-1 pr-3">
+              <span
+                class="inline-block w-4 h-4 rounded border align-middle mr-1"
+                style="background:#fdf2f8;border-color:#f9a8d4"
+              ></span>
+              pink
+            </td>
+            <td class="py-1 pr-3">BoardLive.Archive -- the data lake's write side, specifically.</td>
+          </tr>
+          <tr class="border-b border-gray-100">
+            <td class="py-1 pr-3">
+              <span
+                class="inline-block w-4 h-4 rounded border align-middle mr-1"
+                style="background:#f3f4f6;border-color:#9ca3af"
+              ></span>
+              gray pill
+            </td>
+            <td class="py-1 pr-3">
+              A Phoenix.PubSub topic -- a named broadcast channel, not a
+              process with state of its own.
+            </td>
+          </tr>
+          <tr class="border-b border-gray-100">
+            <td class="py-1 pr-3">
+              <span
+                class="inline-block w-4 h-4 rounded border align-middle mr-1"
+                style="background:#f9fafb;border-color:#9ca3af;border-style:dashed"
+              ></span>
+              gray, dashed
+            </td>
+            <td class="py-1 pr-3">
+              Not built, or no longer live -- old history kept for what
+              it's worth, or a planned piece that doesn't exist yet.
+            </td>
+          </tr>
+        </tbody>
+      </table>
+
+      <p class="text-xs text-gray-500 mb-1">
+        Every box, in reading order (top to bottom, left to right):
+      </p>
+      <table class="w-full text-sm mb-4">
+        <tbody>
+          <tr class="border-b border-gray-100">
+            <td class="py-1 pr-3 font-mono text-xs whitespace-nowrap">ParlayAPI</td>
+            <td class="py-1 pr-3">
+              The real sportsbook odds feed BoardLive.ParlaySocket connects to.
+            </td>
+          </tr>
+          <tr class="border-b border-gray-100">
+            <td class="py-1 pr-3 font-mono text-xs whitespace-nowrap">PrizePicks.com</td>
+            <td class="py-1 pr-3">
+              The site itself -- reached two ways below, never scraped or
+              driven directly by this app.
+            </td>
+          </tr>
+          <tr class="border-b border-gray-100">
+            <td class="py-1 pr-3 font-mono text-xs whitespace-nowrap">BoardLive.ParlaySocket</td>
+            <td class="py-1 pr-3">
+              The real, live ParlayAPI websocket client -- one process per
+              sport, 4 sports, built on :gun.
+            </td>
+          </tr>
+          <tr class="border-b border-gray-100">
+            <td class="py-1 pr-3 font-mono text-xs whitespace-nowrap">Python: scheduled scrape</td>
+            <td class="py-1 pr-3">
+              batch_pickem/scrape.py's once-daily headed-Chrome scrape of
+              the PrizePicks board.
+            </td>
+          </tr>
+          <tr class="border-b border-gray-100">
+            <td class="py-1 pr-3 font-mono text-xs whitespace-nowrap">
+              data/events venue=parlayapi (old)
+            </td>
+            <td class="py-1 pr-3">
+              The retired algo-stream collector's old event log -- real
+              history, kept, but nothing writes it anymore (see "Found
+              live" below).
+            </td>
+          </tr>
+          <tr class="border-b border-gray-100">
+            <td class="py-1 pr-3 font-mono text-xs whitespace-nowrap">
+              data/board.db, or board_latest.jsonl
+            </td>
+            <td class="py-1 pr-3">
+              The PrizePicks board data BoardLive.Board actually reads --
+              board.db preferred whenever it has rows (it includes live
+              extension updates), the plain scrape file as a fallback.
+            </td>
+          </tr>
+          <tr class="border-b border-gray-100">
+            <td class="py-1 pr-3 font-mono text-xs whitespace-nowrap">BoardLive.Replay</td>
+            <td class="py-1 pr-3">
+              Replays captured ParlayAPI data as a baseline, and fills in
+              during a live-socket reconnect so the board never goes blank.
+            </td>
+          </tr>
+          <tr class="border-b border-gray-100">
+            <td class="py-1 pr-3 font-mono text-xs whitespace-nowrap">BoardLive.Board</td>
+            <td class="py-1 pr-3">
+              Holds the current PrizePicks board in memory, indexed for
+              BoardLive.Matcher to look up against.
+            </td>
+          </tr>
+          <tr class="border-b border-gray-100">
+            <td class="py-1 pr-3 font-mono text-xs whitespace-nowrap">"board:ticks" (PubSub)</td>
+            <td class="py-1 pr-3">
+              Every live or replayed quote broadcasts here -- ParlaySocket's and Replay's shared output topic.
+            </td>
+          </tr>
+          <tr class="border-b border-gray-100">
+            <td class="py-1 pr-3 font-mono text-xs whitespace-nowrap">BoardLive.Matcher</td>
+            <td class="py-1 pr-3">
+              Joins a quote to a board row (name + market + tier) and
+              devigs it into a fair probability.
+            </td>
+          </tr>
+          <tr class="border-b border-gray-100">
+            <td class="py-1 pr-3 font-mono text-xs whitespace-nowrap">"board:matched" (PubSub)</td>
+            <td class="py-1 pr-3">
+              Every successful match broadcasts here -- the UI and the archive both subscribe.
+            </td>
+          </tr>
+          <tr class="border-b border-gray-100">
+            <td class="py-1 pr-3 font-mono text-xs whitespace-nowrap">BoardLiveWeb.DashboardLive</td>
+            <td class="py-1 pr-3">
+              This page -- every tab (Live Board, Matched Props,
+              Recommendations, Performance, Control, History, Docs).
+            </td>
+          </tr>
+          <tr class="border-b border-gray-100">
+            <td class="py-1 pr-3 font-mono text-xs whitespace-nowrap">BoardLive.Archive</td>
+            <td class="py-1 pr-3">
+              Appends every match to data/events/venue=board_live -- the
+              data lake's write side.
+            </td>
+          </tr>
+          <tr class="border-b border-gray-100">
+            <td class="py-1 pr-3 font-mono text-xs whitespace-nowrap">BoardLive.History</td>
+            <td class="py-1 pr-3">
+              Reads BoardLive.Archive's output back on demand -- the
+              History tab's data source, no separate copy.
+            </td>
+          </tr>
+          <tr class="border-b border-gray-100">
+            <td class="py-1 pr-3 font-mono text-xs whitespace-nowrap">
+              Python ML / backtesting (future)
+            </td>
+            <td class="py-1 pr-3">
+              Not built -- the placeholder is research/ at the repo root,
+              which explains why.
+            </td>
+          </tr>
+          <tr class="border-b border-gray-100">
+            <td class="py-1 pr-3 font-mono text-xs whitespace-nowrap">pickem_bridge.py</td>
+            <td class="py-1 pr-3">
+              The currently-active receiver for the browser extension's
+              captured traffic -- port 8788.
+            </td>
+          </tr>
+          <tr class="border-b border-gray-100">
+            <td class="py-1 pr-3 font-mono text-xs whitespace-nowrap">BoardLive.Relay</td>
+            <td class="py-1 pr-3">
+              The built (but not live) Elixir equivalent of
+              pickem_bridge.py -- idles on port 8791. Its own section
+              below covers exactly what it does and doesn't do yet.
+            </td>
+          </tr>
+        </tbody>
+      </table>
+
       <h2 class="text-lg font-semibold">Tab status</h2>
       <table class="w-full text-sm">
         <thead>
