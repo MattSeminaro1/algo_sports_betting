@@ -5,7 +5,7 @@ stop repeating:
 
   * parlay_ws --log got an exit status, then it turned out to be unreachable on
     the Ctrl+C path that is the only way an unbounded session ends;
-  * run/stream.py -- the HEADLESS one, the one that runs unattended with nobody
+  * run/stream.py -- the HEADLESS one, the one that ran unattended with nobody
     reading its stdout -- had no exit status at all, and its event-log append
     was unguarded, so a write failure killed the consumer task while the
     sockets stayed up, the status line kept printing, and the process exited 0;
@@ -13,123 +13,25 @@ stop repeating:
 
 Fixing the hand-run tool first and the unattended one third is exactly
 backwards, and the test at the bottom is the guard on the FOURTH one.
+
+run/stream.py itself is gone (retired 2026-09-15, its live-collector role
+long since superseded by BoardLive.ParlaySocket) -- its own Streamer-specific
+tests went with it. The generic, parametrized tests below still apply to the
+two collectors that remain.
 """
 
-import asyncio
 import pathlib
 import re
 
 import pytest
 
-from run import stream
-
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-
-
-# --------------------------------------------------- the headless collector
-
-@pytest.fixture()
-def streamer(monkeypatch):
-    s = stream.Streamer(["baseball_mlb"])
-
-    class _Log:
-        written = 0
-
-        def append(self, env):
-            raise OSError(28, "No space left on device")
-
-        def close(self):
-            pass
-
-    monkeypatch.setattr(s, "log", _Log())
-    return s
-
-
-_seq = iter(range(1, 1_000_000))
-
-
-def env(venue="parlayapi"):
-    """A DISTINCT quote each time.
-
-    The collector suppresses a quote identical to the last one written for the
-    same priced thing -- 72.9% of live rows are exactly that -- so five copies
-    of one envelope now reach the writer once, and a test about drop-counting
-    would be measuring the deduplicator instead.
-    """
-    import time
-
-    from shared.envelope import QUOTE, Envelope
-
-    n = next(_seq)
-    return Envelope(venue=venue, kind=QUOTE, venue_id=f"m{n}",
-                    payload={"line": 0.5, "over_american": -100 - n,
-                             "under_american": 100},
-                    source_ts=time.time(), ingest_ts=time.time())
-
-
-def test_a_healthy_session_has_not_failed():
-    assert stream.Streamer(["baseball_mlb"]).failed is False
-
-
-def test_a_dropped_event_is_a_failure():
-    s = stream.Streamer(["baseball_mlb"])
-    s.dropped_disk = 1
-    assert s.failed is True
-
-
-def test_a_halted_session_is_a_failure():
-    """Halted means the disk guard stopped writes. Sockets stay up and the
-    status line keeps printing, which is precisely why the exit code has to
-    say something."""
-    s = stream.Streamer(["baseball_mlb"])
-    s.halted = True
-    assert s.failed is True
-
-
-async def _drive(streamer, n):
-    """Start the consumer, THEN publish.
-
-    _log_consumer subscribes inside the task, so anything published before it
-    runs has no subscriber and is simply not delivered.
-    """
-    task = asyncio.create_task(streamer._log_consumer())
-    await asyncio.sleep(0)                 # let it subscribe
-    for _ in range(n):
-        streamer.bus.publish(env())
-    await asyncio.sleep(0.05)
-    task.cancel()
-
-
-def test_a_write_failure_halts_rather_than_killing_the_consumer(streamer):
-    """An unguarded append killed the task and nothing was watching it."""
-    asyncio.run(_drive(streamer, 1))
-    assert streamer.halted is True
-    assert streamer.write_error is not None
-    assert streamer.dropped_disk == 1
-    assert streamer.failed is True
-
-
-def test_the_consumer_survives_to_keep_counting(streamer):
-    """After halting it must still drain, or the drop count is a lower bound
-    that stops rising and the report understates the damage."""
-    asyncio.run(_drive(streamer, 5))
-    assert streamer.dropped_disk == 5
-
-
-def test_the_report_names_the_write_error(streamer, capsys):
-    streamer.write_error = OSError(28, "No space left on device")
-    streamer.dropped_disk = 3
-    streamer.report()
-    out = capsys.readouterr().out
-    assert "DROPPED (disk): 3" in out
-    assert "No space left" in out
 
 
 # ------------------------------------------- the whole class, not instances
 
 ENTRY_POINTS = [
-    ("run/stream.py", "main"),
     ("prediction/parlay_ws.py", "_main"),
     ("prediction/kalshi_ws.py", "_main"),
 ]

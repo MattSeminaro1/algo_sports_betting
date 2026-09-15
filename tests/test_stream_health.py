@@ -465,21 +465,28 @@ def dormant(monkeypatch):
     return "dormant_feed"
 
 
-def test_parlayapi_is_supervised_now_that_a_task_starts_it():
-    """The premise change, pinned so it cannot drift back silently.
+def test_parlayapi_is_unsupervised_again_now_that_algo_stream_is_retired():
+    """The premise changed a second time, pinned so it cannot drift back
+    silently in either direction.
 
-    Player-prop tick history is write-once-or-lose-forever, so silence from
-    this venue is a fault to alert on -- which is only true because
-    install_tasks.ps1 registers "algo - stream" to start it.
+    Player-prop tick history was write-once-or-lose-forever while
+    install_tasks.ps1 registered "algo - stream" to start it (2026-09-07
+    through 2026-09-15). That task is gone now -- run/stream.py retired,
+    and BoardLive.ParlaySocket (its live-matching replacement since
+    2026-09-11) does not write a durable event log -- so silence from this
+    venue is configuration, not a fault, exactly like before 2026-09-07.
     """
     cad = eventlog.VENUE_CADENCE["parlayapi"]
-    assert cad["supervised"] is True
-    assert cad["every_s"], "a supervised venue with no interval is never late"
+    assert cad["supervised"] is False
 
     root = pathlib.Path(__file__).resolve().parents[1]
     installer = (root / "install_tasks.ps1").read_text(encoding="utf-8")
-    assert '"algo - stream"' in installer
-    assert "run.stream" in installer
+    # The task registration itself is gone -- a historical comment mentioning
+    # "algo - stream" by name (explaining why it's absent) is expected and
+    # fine, so this checks for the actual @{ Name = ... } entry, not the bare
+    # string.
+    assert '@{ Name = "algo - stream"' not in installer
+    assert "-m run.stream" not in installer
 
 
 def test_an_unsupervised_venue_is_never_late(events, tmp_path, dormant):

@@ -60,22 +60,14 @@ $Tasks = @(
   @{ Name = "algo - dashboards"
      Args = "-m run.dashboards"
      Desc = "Grafana on 3000: trends, freshness, job drift, tier rates" },
-  # The event-log collector. A SERVICE, not a job: player-prop tick history is
-  # write-once-or-lose-forever -- ParlayAPI sells no historical props at any
-  # price -- so an hour not captured is an hour that never existed. It ran
-  # unsupervised until now, which is why `run.doctor` had it at "unsupervised,
-  # 41.6h" while every other feed was checked.
-  #
-  # `--sports auto` re-reads the board each start, so a league coming into
-  # season is picked up on the next restart rather than needing an edit here.
-  # NOT through a .cmd wrapper, unlike the one-shot jobs. Task Scheduler kills
-  # the process it launched, and a wrapper's python is a GRANDCHILD -- measured
-  # 2026-09-07, Stop-ScheduledTask returned, the task went to Ready, and the
-  # collector kept running unsupervised. A service has to stay killable by the
-  # thing that started it, so it logs itself via --log instead.
-  @{ Name = "algo - stream"
-     Args = "-u -m run.stream --sports auto --log"
-     Desc = "ParlayAPI websocket collector: every quote into the event log" }
+  # "algo - stream" (run/stream.py, the event-log collector -- write-once
+  # player-prop tick history, DFS books included, for backtesting) retired
+  # 2026-09-15. Its live-quote role was superseded by BoardLive.ParlaySocket
+  # back on 2026-09-11, but that replacement is LIVE MATCHING ONLY -- it
+  # broadcasts ticks over PubSub and keeps nothing durable, so the raw,
+  # unfiltered, all-books history this used to write has had no replacement
+  # since 2026-09-11. Confirmed and accepted, not overlooked -- see
+  # run/doctor.py's history near SUPERVISED_MODULES for the full account.
 )
 
 # Scheduled one-shot jobs, as opposed to the long-running services above.

@@ -233,28 +233,40 @@ def replay(root: Path | None = None, days: Iterable[str] | None = None,
 #                          scheduler provides the cadence, and run_weather.cmd
 #                          says so in its own header.
 #
-#   parlayapi              prediction/parlay_ws.py, a real WebSocket, driven by
-#                          the "algo - stream" task at logon (run.stream).
-#                          SUPERVISED SINCE 2026-09-07. Until then nothing
-#                          started it and it had written on exactly one day
-#                          ever -- 6,637 events in one 117-second burst on
-#                          2026-09-02 -- because someone ran it by hand once.
+#   parlayapi              prediction/parlay_ws.py, a real WebSocket, USED TO be
+#                          driven by the "algo - stream" task at logon
+#                          (run/stream.py). SUPERVISED 2026-09-07 through
+#                          2026-09-15: run/stream.py retired on the latter
+#                          date (BoardLive.ParlaySocket, phx/board_live,
+#                          replaced its LIVE-MATCHING role back on 2026-09-11,
+#                          but does not write a durable event log the way
+#                          run/stream.py did -- see run/doctor.py's comment
+#                          near SUPERVISED_MODULES for the full account), so
+#                          this venue is UNSUPERVISED AGAIN, same as before
+#                          2026-09-07: nothing starts it, and its old
+#                          partitions were deleted 2026-09-14 as retired
+#                          history with nothing left writing them.
 #
 # `supervised` is the load-bearing field. An unsupervised venue that is silent
 # is not broken, it is UNCONFIGURED, and reporting it as a fault every hour is
-# how a check earns being ignored. The corollary now applies to parlayapi: it
-# IS configured, so its silence is a fault.
+# how a check earns being ignored. parlayapi went back to being exactly that
+# on 2026-09-15 -- flipping `supervised` back to False is what stops
+# check_streams from raising a permanent false alarm for something no longer
+# configured to run at all, the same class of bug run/doctor.py's now-removed
+# check_collector/check_streams_by_sport were quietly committing in the
+# meantime.
 #
 # every_s for a stream is not a cadence -- frames arrive continuously or not at
 # all. It is the SILENCE a live collector should never reach, and 1h (late at
 # 2h, via LATE_FACTOR) is deliberately loose: individual sports go quiet
 # overnight and four of the eleven capture nothing at all today (1013 "snapshot
 # unavailable" on MLB, NFL, NCAAF, tennis). Two hours with NOT ONE venue
-# writing means the collector is down, not that the slate is thin.
+# writing means the collector is down, not that the slate is thin. Kept on
+# the (now unsupervised) parlayapi entry in case it is ever driven again.
 VENUE_CADENCE: dict[str, dict] = {
     "nws":            {"driver": "poll",   "every_s": 1800.0, "supervised": True},
     "kalshi_weather": {"driver": "poll",   "every_s": 1800.0, "supervised": True},
-    "parlayapi":      {"driver": "stream", "every_s": 3600.0, "supervised": True},
+    "parlayapi":      {"driver": "stream", "every_s": 3600.0, "supervised": False},
 }
 
 # An unknown venue is assumed supervised: a feed nobody declared is more likely

@@ -503,113 +503,24 @@ def check_metrics_writable() -> Check:
               warn_only=True)
 
 
-# A collector that is CONNECTED and capturing nothing is the failure this
-# check exists for. `check_streams` reads the event log per VENUE, and all 34
-# subscriptions share the venue "parlayapi" -- so one busy sport masks every
-# silent one, and the feed reads healthy while most of it is dark.
-STALLED_FRACTION = 0.5
-
-
-def check_collector() -> Check:
-    """Are the collector's own sockets carrying anything?
-
-    Distinct from `check_streams`, which asks whether the VENUE wrote recently.
-    Measured 2026-09-07: 16 of 24 sockets producing while cs2 and nba alone
-    kept the venue's age at seconds -- the venue check cannot see that, because
-    the partition is per venue and the sport is inside the payload.
-
-    Reads what the collector records about ITSELF each stall window, because
-    its stdout is not somewhere this can reach.
-    """
-    try:
-        from shared import db as _db
-        row = _db.connect().execute(
-            "SELECT ts, value FROM metrics WHERE name = 'stream_sports' "
-            "ORDER BY ts DESC LIMIT 1").fetchone()
-        if row is None:
-            return Check("collector", OK, "no windows recorded yet", "")
-        stalled = _db.connect().execute(
-            "SELECT value FROM metrics WHERE name = 'stream_stalled_sports' "
-            "AND ts = ?", (row["ts"],)).fetchone()
-    except Exception as e:  # noqa: BLE001
-        return Check("collector", WARN, f"{type(e).__name__}: {e}", "")
-
-    total = int(row["value"] or 0)
-    dead = int((stalled["value"] if stalled else 0) or 0)
-    age_h = (time.time() - float(row["ts"])) / 3600.0
-    detail = f"{total - dead}/{total} sockets carrying, last window {age_h:.1f}h ago"
-    # A stale window means the collector stopped rolling them, which is its own
-    # fault -- the process is gone, or its watcher task died.
-    if age_h > 1.0:
-        return Check("collector", WARN,
-                     detail + " -- STALE, the collector is not reporting",
-                     "check 'algo - stream' and data/logs/stream_*.log",
-                     )
-    return _c("collector", total and dead <= total * STALLED_FRACTION, detail,
-              "sockets are connected and capturing nothing -- see "
-              "stream_refused.<sport> in metrics, and the collector log",
-              warn_only=True)
-
-
-def check_streams_by_sport() -> Check:
-    """Which SOCKET is dead, not just how many.
-
-    check_collector answers "X/Y sockets carrying" for the whole collector,
-    which is exactly the aggregate its own docstring warns about: one busy
-    sport hides every silent one behind it. This asks per sport, reusing the
-    identical rule run.stream already applies before dropping a subscription
-    (MIN_ROWS_TO_JUDGE rows of a kind before ruling, and only on EXACTLY
-    zero) -- so the doctor and the collector cannot disagree about which
-    sport is worth its slot. See run.query --example stream_health for the
-    full per-sport breakdown, or v_stream_health in Datasette/Grafana.
-    """
-    try:
-        from run.stream import MIN_ROWS_TO_JUDGE, measured_usefulness, measured_volume
-        volume = measured_volume()
-        useful = measured_usefulness()
-    except Exception as e:  # noqa: BLE001
-        return Check("streams by sport", WARN, f"{type(e).__name__}: {e}", "")
-
-    if not volume:
-        return Check("streams by sport", OK, "no stream history yet", "")
-
-    # The board FILE's age, not any sport's. A 0% run across every sport at
-    # once means the board underneath all of them went stale -- the collector
-    # is still matching correctly, there is nothing left worth matching --
-    # which no per-sport number below can tell apart from thirty sports
-    # failing independently. Same threshold run.watchdog pages on, so this
-    # and the phone alert cannot disagree about what counts as stale.
-    board_age = None
-    try:
-        from run.watchdog import BOARD_MAX_H
-        from shared import db as _db
-        row = _db.connect().execute(
-            "SELECT value FROM metrics WHERE name = 'stream_board_age_h' "
-            "ORDER BY ts DESC LIMIT 1").fetchone()
-        board_age = row[0] if row else None
-    except Exception:  # noqa: BLE001 -- context, not the point of this check
-        pass
-
-    dead = []
-    for sport, allrows in volume.items():
-        prows, on = useful.get(sport, (0.0, 0.0))
-        if prows >= MIN_ROWS_TO_JUDGE and on == 0:
-            dead.append(f"{sport} (no board players)")
-        elif prows == 0 and allrows >= MIN_ROWS_TO_JUDGE:
-            dead.append(f"{sport} (no player props)")
-
-    detail = f"{len(volume) - len(dead)}/{len(volume)} sport(s) earning their slot"
-    if board_age is not None:
-        detail += f", board {board_age:.1f}h old"
-    board_stale = board_age is not None and board_age > BOARD_MAX_H
-    fix = (f"the board itself is {board_age:.1f}h stale (limit {BOARD_MAX_H:.0f}h) "
-           f"-- every useful_pct below is measured against names that are that "
-           f"old; fix the board, not the streams" if board_stale else
-           f"measured useless but still subscribed -- the next refresh should "
-           f"drop these on its own: {', '.join(dead[:6])}"
-           + (f" (+{len(dead) - 6} more)" if len(dead) > 6 else ""))
-    return _c("streams by sport", not dead and not board_stale, detail, fix,
-              warn_only=True)
+# check_collector and check_streams_by_sport removed 2026-09-15. Both existed
+# entirely to monitor run/stream.py's own live collector (the metrics tables
+# they read, stream_sports/stream_stalled_sports/measured_usefulness, are
+# things ONLY that collector ever wrote) -- and that collector was disabled
+# 2026-09-11, superseded by BoardLive.ParlaySocket for live matching. Both
+# checks had been silently reporting a false alarm ever since: check_collector
+# said "STALE, the collector is not reporting" (true, and permanently true
+# now, and not a fault -- it is deliberately off), while check_streams_by_sport
+# said "no stream history yet" (also permanently true, also not a fault).
+#
+# NOTE, found while removing these: BoardLive.ParlaySocket is live matching
+# only -- it broadcasts ticks over PubSub and persists nothing. The durable,
+# unfiltered (DFS books included), tick-by-tick event log run/stream.py used
+# to write for backtesting has had no replacement since 2026-09-11. Confirmed
+# and accepted as of 2026-09-15, not overlooked -- if that capability is
+# needed again, it needs deliberate new work (either re-enabling the retired
+# collector or porting raw capture into BoardLive.ParlaySocket), not an
+# assumption that BoardLive.ParlaySocket already covers it.
 
 
 def check_raw_snapshots() -> Check:
@@ -768,15 +679,13 @@ def check_services() -> Check:
 # it isn't a `python -m X` module, and its own task is permanently disabled)
 # -- see check_orphans' docstring for the real outage that module was the
 # subject of; the incident is real history even though the module is gone.
+# run.stream / "algo - stream" retired 2026-09-15 alongside check_collector
+# and check_streams_by_sport above (same reason: both existed to supervise
+# this specific module, which is now permanently off).
 SUPERVISED_MODULES = {
     "prediction.pickem_ui": "algo - ui",
     "run.explore": "algo - explore",
     "run.dashboards": "algo - dashboards",
-    # The collector holds websockets and no PORT, so check_services cannot see
-    # it at all -- this is the only check that can. It is also the one most
-    # worth watching: what it captures cannot be re-fetched at any price, so a
-    # task marked Running with nothing behind it loses history silently.
-    "run.stream": "algo - stream",
 }
 
 
@@ -970,8 +879,7 @@ CHECKS = (check_python, check_packages, check_locked_versions,
           check_playwright_browser, check_disk, check_timezone,
           check_config, check_private_key, check_chrome, check_browser_profile,
           check_database, check_archive, check_payout_table,
-          check_calibration_coverage, check_streams, check_collector,
-          check_streams_by_sport, check_metrics_writable,
+          check_calibration_coverage, check_streams, check_metrics_writable,
           check_raw_snapshots, check_backup,
           check_scheduled_tasks, check_services, check_orphans,
           check_ui_is_current, check_git)

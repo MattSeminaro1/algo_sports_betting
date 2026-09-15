@@ -123,7 +123,7 @@ def test_only_continuous_modules_are_supervised():
     absence says nothing and would be a permanent false ghost."""
     for module in doctor.SUPERVISED_MODULES:
         assert module in ("prediction.pickem_ui",
-                          "run.explore", "run.dashboards", "run.stream")
+                          "run.explore", "run.dashboards")
     assert "batch_pickem.daily" not in doctor.SUPERVISED_MODULES
     assert "run.sample_metrics" not in doctor.SUPERVISED_MODULES
 
