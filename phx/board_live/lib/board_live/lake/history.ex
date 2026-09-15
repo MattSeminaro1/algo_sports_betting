@@ -6,7 +6,7 @@ defmodule BoardLive.History do
   process, no cache, no state, because a query tab has no reason to hold a
   GenServer open between requests the way a continuously-updating one does.
 
-  Bounded the same way BoardLive.Replay and BoardLive.Board are: one day's
+  Bounded the same way BoardLive.Board is: one day's
   file already reached 18k lines / 4.5MB within about an hour of the
   archive running, so a full day (let alone every day it's ever run) is a
   real multi-hundred-thousand-line file eventually. @max_lines_scanned caps

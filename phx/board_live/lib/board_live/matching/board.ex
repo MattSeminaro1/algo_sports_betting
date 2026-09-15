@@ -35,11 +35,11 @@ defmodule BoardLive.Board do
   table doesn't accumulate stale rows unboundedly the way an upsert-only
   table otherwise would.
 
-  Read-only either way, same principle as BoardLive.Replay: this doesn't
-  scrape or drive a browser itself, it reads what Python's board capture
-  already wrote down. Reloads every @reload_interval_ms for the same
-  reason Replay does: both sources keep getting rewritten, and a snapshot
-  taken once at boot would go stale silently.
+  Read-only: this doesn't scrape or drive a browser itself, it reads what
+  Python's board capture (and, now, BoardLive.Relay's own writes) already
+  wrote down. Reloads every @reload_interval_ms because both sources keep
+  getting rewritten, and a snapshot taken once at boot would go stale
+  silently.
   """
   use GenServer
   require Logger
@@ -158,7 +158,7 @@ defmodule BoardLive.Board do
   @doc false
   # Public, pure, and separate from the file read so it's testable with
   # small fixtures instead of the real 30MB board -- same split as
-  # BoardLive.Replay's real_two_sided_player_prop?/to_quote.
+  # BoardLive.ParlayProtocol's real_two_sided_player_prop?/to_quote.
   def index_rows(raw_rows) do
     raw_rows
     |> Enum.filter(&valid_row?/1)

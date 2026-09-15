@@ -64,7 +64,7 @@ defmodule BoardLive.ParlayProtocolTest do
   end
 
   describe "to_envelope_payload/2" do
-    test "relabels a raw ParlayAPI row to Replay's expected field names" do
+    test "relabels a raw ParlayAPI row to the envelope shape real_two_sided_player_prop?/1 and to_quote/1 expect" do
       raw = %{
         "player" => "Josh Allen",
         "market_key" => "player_passing_yards",
@@ -89,7 +89,7 @@ defmodule BoardLive.ParlayProtocolTest do
              }
     end
 
-    test "output is accepted by Replay's own real_two_sided_player_prop?/1 unchanged" do
+    test "output is accepted by real_two_sided_player_prop?/1 unchanged" do
       raw = %{
         "player" => "Josh Allen",
         "market_key" => "player_passing_yards",
@@ -102,8 +102,8 @@ defmodule BoardLive.ParlayProtocolTest do
 
       envelope = PP.to_envelope_payload(raw, "americanfootball_nfl")
 
-      assert BoardLive.Replay.real_two_sided_player_prop?(envelope)
-      quote_ = BoardLive.Replay.to_quote(envelope)
+      assert PP.real_two_sided_player_prop?(envelope)
+      quote_ = PP.to_quote(envelope)
       assert quote_.player == "Josh Allen"
       assert quote_.over_american == -115
     end
@@ -123,7 +123,105 @@ defmodule BoardLive.ParlayProtocolTest do
           "basketball_nba"
         )
 
-      refute BoardLive.Replay.real_two_sided_player_prop?(one_sided)
+      refute PP.real_two_sided_player_prop?(one_sided)
+    end
+  end
+
+  # Moved here from BoardLive.ReplayTest when BoardLive.Replay was removed
+  # outright (2026-09-15) -- these two functions aren't vestigial fallback
+  # logic, BoardLive.ParlaySocket calls them on every real live row, so the
+  # coverage moved with them rather than being deleted along with the rest
+  # of the file. Fixtures pulled verbatim from the (since-deleted) real
+  # event log when this suite was first written.
+  describe "real_two_sided_player_prop?/1" do
+    @two_sided_prop %{
+      "venue" => "parlayapi",
+      "kind" => "quote",
+      "payload" => %{
+        "book" => "prophetx",
+        "player" => "Miguel Vargas",
+        "market" => "player_home_runs",
+        "sport" => "baseball_mlb",
+        "line" => 0.5,
+        "over_american" => 630,
+        "under_american" => -1050,
+        "is_dfs_flat_payout" => false
+      }
+    }
+
+    @moneyline %{
+      "payload" => %{
+        "book" => "kalshi",
+        "player" => nil,
+        "market" => "h2h",
+        "line" => nil,
+        "over_american" => 1150,
+        "under_american" => nil,
+        "is_dfs_flat_payout" => false
+      }
+    }
+
+    @one_sided_spread %{
+      "payload" => %{
+        "book" => "pinnacle",
+        "player" => "Aradhya Kshitij",
+        "market" => "spreads_sets",
+        "line" => -1.5,
+        "over_american" => 535,
+        "under_american" => nil,
+        "is_dfs_flat_payout" => false
+      }
+    }
+
+    @dfs_flat %{
+      "payload" => %{
+        "book" => "prizepicks",
+        "player" => "Some Player",
+        "market" => "player_points",
+        "line" => 20.5,
+        "over_american" => -115,
+        "under_american" => -115,
+        "is_dfs_flat_payout" => true
+      }
+    }
+
+    test "accepts a real two-sided player prop" do
+      assert PP.real_two_sided_player_prop?(@two_sided_prop)
+    end
+
+    test "rejects a moneyline (no player, not a player_ market)" do
+      refute PP.real_two_sided_player_prop?(@moneyline)
+    end
+
+    test "rejects a one-sided line (can't be devigged, not a real price)" do
+      refute PP.real_two_sided_player_prop?(@one_sided_spread)
+    end
+
+    test "rejects a DFS flat-payout row even though it's shaped two-sided" do
+      refute PP.real_two_sided_player_prop?(@dfs_flat)
+    end
+
+    test "rejects garbage input instead of raising" do
+      refute PP.real_two_sided_player_prop?(%{"not" => "an envelope"})
+      refute PP.real_two_sided_player_prop?(nil)
+    end
+
+    test "to_quote/1 maps a real payload to the board's quote shape" do
+      quote_ = PP.to_quote(@two_sided_prop)
+
+      assert quote_.player == "Miguel Vargas"
+      assert quote_.market == "player_home_runs"
+      assert quote_.line == 0.5
+      assert quote_.over_american == 630
+      assert quote_.under_american == -1050
+      assert quote_.book == "prophetx"
+      assert quote_.sport == "baseball_mlb"
+      assert %DateTime{} = quote_.at
+    end
+
+    test "to_quote/1: the line is always a float, even from an integer JSON value" do
+      payload = put_in(@two_sided_prop, ["payload", "line"], 1)
+      assert PP.to_quote(payload).line === 1.0
     end
   end
 end

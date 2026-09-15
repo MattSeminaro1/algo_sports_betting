@@ -27,9 +27,9 @@ defmodule BoardLive.Lake.Monitor do
 
   @doc """
   The most recent scan result -- nil before the first scan completes, and
-  also (same as BoardLive.ParlaySupervisor.enabled?/1's reasoning) when
-  this GenServer isn't running at all, which is the normal state under
-  `mix test` (:start_archive is false there) rather than an error.
+  also nil (not a crash) when this GenServer isn't running at all, which is
+  the normal state under `mix test` (:start_archive is false there) rather
+  than an error.
   """
   def stats do
     case Process.whereis(__MODULE__) do

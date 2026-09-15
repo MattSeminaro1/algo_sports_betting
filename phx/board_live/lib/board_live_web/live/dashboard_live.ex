@@ -2,11 +2,10 @@ defmodule BoardLiveWeb.DashboardLive do
   @moduledoc """
   The tabbed live dashboard from the design: Live Board / Matched Props /
   Recommendations / Performance / Coverage / Docs. "Live Board" is wired to
-  BoardLive.ParlaySocket's real live quotes plus BoardLive.Replay's captured
-  data as a baseline -- the rest are stubs so the tab shell exists to build
-  into as each stage of the migration lands. "Docs" is the other exception:
-  it's real content today, since it doesn't depend on any upstream feed --
-  keep it updated as each phase above actually ships.
+  BoardLive.ParlaySocket's real live quotes -- the rest are stubs so the tab
+  shell exists to build into as each stage of the migration lands. "Docs" is
+  the other exception: it's real content today, since it doesn't depend on
+  any upstream feed -- keep it updated as each phase above actually ships.
   """
   use BoardLiveWeb, :live_view
 
@@ -17,7 +16,7 @@ defmodule BoardLiveWeb.DashboardLive do
   @impl true
   def mount(_params, _session, socket) do
     if connected?(socket) do
-      Phoenix.PubSub.subscribe(BoardLive.PubSub, BoardLive.Replay.topic())
+      Phoenix.PubSub.subscribe(BoardLive.PubSub, BoardLive.ParlaySocket.topic())
       Phoenix.PubSub.subscribe(BoardLive.PubSub, BoardLive.Matcher.topic())
       Process.send_after(self(), :poll_control, @poll_interval_ms)
     end
@@ -230,9 +229,7 @@ defmodule BoardLiveWeb.DashboardLive do
       <h1 class="text-2xl font-bold mb-1">Board Live</h1>
       <p class="text-sm text-gray-500 mb-4">
         Rows below are live ParlayAPI quotes over a real websocket
-        (BoardLive.ParlaySocket, 4 sports) interleaved with BoardLive.Replay's
-        captured-data ticks as a baseline so the board never goes empty
-        during a reconnect backoff. See the Docs tab for details.
+        (BoardLive.ParlaySocket, 4 sports). See the Docs tab for details.
       </p>
 
       <div class="flex gap-1 border-b mb-4 flex-wrap">
@@ -598,7 +595,7 @@ defmodule BoardLiveWeb.DashboardLive do
           against -- a book quote for a tier you've unchecked here is simply
           never matched (and so never reaches Matched Props, Recommendations,
           or the archive), even while every sport above stays streaming.
-          This doesn't touch BoardLive.ParlaySocket or BoardLive.Replay at
+          This doesn't touch BoardLive.ParlaySocket at
           all: the quotes still flow, only the join to the board is filtered.
           Unchecking every tier stops matching (and therefore match-driven
           streaming output) entirely without stopping a single connection.
@@ -962,23 +959,6 @@ defmodule BoardLiveWeb.DashboardLive do
           <text x="685" y="238" text-anchor="middle" font-size="9" fill="#6b7280">
             db preferred when populated
           </text>
-          <rect
-            x="230"
-            y="196"
-            width="160"
-            height="52"
-            rx="6"
-            stroke-dasharray="4 3"
-            fill="#f9fafb"
-            stroke="#9ca3af"
-          />
-          <text x="310" y="213" text-anchor="middle">BoardLive.Replay</text>
-          <text x="310" y="229" text-anchor="middle" font-size="9" fill="#6b7280">
-            synthetic only now -- its
-          </text>
-          <text x="310" y="241" text-anchor="middle" font-size="9" fill="#6b7280">
-            old event log is deleted
-          </text>
           <rect x="590" y="270" width="190" height="44" rx="6" fill="#f0fdf4" stroke="#86efac" />
           <text x="685" y="297" text-anchor="middle">BoardLive.Board</text>
           <%!-- board:ticks topic --%>
@@ -1059,7 +1039,7 @@ defmodule BoardLiveWeb.DashboardLive do
 
         <g stroke="#6b7280" stroke-width="1.5" fill="none" marker-end="url(#arrow)">
           <path d="M115,66 L115,106" /> <path d="M685,66 L685,106" /> <path d="M685,158 L685,190" />
-          <path d="M115,158 L150,290" /> <path d="M310,248 L280,290" />
+          <path d="M115,158 L150,290" />
           <path d="M685,314 L685,270" /> <path d="M225,330 L340,380" />
           <path d="M685,270 L685,330 L470,405" /> <path d="M400,446 L400,480" />
           <path d="M340,520 L280,570" /> <path d="M480,520 L580,570" />
@@ -1236,17 +1216,6 @@ defmodule BoardLiveWeb.DashboardLive do
             </td>
           </tr>
           <tr class="border-b border-gray-100">
-            <td class="py-1 pr-3 font-mono text-xs whitespace-nowrap">BoardLive.Replay</td>
-            <td class="py-1 pr-3">
-              Fills in during a live-socket reconnect so the board never
-              goes blank. Deliberately synthetic-only now: its old
-              captured event log (data/events/venue=parlayapi) was the
-              retired algo-stream collector's real history, deleted
-              2026-09-14 (see "Found live" below) -- nothing writes that
-              venue anymore, so there was nothing left worth keeping.
-            </td>
-          </tr>
-          <tr class="border-b border-gray-100">
             <td class="py-1 pr-3 font-mono text-xs whitespace-nowrap">BoardLive.Board</td>
             <td class="py-1 pr-3">
               Holds the current PrizePicks board in memory, indexed for
@@ -1336,9 +1305,9 @@ defmodule BoardLiveWeb.DashboardLive do
             <td class="py-1 pr-3">Live Board</td>
             <td class="py-1 pr-3 text-green-600">live</td>
             <td class="py-1 pr-3">
-              BoardLive.ParlaySocket streams 4 sports over a real websocket;
-              BoardLive.Replay's captured-data ticks fill in as a baseline
-              (and full fallback if the socket has no key). See below.
+              BoardLive.ParlaySocket streams 4 sports over a real websocket,
+              reconnecting on its own backoff schedule when a connection
+              drops. See below.
             </td>
           </tr>
           <tr class="border-b border-gray-100">
@@ -1421,11 +1390,11 @@ defmodule BoardLiveWeb.DashboardLive do
         is stopped and its scheduled task
         disabled, so it can't pick up the same <code>PARLAY_API_KEY</code>
         env var and fight this connection for it -- Python is no longer the
-        live ParlayAPI collector. <code>BoardLive.Replay</code>
-        stays wired
-        in too, both broadcasting to the same topic: real-time when the
-        socket's up, real-but-slightly-older when it's mid-reconnect, so the
-        board never goes blank during a backoff window.
+        live ParlayAPI collector. <strong>BoardLive.Replay -- the synthetic-fallback GenServer that
+        used to fill reconnect gaps -- was removed outright 2026-09-15</strong>
+        (see "Found live" below for why). A brief reconnect now means a
+        brief gap in ticks, not a fabricated one indistinguishable from a
+        real quote.
       </p>
 
       <h2 class="text-lg font-semibold">Matching: real join, real math, narrower coverage</h2>
@@ -1513,18 +1482,18 @@ defmodule BoardLiveWeb.DashboardLive do
         reset, nothing is resumed.
       </p>
       <p>
-        <strong>Fixed, found from real use:</strong>
+        <strong>Fixed, found from real use (now moot, kept for the record):</strong>
         stopping a sport used to only stop its ParlaySocket -- BoardLive.Replay
-        (the captured-data baseline) kept cycling that sport's cached quotes
-        through regardless, unaware the control panel had turned it off.
-        Reported live: every sport stopped, NBA and MLB kept appearing anyway.
-        Fixed by tagging every quote with its sport and having Replay check
-        <code>BoardLive.ParlaySupervisor.enabled?/1</code>
-        before broadcasting a
-        replayed row -- true for every sport when there's no live-stream
-        supervisor running at all (nothing to defer to, so the fallback stays
-        a real fallback), otherwise deferring to that sport's actual on/off
-        state. Stopping a sport now genuinely silences it, live and replayed.
+        (the captured-data baseline that existed at the time) kept cycling
+        that sport's cached quotes through regardless, unaware the control
+        panel had turned it off. Reported live: every sport stopped, NBA
+        and MLB kept appearing anyway. Fixed at the time by tagging every
+        quote with its sport and having Replay defer to <code>BoardLive.ParlaySupervisor</code>'s
+        per-sport on/off state before broadcasting a replayed row. Moot as
+        of 2026-09-15: BoardLive.Replay was removed outright (see "Found
+        live" below), so stopping a sport now means its ParlaySocket
+        process is the only source for it, full stop -- there's no second
+        broadcaster left to keep in sync.
       </p>
       <p>
         The tier filter (Standard/Demon/Goblin -- the three tiers actually
@@ -1623,8 +1592,8 @@ defmodule BoardLiveWeb.DashboardLive do
         The History tab is BoardLive.Archive's read side -- a plain module,
         no GenServer, no cache: it opens the day's matched.jsonl on demand,
         filters (player substring, market/tier exact), and returns up to 200
-        rows newest-first. Bounded the same way BoardLive.Replay and
-        BoardLive.Board are (@max_lines_scanned) -- one day's archive already
+        rows newest-first. Bounded the same way BoardLive.Board is
+        (@max_lines_scanned) -- one day's archive already
         reached 18k lines / 4.5MB within about an hour of running, so a full
         day, let alone every day this has ever run, is a real multi-hundred-
         thousand-line file eventually. Recommendations also gained
@@ -1761,9 +1730,32 @@ defmodule BoardLiveWeb.DashboardLive do
         whole <code>date=</code>
         directory, both venues together, which would
         have taken the live board_live history down with it for any date
-        the two venues shared. BoardLive.Replay keeps running, unchanged
-        code, permanently on its synthetic-fallback path now that its
-        input is gone -- see its row in the box-by-box table above.
+        the two venues shared.
+      </p>
+      <p>
+        <strong>BoardLive.Replay removed outright, 2026-09-15.</strong>
+        Deleting the file above left it permanently on its synthetic-only
+        path -- and asking "do we even need this anymore" out loud surfaced
+        something worse than unused: BoardLive.Matcher can't tell a
+        synthetic tick from a real one. Both broadcast to the same <code>"board:ticks"</code>
+        topic in the identical shape, so a fabricated
+        quote (Ticker's five hardcoded players) could get joined against
+        the REAL PrizePicks board and broadcast on <code>"board:matched"</code>
+        indistinguishable from a genuine signal -- feeding Matched Props and
+        Recommendations. That was a defensible tradeoff back when it covered
+        for a live socket that hadn't been built yet; with
+        BoardLive.ParlaySocket now the real, reliable, reconnecting source
+        across all 4 sports, it was just risk with no remaining upside.
+        Removed: the GenServer, the file-scan/staleness-gate machinery
+        (moot once there's no file to scan), and BoardLive.Ticker (its only
+        remaining caller). Its two pure, load-bearing functions --
+        <code>real_two_sided_player_prop?/1</code>
+        and <code>to_quote/1</code>
+        -- are NOT vestigial fallback logic, though: BoardLive.ParlaySocket
+        calls them on every real row to decide what counts as a price and
+        to shape it into a quote, so they moved to <code>BoardLive.ParlayProtocol</code>
+        (the module that already held the rest of the live socket's pure
+        logic) rather than disappearing with the rest of the file.
       </p>
 
       <h2 class="text-lg font-semibold">

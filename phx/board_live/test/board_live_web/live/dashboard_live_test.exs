@@ -2,7 +2,8 @@ defmodule BoardLiveWeb.DashboardLiveTest do
   @moduledoc """
   Proves the GenServer -> PubSub -> LiveView wire without needing a real
   browser: Phoenix.LiveViewTest runs an actual LiveView process in-memory and
-  lets us push a PubSub broadcast at it directly, same as BoardLive.Replay does.
+  lets us push a PubSub broadcast at it directly, on the same "board:ticks"
+  topic BoardLive.ParlaySocket publishes to for real.
   """
   use BoardLiveWeb.ConnCase, async: true
   import Phoenix.LiveViewTest
@@ -29,17 +30,19 @@ defmodule BoardLiveWeb.DashboardLiveTest do
       at: DateTime.utc_now()
     }
 
-    Phoenix.PubSub.broadcast(BoardLive.PubSub, BoardLive.Replay.topic(), {:tick, fake_quote})
+    Phoenix.PubSub.broadcast(
+      BoardLive.PubSub,
+      BoardLive.ParlaySocket.topic(),
+      {:tick, fake_quote}
+    )
 
     html = render(view)
-    # Not an exact "Live Board (1)": BoardLive.Replay ticks for real once a
-    # second in every env, this test's own subscription included, so a
-    # genuine tick can land in the gap between the broadcast above and this
-    # render -- observed flaky exactly that way. The count going up at all
-    # (not staying at the pre-broadcast 0) is what actually matters here;
-    # the fake quote's own content proves THIS broadcast specifically made
-    # it into the table, which no possible count race can fake.
-    assert html =~ ~r/Live Board \([1-9]\d*\)/
+    # An exact count is safe here: BoardLive.ParlaySocket isn't started in
+    # the test env (:start_parlay_stream is false), and BoardLive.Replay
+    # (which used to tick synthetically once a second in every env,
+    # including tests) was removed outright 2026-09-15 -- nothing else
+    # broadcasts to this topic, so this broadcast is the only tick.
+    assert html =~ "Live Board (1)"
     assert html =~ "Test Player"
     assert html =~ "testbook"
     # -115 / +105: the odds column, and the explicit + sign on plus money so
@@ -66,8 +69,8 @@ defmodule BoardLiveWeb.DashboardLiveTest do
 
     mlb_quote = %{nba_quote | id: 2, player: "MLB Player", sport: "baseball_mlb"}
 
-    Phoenix.PubSub.broadcast(BoardLive.PubSub, BoardLive.Replay.topic(), {:tick, nba_quote})
-    Phoenix.PubSub.broadcast(BoardLive.PubSub, BoardLive.Replay.topic(), {:tick, mlb_quote})
+    Phoenix.PubSub.broadcast(BoardLive.PubSub, BoardLive.ParlaySocket.topic(), {:tick, nba_quote})
+    Phoenix.PubSub.broadcast(BoardLive.PubSub, BoardLive.ParlaySocket.topic(), {:tick, mlb_quote})
     render(view)
 
     html =
@@ -313,7 +316,7 @@ defmodule BoardLiveWeb.DashboardLiveTest do
 
     Phoenix.PubSub.broadcast(
       BoardLive.PubSub,
-      BoardLive.Replay.topic(),
+      BoardLive.ParlaySocket.topic(),
       {:tick,
        %{
          id: 1,
@@ -497,7 +500,13 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     # deletion (2026-09-14) -- regression guard so this Docs tab can't
     # drift back to describing the pre-cutover state.
     assert html =~ "Cut over 2026-09-14"
-    assert html =~ "synthetic only now"
+    assert html =~ "synthetic-only"
     refute html =~ "venue=parlayapi (old)"
+    # BoardLive.Replay's removal (2026-09-15) -- regression guard so the
+    # Docs tab can't drift back to describing Replay as still running, and
+    # so the diagram box (removed) can't silently reappear.
+    assert html =~ "BoardLive.Replay removed outright, 2026-09-15"
+    assert html =~ "can&#39;t tell a"
+    refute html =~ "BoardLive.Replay</text>"
   end
 end

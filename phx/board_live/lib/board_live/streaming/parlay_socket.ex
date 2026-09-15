@@ -26,12 +26,15 @@ defmodule BoardLive.ParlaySocket do
   use GenServer
   require Logger
 
-  alias BoardLive.{ParlayProtocol, Replay}
+  alias BoardLive.ParlayProtocol
 
   @topic "board:ticks"
   @host ~c"parlay-api.com"
   @port 443
   @silence_timeout_ms 75_000
+
+  @doc "The PubSub topic every live quote broadcasts on -- BoardLive.Matcher's input."
+  def topic, do: @topic
 
   def start_link(sport) when is_binary(sport) do
     GenServer.start_link(__MODULE__, sport, name: via(sport))
@@ -290,8 +293,8 @@ defmodule BoardLive.ParlaySocket do
   defp publish_row(state, row) when is_map(row) do
     envelope = ParlayProtocol.to_envelope_payload(row, state.sport)
 
-    if Replay.real_two_sided_player_prop?(envelope) do
-      q = Replay.to_quote(envelope)
+    if ParlayProtocol.real_two_sided_player_prop?(envelope) do
+      q = ParlayProtocol.to_quote(envelope)
       Phoenix.PubSub.broadcast(BoardLive.PubSub, @topic, {:tick, q})
       published = state.published_count + 1
 
