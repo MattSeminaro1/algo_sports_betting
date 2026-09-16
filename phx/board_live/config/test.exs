@@ -22,6 +22,12 @@ config :board_live, :start_parlay_stream, false
 # suite would write test fixtures into the project's real data directory.
 config :board_live, :start_archive, false
 
+# BoardLive.Health makes real outbound HTTP requests to the dead man's switch
+# on a timer. Left running, the test suite would ping it from CI and report a
+# system as alive that is not running at all -- monitoring that lies in the
+# reassuring direction. snapshot/0 stays fully testable; only the pinger stops.
+config :board_live, :start_health_monitor, false
+
 # Print only warnings and errors during test
 config :logger, level: :warning
 

@@ -31,7 +31,8 @@ defmodule BoardLive.ParlaySocketTest do
       published_count: 0,
       delay_ms: 1_000,
       reconnect_pending?: false,
-      silence_ref: make_ref()
+      silence_ref: make_ref(),
+      last_frame_at: nil
     }
   end
 
@@ -79,6 +80,71 @@ defmodule BoardLive.ParlaySocketTest do
     assert ParlaySocket.handle_info(msg, state) == {:noreply, state}
   end
 
+  # THE 2026-09-15 20:35 OUTAGE, in one message.
+  #
+  # ParlayAPI returned HTTP 530 with the body "error code: 1033\n" -- a
+  # Cloudflare tunnel failure upstream, nothing to do with this box or the key.
+  # gun reports a rejected upgrade as :gun_response (handled, above) and then
+  # delivers the response BODY as :gun_data, which had no clause and was
+  # missing from the list of gun shapes the fallback enumerated.
+  #
+  # Every sport got the same 530 in the same second, because they all dial the
+  # same host. Four processes died together, that exceeded the supervisor's
+  # restart budget, and the ENTIRE APPLICATION shut down -- crash dump, ports
+  # closed, archive stopped. From one unhandled message shape during someone
+  # else's outage.
+  test "a rejected upgrade's :gun_data body is ignored, not crashed on" do
+    state = fresh_state()
+    msg = {:gun_data, stale_pid(), stale_ref(), :fin, "error code: 1033\n"}
+    assert ParlaySocket.handle_info(msg, state) == {:noreply, state}
+  end
+
+  # The real 530 arrived on the LIVE connection, not a stale one -- the upgrade
+  # this process was waiting for is exactly what got rejected. A fallback that
+  # only tolerated stale messages would still have died.
+  test "a :gun_data on the CURRENT connection is ignored too" do
+    state = fresh_state()
+    msg = {:gun_data, state.conn_pid, state.stream_ref, :fin, "error code: 1033\n"}
+    assert ParlaySocket.handle_info(msg, state) == {:noreply, state}
+  end
+
+  # Enumerating gun's message shapes is what failed: the list was written as
+  # complete, and was not. The catch-all is what makes the next omission a log
+  # line instead of an outage.
+  test "an entirely unknown message is logged and survived, not crashed on" do
+    state = fresh_state()
+
+    assert ParlaySocket.handle_info({:something_gun_grows_later, 1, 2, 3}, state) ==
+             {:noreply, state}
+
+    assert ParlaySocket.handle_info(:a_bare_atom, state) == {:noreply, state}
+  end
+
+  # A RECONNECT MUST RESET THE BACKOFF, and for a long time nothing did.
+  #
+  # delay_ms was written in exactly two places -- init/1 and
+  # schedule_reconnect/2 -- so a run of :other failures ratcheted it to the 60s
+  # cap and left it there for the life of the process, however healthy the link
+  # then became. The next single blip cost a minute of ticks instead of a
+  # second.
+  #
+  # It hid behind a crash: an unhandled message killed the process, the
+  # supervisor restarted it, and init/1 reset the backoff as a side effect.
+  # Fixing that crash on 2026-09-15 is what made this reachable -- which is the
+  # general lesson worth keeping. Removing a crash can promote a latent bug to
+  # a live one, so it is worth asking what a crash was papering over.
+  test "connecting resets the reconnect backoff, not just the frame count" do
+    ratcheted = %{fresh_state() | delay_ms: 60_000, session_frames: 99}
+
+    msg =
+      {:gun_upgrade, ratcheted.conn_pid, ratcheted.stream_ref, ["websocket"], []}
+
+    {:noreply, state} = ParlaySocket.handle_info(msg, ratcheted)
+
+    assert state.delay_ms == BoardLive.ParlayProtocol.initial_other_backoff_ms()
+    assert state.session_frames == 0
+  end
+
   test "the CURRENT connection's frame is still handled (not accidentally caught by the stale fallback)" do
     state = fresh_state()
     heartbeat = ~s({"type":"heartbeat"})
@@ -89,5 +155,8 @@ defmodule BoardLive.ParlaySocketTest do
     # resets the silence timer (a new ref).
     assert new_state.session_frames == 1
     refute new_state.silence_ref == state.silence_ref
+    # ...and stamps the frame clock. A HEARTBEAT counts: that is the whole
+    # reason frame age can be judged without a slate-sized grace period.
+    assert is_integer(new_state.last_frame_at)
   end
 end

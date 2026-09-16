@@ -1136,6 +1136,129 @@ defmodule BoardLiveWeb.DashboardLive do
         the running status of that migration, not a finished feature list --
         update it as each phase below actually lands.
       </p>
+      <p>
+        <strong>What starts this app:</strong>
+        the Windows service <code>board_live_board_live</code>, installed by
+        <code>deploy/board_live_service.ps1</code>
+        from a <code>MIX_ENV=prod</code>
+        release. The wrapper is <strong>erlsrv</strong>, which ships inside
+        erts -- Erlang's own answer to "run the BEAM as a Windows service" --
+        so the VM is supervised by the Service Control Manager the way it would
+        be by systemd on Linux: started at boot with nobody logged in, and
+        restarted on failure by SCM policy rather than by a person. It is NOT
+        in <code>install_tasks.ps1</code>; everything there drives a browser
+        and genuinely needs a desktop session, while this needs a port and a
+        disk.
+      </p>
+      <p>
+        That is a fix, not a default. Until 2026-09-15 nothing started this app
+        at all -- <code>docs/live_ui.md</code>
+        said to run <code>mix phx.server</code>
+        by hand -- so when the box rebooted at 09:31 that morning and nobody
+        logged in until 19:14, the live feed was simply gone for ten hours on a
+        machine that was powered on the entire time. Every check reported
+        healthy throughout, because a process that never starts logs no
+        failure. Ticks missed are missed for good: the book's quote on a game
+        that has since started cannot be fetched back. The 18:30 watchdog now
+        raises <code>live_feed_stalled</code>
+        off <code>shared.eventlog</code>
+        venue freshness, so the next one is loud.
+      </p>
+      <p>
+        <strong>OTP was never the missing piece, which is worth being precise
+        about.</strong>
+        <code>BoardLive.Supervisor</code>
+        is a real <code>:one_for_one</code>
+        tree over Board, Matcher, ParlaySupervisor, Archive, the lake
+        maintenance workers, Relay and the Endpoint. ParlaySocket dropping its
+        connection or Archive crashing on a bad write is handled exactly as you
+        would hope, invisibly. None of that failed on the 15th. What no runtime
+        can do is supervise its own absence: once the OS has killed the VM
+        there is no supervisor left to run, and supervision trees bottom out at
+        "something outside must start this." That something is the service
+        above -- the layer underneath Elixir, not inside it.
+      </p>
+      <p>
+        Two consequences of being a service rather than a scheduled task, both
+        deliberate. It does NOT inherit your user environment: a Windows
+        service gets the system block, so
+        <code>PARLAY_API_KEY</code>
+        and <code>SECRET_KEY_BASE</code>
+        are baked into the service definition at install time. Installed the
+        obvious way instead, it would start cleanly, serve both ports, and
+        never connect to ParlayAPI -- green everywhere, feed dead. And
+        controlling it needs elevation, where a scheduled task did not; the
+        trade is accepted because SCM restarts a crash on its own, so the
+        manual path is only for a wedged VM.
+      </p>
+      <p>
+        <strong>Four layers, because each one is blind to the next.</strong>
+        <code>BoardLive.Supervisor</code>
+        restarts a crashed child but cannot survive its own VM dying. The
+        Windows service restarts a dead VM but cannot see one that is alive and
+        producing nothing. The feed check below catches that, but runs on this
+        machine and so dies with it. Only the last one survives the box itself.
+      </p>
+      <p>
+        <strong>How "stalled" is decided, and why it stopped taking two
+        hours.</strong>
+        <code>BoardLive.Health.snapshot/0</code>
+        is the single place that decides, and it has two callers:
+        <code>/api/health</code>
+        serves it (503 when every sport is silent) and the GenServer beside it
+        reads it on a 60s timer. One function on purpose -- two copies of "what
+        counts as healthy" drift, and then the dashboard and the alert disagree
+        about whether anything is wrong.
+      </p>
+      <p>
+        The reason that is worth a new endpoint: the old check read the
+        ARCHIVE's file mtime, and matched rows are slate-driven -- a thin
+        Tuesday legitimately produces none for hours, so it had to allow a
+        two-hour grace before daring to call anything wrong. Frames are
+        heartbeat-driven. The upstream sends one every 30 seconds whether or
+        not a game exists, which is why
+        <code>@silence_timeout_ms</code>
+        is 75 seconds. Judging on frames instead of rows turns a two-hour maybe
+        into a sub-minute certainty, and the archive check stays as the slower,
+        independent second opinion.
+      </p>
+      <p>
+        <strong>The app reports; it never decides.</strong>
+        Nothing in here pushes an alert, because a process cannot report its
+        own absence -- if this app is down so is
+        <code>/api/health</code>, and the ABSENCE of a reply is the signal.
+        <code>run/pulse.py</code>
+        looks for exactly that absence every five minutes, because noticing it
+        is the one thing this app structurally cannot do for itself.
+      </p>
+      <p>
+        <strong>The dead man's switch is pinged from HERE, not from Python,
+        and that placement is the whole point.</strong>
+        <code>BoardLive.Health</code>
+        pings <code>DEADMAN_URL</code>
+        every 60 seconds while healthy and hits <code>/fail</code>
+        when it knows it is not, so an external service alerts the moment the
+        pings stop. Put that pinger in a Python script instead and it would
+        cheerfully keep reporting "alive" while this app was dead -- monitoring
+        that lies in the reassuring direction. Because the arbiter is off-box,
+        it is also the only signal here that survives the machine losing power,
+        which is the one failure every other check on this list shares fate
+        with. Unset by default, and
+        <code>/api/health</code>
+        reports <code>deadman_configured</code>
+        so an unarmed switch cannot be mistaken for a quiet one.
+      </p>
+      <p>
+        <strong>BoardLive.VmMonitor</strong>
+        covers the failure none of the above sees: not a crash, but slow
+        degradation. It registers
+        <code>:erlang.system_monitor</code>
+        for long GC pauses, oversized heaps and busy ports, and only LOGS them.
+        Deliberately not alerts -- a long GC while indexing the board is normal,
+        and paging on normal behaviour is how a signal gets muted. Its value is
+        being in <code>data/logs/board_live.log</code>
+        next to whatever went wrong an hour later.
+      </p>
 
       <h2 class="text-lg font-semibold">How it fits together</h2>
       <p class="text-xs text-gray-500">
@@ -1752,6 +1875,39 @@ defmodule BoardLiveWeb.DashboardLive do
         rather than a new format to learn. A plain File.write per match,
         still, rather than a buffered handle -- extend that when a real
         consumer needs the extra throughput, not speculatively.
+      </p>
+      <p>
+        <strong>The directory convention was not enough, and the gap cost
+        four days.</strong>
+        Matching <code>date=/venue=</code>
+        got this into the right tree, but every Python reader in
+        <code>shared/eventlog.py</code>
+        looked for the literal basename <code>events.jsonl</code>, and this
+        app writes <code>matched.jsonl</code>. So from Python the busiest
+        venue on the disk read as an EMPTY directory:
+        <code>venue_freshness</code>
+        reported it infinitely old and <code>run/doctor.py</code>
+        rendered that as "unreadable". Three separate comments -- in
+        <code>install_tasks.ps1</code>, <code>run/doctor.py</code>
+        and <code>shared/eventlog.py</code>
+        -- then concluded from the tooling's own silence that the durable
+        log had no replacement at all, while it was quietly writing 284MB
+        in a single day. Fixed 2026-09-15: freshness reads either basename
+        (<code>_FRESHNESS_STEMS</code>).
+      </p>
+      <p>
+        That fix is scoped to FRESHNESS on purpose.
+        <code>partitions()</code>/<code>replay()</code>
+        and <code>run/compact_events.py</code>
+        still read <code>events.jsonl</code>
+        alone, because these rows carry a different schema (an ISO-8601
+        <code>at</code>, no <code>ingest_ts</code>, which is what replay
+        orders by) and because this app's own Compactor already owns these
+        files -- pointing the Python job at them too would put two
+        compactors on one file. Reading "has anything arrived lately" needs
+        neither: with no <code>ingest_ts</code>
+        to parse, the reading falls back to mtime, which for a file being
+        appended to right now is the honest answer.
       </p>
 
       <p>

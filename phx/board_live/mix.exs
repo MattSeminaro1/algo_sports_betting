@@ -21,8 +21,12 @@ defmodule BoardLive.MixProject do
   def application do
     [
       mod: {BoardLive.Application, []},
-      # :ssl explicitly -- ParlaySocket connects over wss:// (transport: :tls)
-      extra_applications: [:logger, :runtime_tools, :ssl]
+      # :ssl explicitly -- ParlaySocket connects over wss:// (transport: :tls).
+      # :inets for :httpc, which BoardLive.Health uses to ping the dead man's
+      # switch. Both must be listed: a release only ships the applications it
+      # is told about, so a missing one here is an app that boots fine in
+      # `mix phx.server` and dies on the first call in production.
+      extra_applications: [:logger, :runtime_tools, :ssl, :inets]
     ]
   end
 
@@ -94,7 +98,14 @@ defmodule BoardLive.MixProject do
       setup: ["deps.get", "assets.setup", "assets.build"],
       "assets.setup": ["tailwind.install --if-missing", "esbuild.install --if-missing"],
       "assets.build": ["compile", "tailwind board_live", "esbuild board_live"],
+      # "compile" FIRST, exactly as assets.build does. LiveView emits colocated
+      # hooks and CSS into _build/<env>/phoenix-colocated during compilation,
+      # and app.css imports them. Without it, the first prod build on a machine
+      # fails with "Can't resolve 'phoenix-colocated/board_live/colocated.css'"
+      # -- and only the first, because once _build/prod exists the stale copy
+      # satisfies the import, so the bug hides the moment you retry.
       "assets.deploy": [
+        "compile",
         "tailwind board_live --minify",
         "esbuild board_live --minify",
         "phx.digest"

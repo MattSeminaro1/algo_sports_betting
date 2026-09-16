@@ -513,14 +513,21 @@ def check_metrics_writable() -> Check:
 # now, and not a fault -- it is deliberately off), while check_streams_by_sport
 # said "no stream history yet" (also permanently true, also not a fault).
 #
-# NOTE, found while removing these: BoardLive.ParlaySocket is live matching
-# only -- it broadcasts ticks over PubSub and persists nothing. The durable,
-# unfiltered (DFS books included), tick-by-tick event log run/stream.py used
-# to write for backtesting has had no replacement since 2026-09-11. Confirmed
-# and accepted as of 2026-09-15, not overlooked -- if that capability is
-# needed again, it needs deliberate new work (either re-enabling the retired
-# collector or porting raw capture into BoardLive.ParlaySocket), not an
-# assumption that BoardLive.ParlaySocket already covers it.
+# NOTE, written while removing these and CORRECTED later the same day: the
+# claim here was that BoardLive.ParlaySocket "persists nothing" and that the
+# durable event log had no replacement. That was WRONG, and wrong in the
+# expensive direction -- it described a data loss that was not happening.
+# BoardLive.Archive (phx/board_live) has been appending every matched row to
+# data/events/date=<UTC>/venue=board_live/matched.jsonl since 2026-09-11, in
+# run/stream.py's own directory convention; the 2026-09-15 partition alone
+# holds 284MB. shared/eventlog.py and install_tasks.ps1 repeated the same
+# wrong sentence and were corrected together.
+#
+# What is genuinely NOT replaced is RAW capture. Archive subscribes to
+# "board:matched", so it keeps what matched the PrizePicks board. run/stream.py
+# kept every tick from every book, matched or not. Backtesting a market the
+# board never listed still needs deliberate new work -- that part of the old
+# note stands.
 
 
 def check_raw_snapshots() -> Check:
@@ -545,7 +552,13 @@ def check_raw_snapshots() -> Check:
 EXPECTED_TASKS = ["algo - coverage audit 8AM CT", "algo - account batch",
                   "algo - watchdog", "algo - compact events", "algo - sync games",
                   "algo - settle outcomes", "algo - snapshot lines",
-                  "algo - digest", "algo - backup", "algo - sample metrics"]
+                  "algo - digest", "algo - backup", "algo - sample metrics",
+                  "algo - pulse"]
+# board_live is deliberately NOT here, and is not a scheduled task at all: it
+# is a Windows service (board_live_board_live, via erlsrv). check_services
+# probes its port, which is the reading that matters for anything long-running.
+# tests/test_doctor.py enforces that this list matches the installer's $Jobs
+# exactly, and caught the attempt to put it here.
 
 
 # Jobs that exit non-zero BY DESIGN when they have something to say. The
@@ -632,8 +645,15 @@ SERVICES = {
     # capability has no replacement, so "up" here no longer implies entry_legs
     # is still growing. See phx/board_live's Docs tab, "BoardLive.Relay"
     # section, for the full list of what did and did not carry over.
+    # Owned by the board_live_board_live Windows service since 2026-09-15.
+    # Before that nothing owned it: this probe could report the relay down and
+    # the only remedy was a human remembering `mix phx.server`, which on
+    # 2026-09-15 took ten hours. The same process also carries ParlaySocket,
+    # the Matcher and BoardLive.Archive, so this port being shut means the live
+    # archive has stopped growing too -- check_streams is what reads that.
     "relay": (8788, "captures live board/account/entry updates from the "
-                    "browser extension -- NOT entry_legs, see comment above"),
+                    "browser extension -- NOT entry_legs, see comment above; "
+                    "also the live feed + archive (board_live service)"),
     "ui": (8789, "the pages"),
     "datasette (explore)": (8790, "ad-hoc SQL over the archive"),
     "grafana (dashboards)": (3000, "the dashboards"),
@@ -676,9 +696,15 @@ def check_services() -> Check:
 #
 # prediction.pickem_bridge / "algo - bridge" retired 2026-09-15 (superseded by
 # BoardLive.Relay, an Elixir/Bandit process this check has no way to name --
-# it isn't a `python -m X` module, and its own task is permanently disabled)
+# it isn't a `python -m X` module, so _python_processes cannot see it)
 # -- see check_orphans' docstring for the real outage that module was the
 # subject of; the incident is real history even though the module is gone.
+#
+# That Elixir process DOES have an owner now: the Windows service
+# board_live_board_live (erlsrv), installed 2026-09-15 by
+# deploy/board_live_service.ps1. It is absent here only because this check
+# greps python command lines; check_services probes its port (8788) instead,
+# which is the reading that matters for it.
 # run.stream / "algo - stream" retired 2026-09-15 alongside check_collector
 # and check_streams_by_sport above (same reason: both existed to supervise
 # this specific module, which is now permanently off).

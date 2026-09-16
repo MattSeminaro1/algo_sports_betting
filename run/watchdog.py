@@ -26,7 +26,7 @@ import sys
 import time
 from pathlib import Path
 
-from shared import notify
+from shared import alertstate, notify
 
 # Shared with run.doctor, which reads the same `Last Result` field.
 from run import taskcodes
@@ -377,6 +377,127 @@ def check_closing_lines() -> dict | None:
     return None
 
 
+# board_live's own health endpoint. Loopback, because that is where it binds.
+HEALTH_URL = "http://127.0.0.1:4000/api/health"
+HEALTH_TIMEOUT_S = 5.0
+
+
+def _board_live_health() -> dict | None:
+    """What board_live says about its own sockets, or None if it has no news.
+
+    THE ABSENCE OF A REPLY IS ALSO AN ANSWER, and it is the important one: a
+    process cannot report that it is not running. An unreachable endpoint means
+    the app is down, which is the failure that cost ten hours on 2026-09-15 and
+    which no amount of self-reporting inside that app could ever have raised.
+
+    Returns None when everything is fine AND when the reading is inconclusive,
+    so the archive-mtime check below still gets its say. This is a fast, sharp
+    signal layered over a slow, certain one -- not a replacement for it.
+    """
+    import json as _json
+    import urllib.error
+    import urllib.request
+
+    try:
+        with urllib.request.urlopen(HEALTH_URL, timeout=HEALTH_TIMEOUT_S) as r:
+            body = _json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        # 503 ONLY. That is this endpoint deliberately saying "reachable, and
+        # every socket is silent". Any other status means something else is
+        # answering -- most likely an older build with no /api/health at all,
+        # which 404s. Treating a 404 as a dead feed would fire a high-priority
+        # alert every time a release lagged the checker by one deploy, which is
+        # a false alarm manufactured by the monitoring itself. Inconclusive
+        # falls through to the archive-mtime check, which needs no cooperation
+        # from the app.
+        if e.code != 503:
+            return None
+        try:
+            body = _json.loads(e.read().decode("utf-8"))
+        except Exception:  # noqa: BLE001
+            return {"issue": "live_feed_stalled", "action": "board_live",
+                    "title": "Live feed reported unhealthy",
+                    "body": "board_live returned 503 from its health endpoint "
+                            "but the response body could not be read."}
+    except Exception:  # noqa: BLE001 -- connection refused, timeout, DNS, all the same
+        # NOT a finding on its own. The service restarts on failure and a
+        # reading taken mid-restart would page about a system that is already
+        # fixing itself. Falling through to the archive check means a genuine
+        # outage is still caught, just by the slower path -- and check_services
+        # in run.doctor probes the port for the same reason.
+        return None
+
+    if body.get("status") == "ok":
+        return None
+
+    silent = [s["sport"] for s in body.get("sports", []) if not s.get("streaming?")]
+    total = body.get("sports_total") or len(silent)
+    return {"issue": "live_feed_stalled", "action": "board_live",
+            "title": f"Live feed silent on {len(silent)}/{total} sports",
+            "body": (f"board_live reports no recent frames for: "
+                     f"{', '.join(silent)}. The upstream heartbeats every 30s, "
+                     f"so silence here is a dead link rather than a thin slate. "
+                     f"Ticks not captured cannot be backfilled.")}
+
+
+def check_live_feeds() -> dict | None:
+    """Has a supervised event-log venue gone quiet?
+
+    THE GAP NOTHING WATCHED. On 2026-09-15 the box rebooted at 09:31 and
+    board_live -- the live book feed and the only thing writing the durable
+    archive -- stayed dead until 19:33, because it was started by hand and no
+    human was there to retype `mix phx.server`. Ten hours, unrecoverable (a
+    tick not captured is gone), and EVERY check here passed throughout: the
+    board file was yesterday's and fresh enough, the tasks that did run exited
+    0, and no job failed because no job ran. The 18:30 watchdog said one thing
+    that night, about unresolved identities.
+
+    run.doctor has judged venue freshness for a while, but the doctor only
+    speaks when asked. This is the same reading on the schedule that pushes.
+
+    Cadence and the late/supervised distinction both come from
+    shared.eventlog.VENUE_CADENCE, so an UNSUPERVISED venue -- one nothing is
+    configured to drive -- can never raise this. Silence there is a
+    configuration gap, not a fault, and paging about it every evening is how a
+    check teaches you to swipe it away.
+    """
+    from shared import eventlog
+
+    # ASK THE APP FIRST. It knows something the filesystem cannot: how long
+    # since a FRAME arrived. The upstream heartbeats every 30s, so frames come
+    # whether or not a single game is on the board -- which makes their absence
+    # unambiguous, where an absence of matched rows is just a thin slate.
+    #
+    # That is the difference between finding out in ~2 minutes and finding out
+    # in 2 hours, and the archive mtime below is why it used to be 2 hours.
+    verdict = _board_live_health()
+    if verdict:
+        return verdict
+
+    late = [v for v in eventlog.venue_freshness() if v["late"]]
+    if not late:
+        return None
+
+    # A venue whose partitions hold nothing readable is infinitely old, and
+    # "silent infh" is not a reading anyone can act on -- the same wording
+    # guard run.doctor's check_streams already carries.
+    def age(v) -> str:
+        return "unreadable" if not v.get("readable", True) else f"{v['age_h']:.1f}h"
+
+    worst = max(late, key=lambda v: v.get("age_h") or 0.0)
+    who = ", ".join(f"{v['venue']} {age(v)}" for v in late)
+    # board_live is the one with a restart button, because it is the one that
+    # is a long-running process rather than a scheduled pass.
+    action = "board_live" if any(v["venue"] == "board_live" for v in late) else "none"
+    return {"issue": "live_feed_stalled", "action": action,
+            "title": f"{worst['venue']} feed silent {age(worst)}",
+            "body": (f"Supervised venue(s) past twice their interval: {who}. "
+                     f"Ticks not captured cannot be backfilled -- the book "
+                     f"quotes for a game that has started are gone. Usually "
+                     f"the process died with the machine and nothing brought "
+                     f"it back: check `Get-Service board_live_board_live`.")}
+
+
 def check_orphan_runs() -> dict | None:
     """Jobs that started and never reported an end.
 
@@ -445,8 +566,8 @@ def check_flatlined() -> dict | None:
 
 CHECKS = (check_task_ran, check_board, check_settlement, check_credits,
           check_account, check_outcomes, check_identity_conflicts,
-          check_closing_lines, check_orphan_runs, check_job_failures,
-          check_flatlined)
+          check_closing_lines, check_live_feeds, check_orphan_runs,
+          check_job_failures, check_flatlined)
 
 
 def run_checks() -> list[dict]:
@@ -537,6 +658,22 @@ def main() -> None:
         return setup()
 
     found = run_checks()
+
+    # WHAT STOPPED BEING WRONG, said once. Computed before anything else is
+    # pushed so a run that both fixes one thing and finds another reports both,
+    # and so a --dry-run cannot silently consume the resolution.
+    present = {f["issue"] for f in found}
+    if not args.dry_run:
+        for r in alertstate.take_resolved(present):
+            if not r["announce"]:
+                continue
+            notify.push(
+                f"Resolved: {r['issue']}",
+                f"Clear after {r['lasted_s'] / 3600:.1f}h "
+                f"({r['sent_count']} alert(s)). Nothing to do.",
+                priority="low", tags="white_check_mark")
+            print(f"  resolved: {r['issue']}")
+
     if not found:
         print("all checks pass")
         if args.force:
@@ -547,8 +684,19 @@ def main() -> None:
 
     print(f"{len(found)} finding(s):")
     for f in found:
-        print(f"  {f['issue']}: {f['title']}")
-        alert(f, args.dry_run)
+        # SUPPRESSION IS THE POINT, not a nicety. Without it this pushes every
+        # finding at high priority on every run, which at one run a day already
+        # produced eleven consecutive nights of identical identity_conflicts
+        # pushes -- and is the only reason the feed check cannot simply be run
+        # every few minutes.
+        send, why = alertstate.should_send(f["issue"])
+        print(f"  {f['issue']}: {f['title']}  [{why}]")
+        if send:
+            if alertstate.is_escalated(f["issue"]):
+                f = {**f, "title": "STILL BROKEN: " + f["title"]}
+            alert(f, args.dry_run)
+        if not args.dry_run:
+            alertstate.record_seen(f["issue"], send)
     raise SystemExit(1)
 
 

@@ -12,6 +12,9 @@ defmodule BoardLive.Application do
         BoardLiveWeb.Telemetry,
         {DNSCluster, query: Application.get_env(:board_live, :dns_cluster_query) || :ignore},
         {Phoenix.PubSub, name: BoardLive.PubSub},
+        # Early, and before anything that does real work: it can only report
+        # pathologies it was registered in time to see.
+        BoardLive.VmMonitor,
         BoardLive.Board,
         BoardLive.Matcher
       ] ++
@@ -19,15 +22,42 @@ defmodule BoardLive.Application do
         archive_children() ++
         lake_maintenance_children() ++
         relay_children() ++
+        health_children() ++
         [
           # Start to serve requests, typically the last entry
           BoardLiveWeb.Endpoint
         ]
 
-    # See https://elixir.hexdocs.pm/Supervisor.html
-    # for other strategies and supported options
-    opts = [strategy: :one_for_one, name: BoardLive.Supervisor]
-    Supervisor.start_link(children, opts)
+    # INTENSITY RAISED FROM THE DEFAULT 3-in-5s, which is the other half of the
+    # 2026-09-15 shutdown. ParlaySupervisor's own budget was the first thing to
+    # be exceeded that night, but raising only that left this level still able
+    # to give up after three subtree collapses in five seconds -- taking the
+    # Endpoint, the Relay, the Archive and the dashboard down with it, none of
+    # which have anything to do with ParlayAPI being unreachable.
+    #
+    # The property worth holding: THE APP SURVIVES THE UPSTREAM BEING GONE.
+    # A dead book feed should degrade this to a board you can still read, an
+    # extension that still reports, and an archive that still holds what it
+    # already captured -- not an exited application and a crash dump.
+    #
+    # 10-in-60s, not unlimited: a genuine boot fault (bad config, missing key,
+    # a port already held by a second copy) must still fail loudly and quickly
+    # rather than spin forever looking healthy-ish.
+    Supervisor.start_link(children, supervisor_opts())
+  end
+
+  @doc """
+  Top-level supervisor options. Public so the restart budget can be asserted
+  without starting a second copy of the application -- see
+  test/board_live/application_test.exs for why it is worth asserting.
+  """
+  def supervisor_opts do
+    [
+      strategy: :one_for_one,
+      name: BoardLive.Supervisor,
+      max_restarts: 10,
+      max_seconds: 60
+    ]
   end
 
   # Tell Phoenix to update the endpoint configuration
@@ -45,6 +75,18 @@ defmodule BoardLive.Application do
   defp parlay_stream_children do
     if Application.get_env(:board_live, :start_parlay_stream, true) do
       [{Registry, keys: :unique, name: BoardLive.ParlayRegistry}, BoardLive.ParlaySupervisor]
+    else
+      []
+    end
+  end
+
+  # Gated like the others, and for a sharper reason than the rest: this one
+  # makes real outbound HTTP requests on a timer. A test suite that started it
+  # would ping the live dead man's switch from CI and mark a healthy system as
+  # reporting in when it was not running at all.
+  defp health_children do
+    if Application.get_env(:board_live, :start_health_monitor, true) do
+      [BoardLive.Health]
     else
       []
     end

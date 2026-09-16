@@ -1,4 +1,4 @@
-# Register the three long-running pieces as scheduled tasks so the system comes
+# Register the long-running pieces as scheduled tasks so the system comes
 # back on its own after a reboot.
 #
 #   .\install_tasks.ps1            # create/update the tasks
@@ -13,7 +13,22 @@
 # fails in a way that looks like a bot check.
 #
 # The trade: these start at LOGON, not at boot. The machine must reach the
-# desktop before anything runs.
+# DESKTOP before anything runs -- being powered on is not enough.
+#
+# THE 2026-09-15 OUTAGE, and what is NOT in this file because of it.
+# The box rebooted at 09:31 and nobody logged in until 19:14, so everything
+# here was dead for ten hours on a machine that was powered on the whole time.
+# The live archive has the hole to prove it (data\events\date=2026-09-15), and
+# nothing alerted, because a task that never started logs no failure.
+#
+# phx/board_live was the worst of it and is no longer here at all. It drives no
+# browser -- it is Elixir and Bandit, wanting a port and a disk -- so waiting
+# for a desktop was never anything but a liability for it. It now runs as a
+# real Windows SERVICE under erlsrv, Erlang's own service wrapper, installed by
+#   .\deploy\board_live_service.ps1
+# which starts it at boot with nobody logged in and hands restart duty to the
+# Service Control Manager. Anything else added here that does not need a
+# desktop belongs there too, not in this file.
 
 param([switch]$Remove)
 
@@ -59,15 +74,30 @@ $Tasks = @(
   # git rather than only in Grafana's own database.
   @{ Name = "algo - dashboards"
      Args = "-m run.dashboards"
-     Desc = "Grafana on 3000: trends, freshness, job drift, tier rates" },
-  # "algo - stream" (run/stream.py, the event-log collector -- write-once
-  # player-prop tick history, DFS books included, for backtesting) retired
-  # 2026-09-15. Its live-quote role was superseded by BoardLive.ParlaySocket
-  # back on 2026-09-11, but that replacement is LIVE MATCHING ONLY -- it
-  # broadcasts ticks over PubSub and keeps nothing durable, so the raw,
-  # unfiltered, all-books history this used to write has had no replacement
-  # since 2026-09-11. Confirmed and accepted, not overlooked -- see
-  # run/doctor.py's history near SUPERVISED_MODULES for the full account.
+     Desc = "Grafana on 3000: trends, freshness, job drift, tier rates" }
+  # NO TRAILING COMMA ON THE LAST ENTRY. `},` followed by comments and then the
+  # closing paren is a PowerShell parse error -- "Missing expression after
+  # ','" -- and it is silent until someone runs the file. Retiring
+  # "algo - stream" on 2026-09-14 left exactly that: the entry was deleted and
+  # its comment kept, stranding the previous entry's comma. THIS WHOLE FILE
+  # WAS UNRUNNABLE FROM THEN UNTIL 2026-09-15, which is its own small disaster:
+  # the fix for the 2026-09-15 outage was to register something, and the
+  # installer that registers things would not parse. A parse check now runs in
+  # tests/test_install_tasks.py so it cannot happen quietly again.
+  #
+  # "algo - stream" (run/stream.py, the event-log collector) retired
+  # 2026-09-15. Its live-quote role was superseded by BoardLive.ParlaySocket on
+  # 2026-09-11, and its DURABLE half by BoardLive.Archive on the same date --
+  # which writes venue=board_live in this same event-log directory convention.
+  # Between 2026-09-14 and 2026-09-15 the comment here, run\doctor.py and
+  # shared\eventlog.py all said that durable half had "no replacement"; all
+  # three were wrong, and were corrected on 2026-09-15 after the archive was
+  # found holding 284MB for a single day.
+  #
+  # What genuinely did NOT carry over: RAW capture. BoardLive.Archive subscribes
+  # to "board:matched", so it persists rows that MATCHED the PrizePicks board.
+  # run/stream.py wrote every tick from every book, matched or not. Backtesting
+  # anything the board never listed still needs deliberate new work.
 )
 
 # Scheduled one-shot jobs, as opposed to the long-running services above.
@@ -90,6 +120,26 @@ $Jobs = @(
      Cmd  = Join-Path $Root "run_watchdog.cmd"
      At   = "18:30"
      Desc = "Alerts when the batch, settlement or account polling goes quiet" },
+  # EVERY 5 MINUTES, and only the live feed -- not the other eleven checks.
+  #
+  # The watchdog's checks are about daily things (settlement 36h, board 26h,
+  # outcomes 36h); running those this often is pure cost, and check_credits
+  # makes a network call each time. The live feed is the one failure measured
+  # in minutes and the one that is UNRECOVERABLE: a book's quote on a game that
+  # has started cannot be bought back at any price.
+  #
+  # Only safe at this cadence because shared/alertstate.py now suppresses
+  # repeats. Before that, this would have meant 288 high-priority pushes a day
+  # and you would have stopped reading them -- worse than not checking.
+  #
+  # Also where the dead man's switch is pinged, so the ping stops when the box
+  # does. That is the only signal in this repo that survives the machine dying.
+  @{ Name = "algo - pulse"
+     Cmd  = Join-Path $Root ".venv\Scripts\python.exe"
+     Arg  = "-m run.pulse"
+     At   = "00:02"
+     EveryMinutes = 5
+     Desc = "Fast live-feed check and dead man's switch ping" },
   # 03:00 local, which is safely past the 19:00-local UTC date rollover the
   # event log partitions on, so yesterday's partitions are long closed.
   # Measured 14.5x on the real archive: this job is the difference between
@@ -218,7 +268,10 @@ foreach ($j in $Jobs) {
       -ExecutionTimeLimit (New-TimeSpan -Hours 2)
   # Most jobs are daily. A few need to sample more often than that -- a metric
   # taken once a day cannot show a trend, only a sequence of unrelated points.
-  if ($j.EveryHours) {
+  if ($j.EveryMinutes) {
+    $trigger = New-ScheduledTaskTrigger -Once -At $j.At `
+        -RepetitionInterval (New-TimeSpan -Minutes $j.EveryMinutes)
+  } elseif ($j.EveryHours) {
     $trigger = New-ScheduledTaskTrigger -Once -At $j.At `
         -RepetitionInterval (New-TimeSpan -Hours $j.EveryHours)
   } else {
@@ -230,7 +283,8 @@ foreach ($j in $Jobs) {
     Register-ScheduledTask -TaskName $j.Name -Action $action -Trigger $trigger `
         -Settings $settings -Principal $principal -Description $j.Desc `
         -Force -ErrorAction Stop | Out-Null
-    $cadence = if ($j.EveryHours) { "every $($j.EveryHours)h from $($j.At)" }
+    $cadence = if ($j.EveryMinutes) { "every $($j.EveryMinutes)min from $($j.At)" }
+               elseif ($j.EveryHours) { "every $($j.EveryHours)h from $($j.At)" }
                else { "daily $($j.At)" }
     "registered $($j.Name)  ($cadence)"
   } catch {

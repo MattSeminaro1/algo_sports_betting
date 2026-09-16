@@ -23,6 +23,23 @@ end
 config :board_live, BoardLiveWeb.Endpoint,
   http: [port: String.to_integer(System.get_env("PORT", "4000"))]
 
+# WHERE THE PYTHON REPO IS, overridable at runtime.
+#
+# config.exs sets :repo_root from `Path.expand("../../..", __DIR__)`, which is
+# resolved AT COMPILE TIME. In `mix phx.server` that is the truth. In a
+# RELEASE it is whatever the path happened to be on the machine that built it,
+# baked into the .beam -- and this app's entire job is reading and writing
+# files under that root (data/events, data/board.db). A release built in one
+# directory and run from another would come up perfectly healthy while
+# archiving into a path nobody reads.
+#
+# It happens to be correct here, because this box builds and runs in the same
+# place. Setting it explicitly on the service is what stops that from being a
+# coincidence.
+if repo_root = System.get_env("REPO_ROOT") do
+  config :board_live, :repo_root, repo_root
+end
+
 if config_env() == :dev do
   # Reload browser tabs when matching files change.
   config :board_live, BoardLiveWeb.Endpoint,
@@ -60,11 +77,19 @@ if config_env() == :prod do
   config :board_live, BoardLiveWeb.Endpoint,
     url: [host: host, port: 443, scheme: "https"],
     http: [
-      # Enable IPv6 and bind on all interfaces.
-      # Set it to  {0, 0, 0, 0, 0, 0, 0, 1} for local network only access.
-      # See the documentation on https://bandit.hexdocs.pm/Bandit.html#t:options/0
-      # for details about using IPv6 vs IPv4 and loopback vs public addresses.
-      ip: {0, 0, 0, 0, 0, 0, 0, 0}
+      # LOOPBACK, NOT ALL INTERFACES -- the generated default here was
+      # `ip: {0, 0, 0, 0, 0, 0, 0, 0}`, and shipping that unchanged is how a
+      # prod release would have QUIETLY WIDENED this box's exposure. Every
+      # other service on this machine binds 127.0.0.1 and is reached over
+      # `tailscale serve`, which terminates TLS on the tailnet and proxies to
+      # loopback (install_tasks.ps1 says the same thing about the UI's bind).
+      # Binding all interfaces would have put an unauthenticated dashboard on
+      # the LAN, which is exactly the thing that arrangement exists to avoid.
+      #
+      # The dev bind is {127, 0, 0, 1} too, so this also keeps "what the
+      # release does" and "what `mix phx.server` does" the same shape -- a
+      # difference only in reachability would be found the hard way.
+      ip: {127, 0, 0, 1}
     ],
     secret_key_base: secret_key_base
 

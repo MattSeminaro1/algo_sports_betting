@@ -3,7 +3,12 @@
 How a PrizePicks slip on screen becomes a priced verdict, using the streaming
 book feed instead of paid polling.
 
-Start it with:
+Neither half is started by hand any more. The monitor is a scheduled task
+(`.\install_tasks.ps1`); the capture side is a Windows **service**
+(`.\deploy\board_live_service.ps1`, elevated). Both come back on their own.
+To run one in a terminal instead — to watch its log, or while changing it —
+stop the service first (`Stop-Service board_live_board_live`) so it isn't
+holding the ports:
 
 ```
 cd phx/board_live && mix phx.server        # capture,  port 8788 (BoardLive.Relay)
@@ -13,6 +18,58 @@ python -m prediction.pickem_ui             # monitor,  port 8789
 then open <http://127.0.0.1:8789>. **Run the UI from the repo root** — starting
 it from another directory is what produced a misleading "no ParlayAPI key"
 error, since the config path is resolved relative to the module, not the CWD.
+
+> **`mix phx.server` by hand used to be the ONLY way this started, and that
+> cost ten hours of the live feed on 2026-09-15.** The box rebooted at 09:31,
+> nobody logged in until 19:14, and nothing restarted the capture side —
+> `data/events/date=2026-09-15` has the hole to prove it, and ticks are not
+> backfillable.
+>
+> It now runs as a Windows service under **erlsrv**, Erlang's own service
+> wrapper, from a `MIX_ENV=prod` release. That means boot start with nobody
+> logged in, and restart-on-failure from the Service Control Manager rather
+> than from a human. OTP was never the gap here — `BoardLive.Supervisor`
+> restarts ParlaySocket, Archive and the Matcher perfectly well — but no
+> runtime can restart itself once the OS has killed it, and that layer simply
+> did not exist.
+>
+> Rebuild and reinstall after changing code: `.\deploy\board_live_service.ps1`
+> (elevated). It builds assets, cuts the release, reinstalls the service and
+> verifies both ports before returning.
+>
+> Two things the service does differently from a terminal run: it takes
+> `PARLAY_API_KEY` and `SECRET_KEY_BASE` from the service definition rather
+> than your user environment (a service does not get your profile's variables —
+> installed naively it would run happily and never connect to ParlayAPI), and
+> controlling it needs elevation, unlike a scheduled task.
+>
+> **Four layers protect this, each blind to the next:**
+>
+> 1. `BoardLive.Supervisor` restarts a crashed child — but dies with its VM.
+> 2. The Windows service restarts a dead VM — but cannot see one that is alive
+>    and producing nothing.
+> 3. `run/pulse.py` polls `/api/health` every 5 minutes and catches exactly
+>    that — it exists only to notice an absence the app cannot report itself.
+> 4. `BoardLive.Health` pings an external dead man's switch every 60s, which
+>    alerts when the pings **stop**. The only signal that survives losing power.
+>
+> Layer 4 is pinged **from Elixir, not from Python**, deliberately: a pinger
+> living in a separate script would keep reporting "alive" while board_live was
+> dead. The ping has to stop when the app stops.
+>
+> Detection used to take two hours, because the check read the archive's file
+> mtime and matched rows are slate-driven — a thin evening legitimately
+> produces none. `/api/health` reports per-sport `last_frame_age_ms` instead,
+> and frames are heartbeat-driven (the upstream sends one every 30s regardless,
+> which is why `@silence_timeout_ms` is 75s). Two-hour maybe → sub-minute
+> certainty. The archive check remains as an independent second opinion.
+>
+> To arm layer 4: set `DEADMAN_URL` in the **User environment**, then re-run
+> `.\deploy\board_live_service.ps1` (elevated) so it is passed to the service.
+> `/api/health` reports `deadman_configured` so an unarmed switch can't be
+> mistaken for a quiet one. `shared/alertstate.py` suppresses repeat pushes and
+> sends one "resolved" message when a finding clears, which is what makes a
+> 5-minute cadence survivable at all.
 
 **Capture moved to Elixir 2026-09-15.** `prediction/pickem_bridge.py` (the
 WebSocket server the extension used to dial into) is retired; `BoardLive.Relay`

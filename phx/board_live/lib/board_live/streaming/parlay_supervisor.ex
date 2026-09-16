@@ -26,7 +26,29 @@ defmodule BoardLive.ParlaySupervisor do
   @impl true
   def init(:ok) do
     children = Enum.map(@sports, &BoardLive.ParlaySocket.child_spec/1)
-    Supervisor.init(children, strategy: :one_for_one)
+
+    # RESTART INTENSITY SCALES WITH @sports, because these children are NOT
+    # independent. They all dial the same host with the same key, so an
+    # upstream problem does not fail one of them, it fails ALL of them inside
+    # the same second.
+    #
+    # The default (3 restarts in 5 seconds) assumes uncorrelated failures and
+    # is therefore guaranteed to be exceeded here by any shared outage: 4
+    # sports crashing together is already 4 restarts. That is not theory --
+    # on 2026-09-15 ParlayAPI returned HTTP 530 to every sport at once, this
+    # supervisor gave up, and the escalation reached BoardLive.Supervisor,
+    # which shut the entire application down. The socket bug that started it
+    # is fixed, but "one upstream hiccup can kill the app" was the deeper
+    # fault and would outlive that one bad message shape.
+    #
+    # Per sport rather than a flat number so that extending @sports -- which
+    # the moduledoc above correctly calls a one-line change -- cannot silently
+    # make the whole app more fragile. At 40 sports a flat 3 would be hopeless.
+    Supervisor.init(children,
+      strategy: :one_for_one,
+      max_restarts: length(@sports) * 3,
+      max_seconds: 60
+    )
   end
 
   @doc """

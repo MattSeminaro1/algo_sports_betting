@@ -68,11 +68,32 @@ defmodule BoardLive.ParlaySocket do
       connected?: state.conn_pid != nil,
       published_count: state.published_count,
       session_frames: state.session_frames,
-      delay_ms: state.delay_ms
+      delay_ms: state.delay_ms,
+      # THE SIGNAL WORTH JUDGING A FEED ON, and the reason is @silence_timeout_ms
+      # above: the upstream sends a heartbeat every 30s, so frames arrive
+      # whether or not there is a single game on the board.
+      #
+      # That makes frame age unambiguous in a way nothing else here is.
+      # `published_count` and the archive's row count are slate-driven -- a thin
+      # Tuesday legitimately produces nothing for hours, which is why the
+      # freshness check that reads archive mtime needs a two-hour grace before
+      # it dares call anything wrong. Frame age needs no grace: 75 seconds of
+      # silence already means the link is dead, and this process says so itself
+      # by forcing a reconnect.
+      #
+      # `session_frames` is NOT a substitute: it resets to 0 on every connect,
+      # so a reader has to take two samples to learn anything. An age answers
+      # the question in one.
+      last_frame_age_ms: frame_age_ms(state)
     }
 
     {:reply, stats, state}
   end
+
+  defp frame_age_ms(%{last_frame_at: nil}), do: nil
+
+  defp frame_age_ms(%{last_frame_at: at}),
+    do: System.monotonic_time(:millisecond) - at
 
   @impl true
   def init(sport) do
@@ -94,7 +115,11 @@ defmodule BoardLive.ParlaySocket do
         published_count: 0,
         delay_ms: ParlayProtocol.initial_other_backoff_ms(),
         reconnect_pending?: false,
-        silence_ref: nil
+        silence_ref: nil,
+        # Monotonic, so it cannot be dragged around by a clock adjustment --
+        # this number exists to be subtracted from `now`, and a wall clock that
+        # steps backwards would read as a feed that went silent.
+        last_frame_at: nil
       }
 
       {:ok, state, {:continue, :connect}}
@@ -128,7 +153,27 @@ defmodule BoardLive.ParlaySocket do
         %{conn_pid: conn_pid, stream_ref: stream_ref} = state
       ) do
     Logger.info("ParlaySocket(#{state.sport}): connected")
-    {:noreply, reset_silence_timer(%{state | session_frames: 0})}
+
+    # RESET THE BACKOFF, not just the frame count. delay_ms was written in
+    # exactly two places -- init/1 and schedule_reconnect/2 -- and never here,
+    # so a sequence of :other failures ratcheted 1s -> 2s -> ... -> 60s and
+    # then STAYED at 60s for the life of the process, however healthy the link
+    # became. The next single transient blip then cost a full minute of ticks
+    # instead of a second.
+    #
+    # It was invisible until 2026-09-15 because it was being papered over by a
+    # crash: an unhandled message killed the process, the supervisor restarted
+    # it, and init/1 reset the backoff as a side effect. Fixing the crash that
+    # evening is precisely what made this reachable -- the process now survives,
+    # so nothing resets it. A fix that removes a crash can promote a latent bug
+    # to a live one, which is an argument for looking at what the crash was
+    # hiding rather than only at the crash.
+    {:noreply,
+     reset_silence_timer(%{
+       state
+       | session_frames: 0,
+         delay_ms: ParlayProtocol.initial_other_backoff_ms()
+     })}
   end
 
   # An upgrade that didn't succeed (bad key, host rejected it outright,
@@ -154,7 +199,11 @@ defmodule BoardLive.ParlaySocket do
         %{conn_pid: conn_pid, stream_ref: stream_ref} = state
       ) do
     state =
-      %{state | session_frames: state.session_frames + 1}
+      %{
+        state
+        | session_frames: state.session_frames + 1,
+          last_frame_at: System.monotonic_time(:millisecond)
+      }
       |> handle_frame(msg)
       |> reset_silence_timer()
 
@@ -248,7 +297,19 @@ defmodule BoardLive.ParlaySocket do
   #   {:gun_error, conn, stream_ref, reason}                      -- 4
   #   {:gun_upgrade, conn, stream_ref, protocols, headers}        -- 5
   #   {:gun_down, conn, protocol, reason, killed_streams}         -- 5
+  #   {:gun_data, conn, stream_ref, is_fin, data}                 -- 5
   #   {:gun_response, conn, stream_ref, is_fin, status, headers}  -- 6
+  #
+  # :gun_data WAS MISSING FROM THIS LIST, and the comment above claimed the
+  # set was complete. It is the body that follows a REJECTED upgrade: gun
+  # sends :gun_response with the status, then :gun_data with the payload. On
+  # 2026-09-15 at 20:35 ParlayAPI returned HTTP 530 with the body
+  # "error code: 1033\n" (a Cloudflare tunnel failure upstream, nothing to do
+  # with this box or the key), every sport got one, and every sport's process
+  # died on no-matching-clause -- simultaneously, because they all talk to the
+  # same host. That exhausted the supervisor's restart budget and TOOK THE
+  # WHOLE APPLICATION DOWN, crash dump and all. An upstream having a bad
+  # minute is not supposed to be able to do that.
   def handle_info({:gun_up, _conn_pid, _protocol}, state), do: {:noreply, state}
 
   def handle_info({tag, _conn_pid, _a, _b}, state)
@@ -256,10 +317,24 @@ defmodule BoardLive.ParlaySocket do
       do: {:noreply, state}
 
   def handle_info({tag, _conn_pid, _a, _b, _c}, state)
-      when tag in [:gun_upgrade, :gun_down],
+      when tag in [:gun_upgrade, :gun_down, :gun_data],
       do: {:noreply, state}
 
   def handle_info({:gun_response, _conn_pid, _a, _b, _c, _d}, state), do: {:noreply, state}
+
+  # AND a real catch-all, because enumerating gun's shapes is what just failed.
+  # The list above is still worth having -- it documents the protocol and keeps
+  # the intent legible -- but it must not be the only thing standing between an
+  # unfamiliar message and a dead connection. Logged rather than silent: a
+  # message arriving here means the list is incomplete again, and that is worth
+  # knowing without it being worth an outage.
+  def handle_info(msg, state) do
+    Logger.warning(
+      "ParlaySocket(#{state.sport}): unhandled message #{inspect(msg, limit: 5)}"
+    )
+
+    {:noreply, state}
+  end
 
   # ------------------------------------------------------------------ frame
 

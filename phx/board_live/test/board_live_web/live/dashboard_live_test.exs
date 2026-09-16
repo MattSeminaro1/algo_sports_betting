@@ -546,6 +546,50 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     # first (incorrectly) written.
     assert html =~ "Not safe to skip, disclosed anyway"
     assert html =~ "shared/payoutaudit.py"
+    # WHAT STARTS THIS APP. Until 2026-09-15 nothing did -- docs said to run
+    # `mix phx.server` by hand -- and a reboot took the live feed out for ten
+    # hours. Guarded here so "a service starts it at boot" cannot quietly
+    # revert to being undocumented again, which is the exact state that made
+    # the outage invisible.
+    assert html =~ "board_live_board_live"
+    assert html =~ "erlsrv"
+    assert html =~ "at boot"
+    assert html =~ "live_feed_stalled"
+    # The OTP distinction the whole design rests on: supervision covers the
+    # app's insides, never the VM's own absence. Losing this paragraph invites
+    # "Elixir already handles restarts" and a second outage.
+    assert html =~ "supervise its own absence"
+    # A service does not inherit the user environment. Naively installed, this
+    # runs green and never connects to ParlayAPI.
+    assert html =~ "PARLAY_API_KEY"
+    # The matched.jsonl / events.jsonl basename gap: the reason three separate
+    # comments in this repo claimed the durable archive did not exist. Guarded
+    # so the correction cannot be lost and the myth re-formed.
+    assert html =~ "_FRESHNESS_STEMS"
+    assert html =~ "matched.jsonl"
+    # THE FOUR LAYERS, each blind to the next. The whole design rests on this
+    # being understood; losing the explanation invites "OTP already handles
+    # restarts" and a repeat of 2026-09-15.
+    assert html =~ "Four layers"
+    assert html =~ "/api/health"
+    # No apostrophe in the needle: HEEx escapes it to &#39; in the rendered
+    # output, so matching "dead man's switch" fails against a page that
+    # plainly contains it.
+    assert html =~ "dead man"
+    # Frames vs rows is WHY detection stopped taking two hours. If this
+    # paragraph goes, the next person to touch the check will reasonably
+    # reinstate a grace period that is no longer needed.
+    assert html =~ "heartbeat-driven"
+    assert html =~ "@silence_timeout_ms"
+    assert html =~ "BoardLive.VmMonitor"
+    # One judgement shared by the endpoint and the timer. Two copies drift,
+    # and then the dashboard and the alert disagree about whether anything is
+    # wrong -- worse than either being wrong alone.
+    assert html =~ "BoardLive.Health.snapshot/0"
+    # WHERE the deadman ping lives. In Python it would keep reporting "alive"
+    # while this app was dead; the placement is the property, not a detail.
+    assert html =~ "DEADMAN_URL"
+    assert html =~ "deadman_configured"
     # The legend explaining every box/color -- added after the user asked
     # what the diagram's boxes were, since the diagram alone (even
     # accurate) doesn't explain itself to someone who didn't build it.

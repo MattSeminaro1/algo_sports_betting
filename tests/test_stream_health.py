@@ -668,3 +668,74 @@ def test_streams_late_ignores_a_venue_nothing_supervises(log, tmp_path,
     out = metrics.sample_all()
     assert out["streams_live"] == 1.0        # the dormant venue is quiet...
     assert out["streams_late"] == 0.0        # ...and that is not a fault
+
+
+# ------------------------------------- the basename the Elixir lake writes
+
+def test_a_venue_writing_matched_jsonl_is_visible(tmp_path):
+    """THE FOUR-DAY BLIND SPOT.
+
+    BoardLive.Archive (phx/board_live) writes matched.jsonl into this same
+    date=/venue= tree. Every reader here looked for the literal basename
+    events.jsonl, so from Python the busiest venue on the disk read as an
+    EMPTY directory: infinitely old, `readable` False, which run/doctor.py
+    renders as "unreadable".
+
+    That silence was then taken as evidence. Three separate comments -- in
+    install_tasks.ps1, run/doctor.py and shared/eventlog.py -- concluded the
+    durable event log had no replacement at all, while it was writing 284MB a
+    day. A check that cannot see a feed does not report a missing feed; it
+    reports nothing, and nothing reads as fine.
+    """
+    d = tmp_path / "date=2026-09-15" / "venue=board_live"
+    d.mkdir(parents=True)
+    (d / "matched.jsonl").write_text(
+        '{"at":"2026-09-15T14:29:08.455000Z","player":"x"}\n', encoding="utf-8")
+
+    out = {v["venue"]: v for v in eventlog.venue_freshness(tmp_path)}
+    assert "board_live" in out
+    assert out["board_live"]["readable"] is True
+    assert out["board_live"]["age_h"] < 1
+    assert out["board_live"]["bytes"] > 0
+
+
+def test_matched_jsonl_ages_from_mtime(tmp_path):
+    """These rows carry `at`, not `ingest_ts`, so there is no timestamp for
+    _last_ingest_ts to find and the reading falls back to the file's mtime.
+
+    That fallback is the honest answer for a file being appended to right now,
+    and it is why freshness can read this basename while replay() -- which
+    orders by ingest_ts -- deliberately still cannot.
+    """
+    import os
+
+    d = tmp_path / "date=2026-09-15" / "venue=board_live"
+    d.mkdir(parents=True)
+    p = d / "matched.jsonl"
+    p.write_text('{"at":"2026-09-15T14:29:08.455000Z"}\n', encoding="utf-8")
+    when = time.time() - 10 * 3600
+    os.utime(p, (when, when))
+
+    v = eventlog.venue_freshness(tmp_path)[0]
+    assert v["from_mtime"] is True
+    assert 9 < v["age_h"] < 11
+
+
+def test_board_live_is_supervised_so_silence_is_a_fault(tmp_path):
+    """Declared, not defaulted. An undeclared venue falls to DEFAULT_CADENCE,
+    which happens to be supervised -- so this passed by luck before
+    board_live was in the table, and would have kept passing if the entry were
+    dropped. The entry is what makes a ten-hour hole raise rather than pass.
+    """
+    import os
+
+    assert eventlog.VENUE_CADENCE["board_live"]["supervised"] is True
+
+    d = tmp_path / "date=2026-09-15" / "venue=board_live"
+    d.mkdir(parents=True)
+    p = d / "matched.jsonl"
+    p.write_text('{"at":"x"}\n', encoding="utf-8")
+    when = time.time() - 10 * 3600          # the real 2026-09-15 outage
+    os.utime(p, (when, when))
+
+    assert eventlog.venue_freshness(tmp_path)[0]["late"] is True

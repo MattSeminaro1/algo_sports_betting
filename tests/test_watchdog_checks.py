@@ -10,7 +10,7 @@ import time
 import pytest
 
 from run import watchdog
-from shared import db, identity, linestore, outcomestore
+from shared import alertstate, db, identity, linestore, outcomestore
 
 TIP_FUTURE = "2099-01-01T00:00:00Z"
 
@@ -153,3 +153,165 @@ class TestRegistration:
         issues = {f["issue"] for f in found}
         assert any("error" in i for i in issues)
         assert "outcomes_missing" in issues
+
+
+class TestLiveFeeds:
+    """The 2026-09-15 outage: ten hours of live feed lost on a machine that
+    was powered on the whole time, while every check reported healthy.
+
+    Nothing here watched the event log. The board file was yesterday's and
+    fresh enough, the jobs that ran exited 0, and no job failed because no job
+    ran. A process started by hand had simply never been restarted after a
+    reboot, and that is invisible to every check that asks "did the thing that
+    ran, run correctly".
+    """
+
+    @staticmethod
+    def _venue(monkeypatch, **over):
+        row = {"venue": "board_live", "age_h": 0.1, "age_s": 360.0,
+               "late": False, "supervised": True, "readable": True,
+               "bytes": 1, "from_mtime": True, "driver": "stream",
+               "expected_every_s": 3600.0}
+        row.update(over)
+        from shared import eventlog
+        monkeypatch.setattr(eventlog, "venue_freshness", lambda *a, **k: [row])
+
+    def test_a_live_feed_is_quiet(self, monkeypatch):
+        self._venue(monkeypatch)
+        assert watchdog.check_live_feeds() is None
+
+    def test_a_stalled_feed_is_reported(self, monkeypatch):
+        self._venue(monkeypatch, age_h=10.1, age_s=36360.0, late=True)
+        r = watchdog.check_live_feeds()
+        assert r and r["issue"] == "live_feed_stalled"
+        assert "board_live" in r["title"]
+        # A one-tap restart, because this one is a long-running process rather
+        # than a scheduled pass -- the fix really is "start it again".
+        assert r["action"] == "board_live"
+
+    def test_an_unreadable_feed_does_not_say_infinity(self, monkeypatch):
+        """age_h is float('inf') for a partition holding nothing readable, and
+        "silent infh" is not a reading anyone can act on."""
+        self._venue(monkeypatch, age_h=float("inf"), age_s=float("inf"),
+                    late=True, readable=False)
+        r = watchdog.check_live_feeds()
+        assert r and "inf" not in r["title"]
+        assert "unreadable" in r["title"]
+
+    def test_an_unsupervised_venue_never_raises(self, monkeypatch):
+        """Silence from something nothing is configured to drive is a
+        configuration gap, not a fault. eventlog decides this via
+        VENUE_CADENCE; a check that pages every evening about it is one that
+        teaches you to swipe alerts away."""
+        self._venue(monkeypatch, age_h=99.0, late=False, supervised=False)
+        assert watchdog.check_live_feeds() is None
+
+
+class TestAlertState:
+    """Dedup, cooldown, escalation and the cleared message.
+
+    Without this, watchdog pushes every finding at priority=high on every run.
+    At one run a day that already produced eleven consecutive nights of
+    identical identity_conflicts notifications; at the five-minute cadence the
+    feed check wants, it would be 288 a day and the alerts would stop being
+    read. Every test here is about not training the user to ignore their phone.
+    """
+
+    def test_a_new_issue_is_announced(self):
+        send, why = alertstate.should_send("live_feed_stalled")
+        assert send and why == "new"
+
+    def test_the_same_issue_is_suppressed_inside_its_cooldown(self):
+        alertstate.record_seen("live_feed_stalled", sent=True)
+        send, why = alertstate.should_send("live_feed_stalled")
+        assert not send
+        assert "suppressed" in why
+
+    def test_cooldown_is_per_issue_not_global(self):
+        """A stalled feed is losing unrecoverable ticks and deserves a nudge
+        every half hour. Low credits is a fact about the month. One number
+        cannot serve both."""
+        assert alertstate.cooldown_for("live_feed_stalled") < \
+            alertstate.cooldown_for("credits_low")
+
+    def test_an_issue_resurfaces_once_its_cooldown_expires(self):
+        past = time.time() - alertstate.cooldown_for("live_feed_stalled") - 60
+        alertstate.record_seen("live_feed_stalled", sent=True, now=past)
+        send, _ = alertstate.should_send("live_feed_stalled")
+        assert send
+
+    def test_a_long_unresolved_issue_escalates(self):
+        old = time.time() - alertstate.ESCALATE_AFTER_S - 3600
+        alertstate.record_seen("live_feed_stalled", sent=True, now=old)
+        assert alertstate.is_escalated("live_feed_stalled")
+
+    def test_resolving_reports_once_then_forgets(self):
+        """The message that earns trust. An alerting system that never says
+        'fixed' turns every notification into homework of unknown size."""
+        alertstate.record_seen("live_feed_stalled", sent=True)
+
+        first = alertstate.take_resolved(present=set())
+        assert [r["issue"] for r in first] == ["live_feed_stalled"]
+        assert first[0]["announce"] is True
+
+        # Taken means taken -- a resolution that can be delivered twice is
+        # just another way to be noisy.
+        assert alertstate.take_resolved(present=set()) == []
+
+    def test_an_issue_still_present_is_not_resolved(self):
+        alertstate.record_seen("live_feed_stalled", sent=True)
+        assert alertstate.take_resolved(present={"live_feed_stalled"}) == []
+
+    def test_clearing_something_never_announced_is_not_announced(self):
+        """Suppressed the whole time it existed, so saying it is over would be
+        noise about noise."""
+        alertstate.record_seen("quiet_thing", sent=False)
+        r = alertstate.take_resolved(present=set())
+        assert [x["announce"] for x in r] == [False]
+
+
+class TestBoardLiveHealth:
+    """Judging the feed on FRAMES rather than archive mtime.
+
+    The upstream heartbeats every 30s, so frames arrive whether or not a game
+    is on the board. That makes their absence unambiguous, where an absence of
+    matched rows is just a thin slate -- which is why the mtime check needs a
+    two-hour grace and this one does not.
+    """
+
+    def test_unreachable_is_inconclusive_not_a_finding(self, monkeypatch):
+        """The service restarts on failure; a reading taken mid-restart must
+        not page about a system already fixing itself. A real outage is still
+        caught by the archive check, just more slowly."""
+        def boom(*a, **k):
+            raise OSError("connection refused")
+
+        monkeypatch.setattr("urllib.request.urlopen", boom)
+        assert watchdog._board_live_health() is None
+
+    def test_a_404_is_inconclusive_not_a_dead_feed(self, monkeypatch):
+        """An older build has no /api/health. Treating that as a dead feed
+        would fire a high-priority alert every time a release lagged the
+        checker by one deploy -- a false alarm manufactured by the monitoring
+        itself."""
+        import urllib.error
+
+        def old_build(*a, **k):
+            raise urllib.error.HTTPError("u", 404, "Not Found", {}, None)
+
+        monkeypatch.setattr("urllib.request.urlopen", old_build)
+        assert watchdog._board_live_health() is None
+
+    def test_a_partial_job_only_clears_what_it_checked(self):
+        """run.pulse checks the live feed and nothing else. Without scoping, a
+        five-minute pulse run would 'resolve' a stale settlement it never
+        looked at, and the daily watchdog would re-raise it as new -- an alert
+        that flaps forever because two jobs disagree about what they saw."""
+        alertstate.record_seen("live_feed_stalled", sent=True)
+        alertstate.record_seen("settlement_stale", sent=True)
+
+        r = alertstate.take_resolved(present=set(), only={"live_feed_stalled"})
+        assert [x["issue"] for x in r] == ["live_feed_stalled"]
+
+        # Untouched, still outstanding, still the daily job's business.
+        assert alertstate.should_send("settlement_stale")[0] is False

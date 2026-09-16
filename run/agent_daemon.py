@@ -80,6 +80,30 @@ TARGETS = {
         # Opens a headed Chrome for DataDome, same as the scrape.
         "cost": "free (no ParlayAPI credits)",
     },
+    # RESTART, not start: a wedged BEAM is still "Running" to the service
+    # manager, and starting an already-running service does nothing at all. The
+    # failure this exists for is a live feed that is up and writing nothing.
+    #
+    # Needs elevation, and will say so rather than pretend. erlsrv registers a
+    # real Windows service, and controlling one is an administrator operation
+    # -- unlike a scheduled task, which this user could start unaided. That is
+    # the one thing the service buys us that is worse than the task it
+    # replaced. It matters less than it sounds: erlsrv is configured -onfail
+    # restart and the SCM has its own recovery policy, so a CRASH restarts
+    # without anyone tapping anything. This button is for the wedged case,
+    # which is rarer and is exactly when you want a human in the loop anyway.
+    "board_live": {
+        "cmd": ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                "try { Restart-Service -Name 'board_live_board_live' "
+                "-Force -ErrorAction Stop; 'restarted' } "
+                "catch { Write-Error (\"could not restart the live feed: \" + "
+                "$_.Exception.Message + \" -- controlling a Windows service \" + "
+                "\"needs an elevated shell; run: Restart-Service \" + "
+                "\"board_live_board_live\"); exit 1 }"],
+        "label": "live feed restart",
+        "timeout": 5 * 60,
+        "cost": "free (restarts the Phoenix service; needs elevation)",
+    },
 }
 
 

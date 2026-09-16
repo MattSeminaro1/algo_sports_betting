@@ -1,0 +1,83 @@
+"""The fast loop: is the live feed actually running, right now?
+
+    python -m run.pulse             # check the feed, alert if stalled
+    python -m run.pulse --dry-run   # print findings, send nothing
+
+WHY THIS IS SEPARATE FROM run.watchdog. The watchdog's twelve checks are about
+DAILY things -- settlement at 36h, the board at 26h, outcomes at 36h. Running
+those every five minutes is pure cost: they cannot change that fast, and
+check_credits makes a network call each time. But the live feed is the one
+thing here whose failure is measured in minutes and is UNRECOVERABLE: a book's
+quote on a game that has since started cannot be fetched back at any price.
+Those two cadences do not belong in the same job.
+
+So this is the feed check alone, run often, and it is only safe to run often
+because shared.alertstate now suppresses repeats. Without that, five-minute
+checks would mean 288 high-priority pushes a day and you would stop reading
+them -- which is worse than not checking at all.
+
+WHAT THIS DOES AND DOES NOT OWN, since 2026-09-15.
+
+The judgement about whether the FEED is healthy lives in Elixir now
+(BoardLive.Health), because that is where the data is: per-socket frame ages,
+sub-second fresh, with no file to stat and no guessing. This job asks that
+endpoint and does the one thing the app structurally cannot do for itself --
+notice that it is not answering at all. A process cannot report its own
+absence, so something outside has to look.
+
+The dead man's switch is pinged by BoardLive.Health, NOT here. Putting it in
+the app is not a stylistic choice: the ping must stop when the APP stops, and a
+pinger living in this script would happily keep reporting "alive" while
+board_live was dead, which is monitoring that lies in the reassuring direction.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+
+from run import watchdog
+from shared import alertstate, notify
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="fast live-feed check")
+    ap.add_argument("--dry-run", action="store_true")
+    args = ap.parse_args()
+
+    finding = watchdog.check_live_feeds()
+    healthy = finding is None
+
+    print("feed: " + ("ok" if healthy else finding["title"]))
+
+    if healthy:
+        # Say it is over, once, if we had been complaining. Same contract as
+        # the watchdog's own resolution pass -- and deliberately scoped to the
+        # issues THIS job raises, so a fast run cannot clear a slow check's
+        # finding it never looked at.
+        if not args.dry_run:
+            for r in alertstate.take_resolved(present=set(),
+                                              only={"live_feed_stalled"}):
+                if r["announce"]:
+                    notify.push(
+                        "Resolved: live feed",
+                        f"Frames flowing again after "
+                        f"{r['lasted_s'] / 60:.0f} min.",
+                        priority="low", tags="white_check_mark")
+                    print("  resolved: live_feed_stalled")
+        return
+
+    send, why = alertstate.should_send(finding["issue"])
+    print(f"  [{why}]")
+    if send:
+        if alertstate.is_escalated(finding["issue"]):
+            finding = {**finding, "title": "STILL BROKEN: " + finding["title"]}
+        watchdog.alert(finding, args.dry_run)
+    if not args.dry_run:
+        alertstate.record_seen(finding["issue"], send)
+    raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
+    main()
