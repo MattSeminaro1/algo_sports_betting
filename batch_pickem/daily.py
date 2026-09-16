@@ -1164,7 +1164,16 @@ def section_promos(date: str) -> str:
                     p_flash = lp.prob_over
         src = "model"
         if p_flash is None:
-            from shared import boardedge
+            # NO LOCAL `from shared import boardedge` HERE. boardedge is
+            # imported at module scope; re-importing it inside this branch
+            # rebound the name as a FUNCTION LOCAL for the whole of
+            # section_promos, so the later boardedge.tier_prob call below blew
+            # up with UnboundLocalError on every run where this branch did not
+            # execute -- i.e. whenever the MLB model produced a flash
+            # probability and we never fell through to the measured path.
+            # Latent for as long as the branch happened to run; killed the
+            # 2026-09-15 run outright, AFTER the board was scraped and priced,
+            # while building the report.
             measured = boardedge.flash_hit_rate()
             if measured and not measured["thin"]:
                 p_flash = measured["rate"]
