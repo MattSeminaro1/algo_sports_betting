@@ -1149,3 +1149,100 @@ class TestTheTenthOfSeptemberAuditGrewNothingUnpriceable:
         above, there is no earlier entry they could be accused of overwriting."""
         assert "2026-09-10" in NO_BOOK_REFERENCE["TT"]
         assert "2026-09-10" in NO_BOOK_REFERENCE["LOL"]
+
+
+class TestTheSixteenthOfSeptemberAuditGrewNothingUnpriceable:
+    """2026-09-16: zero new mappings, PGA added to NO_BOOK_REFERENCE, and
+    SOCCER / TENNIS / CS2 / VAL re-probed. Every change was a comment or a
+    reason string, so every configured league must request exactly what it
+    requested before."""
+
+    def test_request_lists_are_byte_identical(self):
+        assert markets_for("CFB") == [
+            "player_kicking_points", "player_pass_completions",
+            "player_pass_tds", "player_pass_yds", "player_reception_yds",
+            "player_receptions", "player_rush_yds"]
+        assert markets_for("NFL") == [
+            "player_kicking_points", "player_pass_attempts",
+            "player_pass_completions", "player_pass_interceptions",
+            "player_pass_tds", "player_pass_yds", "player_reception_yds",
+            "player_receptions", "player_rush_attempts", "player_rush_yds",
+            "player_sacks"]
+        assert markets_for("MLB") == sorted({m for m in MLB_MAP.values() if m})
+        assert markets_for("WORLD CUP") == [
+            "player_assists", "player_shots", "player_shots_on_target"]
+
+    def test_no_league_moved_between_the_two_piles(self):
+        assert not (set(LEAGUES) & set(NO_BOOK_REFERENCE))
+        assert set(LEAGUES) == {"MLB", "WNBA", "WORLD CUP", "NFL", "NBA",
+                                "NHL", "CFB"}
+
+    @pytest.mark.parametrize("league,stat", [
+        ("NFL", "Longest Reception"), ("NFL", "Player Touchdowns"),
+        ("NFL", "Pass+Rush Yds"), ("NFL", "Longest Completion"),
+        ("NFL", "Longest Rush"), ("NFL", "Fantasy Score"),
+        ("NFL", "Rush+Rec Yds"), ("NFL", "Tackles+Ast"), ("NFL", "FG Made"),
+        ("NFL", "Rush TDs"),
+        ("MLB", "Hitter Fantasy Score"), ("MLB", "Balls Counted"),
+        ("MLB", "Pitches Seen"), ("MLB", "Strikes Counted"),
+        ("MLB", "Plate Appearances"), ("MLB", "Pitcher Fantasy Score"),
+        ("MLB", "Pitches Thrown"),
+        ("CFB", "Player Touchdowns"), ("CFB", "Rec TDs"),
+        ("CFB", "Pass+Rush Yds"), ("CFB", "Rush TDs"),
+        ("CFB", "Longest Reception"), ("CFB", "Longest Rush"),
+    ])
+    def test_every_unmapped_stat_in_todays_packet_is_an_explicit_none(
+            self, league, stat):
+        assert stat.lower() in LEAGUES[league]["stat_map"], (
+            f"{league} {stat!r} is unmapped on the board and absent from the "
+            f"map -- rejected stats must be explicit Nones")
+        assert map_stat_for(league, stat) is None
+
+    @pytest.mark.parametrize("feed_key", [
+        "player_longest_reception", "player_longest_rush",
+        "player_passing_tds", "player_rushing_attempts",
+        "player_passing_attempts", "player_interceptions",
+        "player_passing_and_rushing_yards",
+        "player_rushing_and_receiving_yards"])
+    def test_the_blocked_nfl_markets_are_still_blocked_on_the_feed_side(
+            self, feed_key):
+        """The packet's use_this_key for each of these IS the feed key,
+        because none normalises. Writing one into NFL_MAP would be the silent
+        zero; the namespace test would catch it, this pins why."""
+        assert normalize_market(feed_key, 5.5) is None
+        assert feed_key not in NFL_MAP.values()
+
+    @pytest.mark.parametrize("league", ["SOCCER", "TENNIS", "CS2", "VAL"])
+    def test_the_leagues_in_todays_packet_carry_todays_date(self, league):
+        why = NO_BOOK_REFERENCE[league]
+        assert "2026-09-16" in why, f"{league} reason was not re-probed"
+        assert "consensus" in why.lower()
+
+    @pytest.mark.parametrize("league", [
+        "EPL", "UFC", "KBO", "NPB", "LOL", "MLBLIVE", "DARTS", "FIBA", "TT"])
+    def test_leagues_absent_from_todays_packet_are_not_restamped(self, league):
+        why = NO_BOOK_REFERENCE[league]
+        assert why
+        assert "2026-09-16" not in why
+
+
+class TestPGAHasNoGolfPlayerMarket:
+    """PGA's first appearance in a packet, 2026-09-16. The three golf sport
+    keys carry one market between them, a pinnacle outright moneyline, so
+    the board's Strokes and Birdies Or Better rows have no candidate market
+    of any shape. The rest of the candidate list is soccer, name noise."""
+
+    def test_it_is_documented_rather_than_silently_absent(self):
+        assert "PGA" in NO_BOOK_REFERENCE
+        why = NO_BOOK_REFERENCE["PGA"]
+        assert "2026-09-16" in why
+        assert "consensus" in why.lower()
+
+    def test_pga_stays_unconfigured(self):
+        assert "PGA" not in LEAGUES
+        assert map_stat_for("PGA", "Strokes") is None
+        assert map_stat_for("PGA", "Birdies Or Better") is None
+        assert markets_for("PGA") == []
+
+    def test_pinnacle_is_not_a_consensus_book(self):
+        assert "pinnacle" not in CONSENSUS_BOOKS

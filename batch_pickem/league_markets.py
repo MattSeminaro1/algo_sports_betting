@@ -366,6 +366,12 @@ NFL_MAP: dict[str, str | None] = {
     # away from player_pass_tds, as player_strikeouts is already split by line),
     # and it is out of scope here. FLAGGED FOR THE OPERATOR.
     #
+    # WIDENED 2026-09-16: the "1Q Pass TDs" feed key is now quoted by bovada
+    # AND fanduel (5,063 snapshots), against the full-game
+    # player_passing_touchdowns on draftkings and fliff (2,930). Two of the
+    # four consensus books behind NFL pass TDs are now pricing a first
+    # quarter. Still a parlayapi.py split, still not writable here.
+    #
     # The same re-probe confirms the two biggest blocked NFL markets have GROWN
     # their book counts and are still unreachable, both needing one alias each:
     #   player_passing_tds ("11 Passing Tds", 505 snapshots) -- now EIGHT
@@ -737,6 +743,38 @@ NHL_MAP: dict[str, str | None] = {
 # reason. Nothing moved from NO_BOOK_REFERENCE to LEAGUES and nothing moved
 # the other way.
 # ---------------------------------------------------------------------------
+#
+# ---------------------------------------------------------------------------
+# 2026-09-16 coverage audit. Board 34,680 rows, 13,059 mapped (37.7%). Eight
+# leagues in the packet: SOCCER, TENNIS, NFL, MLB, CFB, CS2, VAL and, for the
+# first time, PGA. ZERO new mappings.
+#
+# Same method, market side first: `normalises_to` (checked again against the
+# live normalize_market) and then the bookmaker list against CONSENSUS_BOOKS.
+#   * NFL, MLB, CFB: all 23 stats the packet lists as unmapped were ALREADY
+#     explicit Nones. Every reachable canonical key on a consensus book is
+#     already mapped, except NFL player_points ("Total Points Range", now
+#     bovada only), the standing trap.
+#   * The NFL markets that WOULD move coverage are all non-normalising feed
+#     keys on 6-10 consensus books: player_passing_tds (9), player_longest_
+#     reception (8, 5,095 snapshots, against 563 Longest Reception rows --
+#     the largest unmapped NFL stat), player_rushing_attempts (9),
+#     player_passing_attempts (8), player_interceptions (8), player_longest_
+#     rush (6). Every one needs an alias in parlayapi.py. The packet's
+#     use_this_key for each is the FEED key, so writing it here would be the
+#     silent zero this module's docstring describes.
+#   * NFL Pass+Rush Yds (186 rows) and Rush+Rec Yds (48): the only markets
+#     are sleeper's player_passing_and_rushing_yards / _rushing_and_receiving_
+#     yards, which don't normalise, and sleeper is circular. Unchanged.
+#   * The NFL "1Q Pass TDs" hazard has widened to fanduel. See NFL_MAP.
+#   * Absent from today's packet but still mapped, left alone because one
+#     day's absence is a slate, not evidence: CFB player_pass_completions and
+#     MLB pitcher_walks (feed player_walks_allowed), alongside the three NFL
+#     attempt/interception keys already recorded above NFL_MAP.
+#   * PGA is new and goes to NO_BOOK_REFERENCE. SOCCER, TENNIS, CS2 and VAL
+#     get today's re-probe appended. VAL's reason was undated and last
+#     touched before this file tracked consensus counts, so it now has one.
+# ---------------------------------------------------------------------------
 
 # Keys are PrizePicks board league names. Leagues configured here activate
 # automatically the moment (a) the board has rows for them and (b) The Odds
@@ -846,7 +884,17 @@ NO_BOOK_REFERENCE: dict[str, str] = {
               "for the first time -- but it is still an Odd/Even market, not an "
               "over/under, so rule 2 rejects it on shape regardless of the "
               "book; the caesars player_total_games near miss did not reappear "
-              "in today's packet",
+              "in today's packet"
+              "; re-probed 2026-09-16 and unchanged -- tennis/tennis_other's "
+              "player markets (games_won, games_played, sets_won, aces, "
+              "double_faults and the 1st-set variants) are sleeper/underdog "
+              "only and none normalises; the one canonical key there, "
+              "player_points, is underdog's 'Points Won' at 24 snapshots, "
+              "circular and not a board stat; novig's player_total/"
+              "player_spread are match lines; tennis's moneyline/spreads/"
+              "totals are on 4 consensus books but are match-level with no "
+              "player to join to; still 0 of 11 consensus on any player "
+              "market",
     # Re-probed 2026-09-02: the old reason ("soccer_epl returns nothing") is out
     # of date -- soccer_epl now lists 256 markets including two-sided goals,
     # assists and shots on target. It is still unusable, for a different reason:
@@ -936,7 +984,16 @@ NO_BOOK_REFERENCE: dict[str, str] = {
               "only; soccer_epl's shots on target (2,454) and shots (1,541) "
               "add sleeper to that list, still 0 of 11 consensus; "
               "soccer_ligue_1 and soccer_usa_mls remain tenbet-only game "
-              "specials, still 0 of 11 consensus books on anything",
+              "specials, still 0 of 11 consensus books on anything"
+              "; re-probed 2026-09-16 and unchanged -- soccer_other's goals "
+              "(11,531 snapshots), shots on target (2,060) and assists (1,887) "
+              "are novig and underdog only, soccer_epl's three are novig only, "
+              "0 of 11 consensus; soccer_usa_mls's consensus-book markets are "
+              "moneyline and the like, and its player markets are tenbet "
+              "one-sided specials (hat-trick, score-and-draw); Tackles (2,404 "
+              "rows) has no candidate market anywhere, and Fouls (744) has "
+              "only novig's player_fouls (1,091 snapshots), an exchange that "
+              "does not normalise",
     # Re-confirmed 2026-09-04 and the shape has not moved: baseball_kbo's five
     # markets are spreads / totals / moneyline / alternate_spreads /
     # alternate_totals from betmgm and pinnacle. All five are game-level, so
@@ -1006,7 +1063,13 @@ NO_BOOK_REFERENCE: dict[str, str] = {
            "(7,512 snapshots) and the underdog player_shots_on_goal collision "
            "(166, up from 73), still 0 of 11 consensus books; the five "
            "tournament keys carry 0-3 markets each, all pinnacle, all "
-           "game-level",
+           "game-level"
+           "; re-probed 2026-09-16 and unchanged -- esports_cs2's per-map "
+           "kills/headshots (map 1 and maps 1-2) are sleeper/underdog or "
+           "prizepicks, none normalises, and the player_shots_on_goal "
+           "collision is now labelled 'Headshots on Map 1', underdog only at "
+           "244 snapshots; 0 of 11 consensus books; the tournament keys are "
+           "pinnacle-only game lines",
     # RENAMED from "LoL" 2026-09-10. base_league() upper-cases the board name
     # before any lookup reaches this file (run/stream.py hit the identical bug
     # on 2026-09-07 and fixed it the same way -- see its comment on
@@ -1036,7 +1099,16 @@ NO_BOOK_REFERENCE: dict[str, str] = {
            "are underdog-only -- 0 of 11 consensus books; the rest of the "
            "candidate list is a name collision on soccer's La Liga, "
            "contributing only game-level markets",
-    "VAL": "esports props are not carried two-sided",
+    # Re-derived 2026-09-16, the first dated probe this entry has had. The
+    # original text is kept at the front because it is still true.
+    "VAL": "esports props are not carried two-sided"
+           "; re-probed 2026-09-16: esports_valorant lists four markets, "
+           "underdog's player_kills_on_maps_1_2 (79 snapshots, does not "
+           "normalise) and three prizepicks-only markets, including the "
+           "board's own MAPS 1-2 Kills -- 0 of 11 consensus books; the rest "
+           "of the candidate list (AHL hockey, AFL, volleyball, LFA, La Liga) "
+           "is name noise, and La Liga's only canonical player markets are "
+           "sleeper's soccer shots",
     # Re-derived 2026-09-06, and the new reason is STRONGER than the one it
     # replaces rather than a restatement of it. The old text said fight props
     # are one-sided method/round markets, which described a menu that existed.
@@ -1122,6 +1194,20 @@ NO_BOOK_REFERENCE: dict[str, str] = {
              "Counter-Strike collisions already rejected under CS2, so 0 of 11 "
              "consensus books quote anything a darts row could join to and no "
              "book in the packet quotes 180s in any form",
+    # NEW 2026-09-16. First appearance in a packet. The board has Strokes (35
+    # rows) and Birdies Or Better (34). The three golf keys list one market
+    # between them: pinnacle's tournament-winner moneyline on the DP World BMW
+    # PGA Championship. golf_pga_championship and the Biltmore key list
+    # nothing. No book quotes a player round-score or birdies over/under in any
+    # form. The soccer keys (Peru, Liga MX, La Liga) are name noise on "PGA".
+    # Liga MX's player markets are tenbet one-sided specials and La Liga's are
+    # sleeper-only shots.
+    "PGA": "first appearance in the packet 2026-09-16: the three golf sport "
+           "keys carry one market between them, a pinnacle outright "
+           "moneyline, and no player round-score or birdies market of any "
+           "shape, so 0 of 11 consensus books quote anything the board's "
+           "Strokes / Birdies Or Better rows could join to; the soccer keys "
+           "in the candidate list are name noise",
     "MLBLIVE": "in-play inning props; books quote the full game, a different "
                "event -- see the period-prop guard",
     # NEW 2026-09-08 in the board, first appearance in a packet 2026-09-10.
