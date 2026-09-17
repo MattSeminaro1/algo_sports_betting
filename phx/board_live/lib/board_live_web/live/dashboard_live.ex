@@ -12,8 +12,18 @@ defmodule BoardLiveWeb.DashboardLive do
 
   @poll_interval_ms 1_000
 
+  @tabs ~w(live matched recommendations performance coverage control history docs)
+
+  # Control tab's agent-daemon section re-reads the jobs table every Nth
+  # control poll -- the daemon is another process, so polling is the only
+  # way to see it claim and finish work. 5s, same cadence the Python Ops
+  # page used.
+  @ops_poll_every 5
+
   @impl true
-  def mount(_params, _session, socket) do
+  def mount(_params, session, socket) do
+    ops_login = session[BoardLiveWeb.TailscaleIdentity.session_key()]
+
     if connected?(socket) do
       Phoenix.PubSub.subscribe(BoardLive.PubSub, BoardLive.ParlaySocket.topic())
       Phoenix.PubSub.subscribe(BoardLive.PubSub, BoardLive.Matcher.topic())
@@ -44,17 +54,57 @@ defmodule BoardLiveWeb.DashboardLive do
      |> assign(:matched_sport_filter, "all")
      |> assign(:recommendations_sport_filter, "all")
      |> assign(:reconcile_request, nil)
+     |> assign(:ops_login, ops_login)
+     |> assign(:ops_authorized, BoardLiveWeb.TailscaleIdentity.authorized?(ops_login))
+     |> assign(:ops_text, "")
+     |> assign(:ops_status, nil)
+     |> assign(:ops_open, nil)
+     |> assign(:ops_polls, 0)
+     |> assign(:ops_jobs, [])
+     |> assign(:ops_daemon_s, nil)
+     |> assign(:ops_log, [])
      |> assign_performance()
      |> assign_history_placeholder()}
   end
 
+  # ?tab=<name> selects a tab, so a link can open one directly -- the phone
+  # notifications (run/coverage_audit.py -> /?tab=coverage) depend on it.
   @impl true
-  def handle_event("switch_tab", %{"tab" => tab}, socket) do
-    socket = assign(socket, :tab, tab)
+  def handle_params(params, _uri, socket) do
+    case params["tab"] do
+      tab when tab in @tabs -> {:noreply, select_tab(socket, tab)}
+      _ -> {:noreply, socket}
+    end
+  end
 
-    # History is loaded HERE, on first open, not at mount -- see
-    # assign_history_lazily/1 for the 2.5 seconds that bought back.
-    {:noreply, if(tab == "history", do: assign_history_lazily(socket), else: socket)}
+  @impl true
+  def handle_event("switch_tab", %{"tab" => tab}, socket) when tab in @tabs do
+    {:noreply, socket |> select_tab(tab) |> push_patch(to: "/?tab=#{tab}")}
+  end
+
+  def handle_event("switch_tab", _params, socket), do: {:noreply, socket}
+
+  # -- Control tab: agent daemon instructions (was the Python UI's Ops page) --
+
+  def handle_event("ops_change", %{"text" => text}, socket) do
+    {:noreply, assign(socket, :ops_text, text)}
+  end
+
+  def handle_event("ops_send", %{"text" => text}, socket) do
+    ops_enqueue(socket, fn source -> BoardLive.Ops.Jobs.enqueue(text, source: source) end,
+      clear_text?: true
+    )
+  end
+
+  def handle_event("ops_restart", _params, socket) do
+    ops_enqueue(socket, fn source -> BoardLive.Ops.Jobs.enqueue_restart(source: source) end,
+      clear_text?: false
+    )
+  end
+
+  def handle_event("ops_toggle_job", %{"id" => id}, socket) do
+    id = String.to_integer(id)
+    {:noreply, assign(socket, :ops_open, if(socket.assigns.ops_open == id, do: nil, else: id))}
   end
 
   def handle_event("filter_live_sport", %{"sport" => sport}, socket) do
@@ -297,6 +347,12 @@ defmodule BoardLiveWeb.DashboardLive do
         seen: matcher_stats.seen,
         matched: matcher_stats.matched
       })
+      |> update(:ops_polls, &(&1 + 1))
+
+    socket =
+      if socket.assigns.tab == "control" and rem(socket.assigns.ops_polls, @ops_poll_every) == 0,
+        do: assign_ops(socket),
+        else: socket
 
     {:noreply, socket}
   end
@@ -312,6 +368,95 @@ defmodule BoardLiveWeb.DashboardLive do
   end
 
   defp now_ms, do: System.monotonic_time(:millisecond)
+
+  defp select_tab(socket, tab) do
+    socket = assign(socket, :tab, tab)
+
+    case tab do
+      # History is loaded HERE, on first open, not at mount -- see
+      # assign_history_lazily/1 for the 2.5 seconds that bought back.
+      "history" -> assign_history_lazily(socket)
+      "control" -> assign_ops(socket)
+      _ -> socket
+    end
+  end
+
+  defp assign_ops(socket) do
+    socket
+    |> assign(:ops_jobs, BoardLive.Ops.Jobs.recent(15))
+    |> assign(:ops_daemon_s, BoardLive.Ops.Jobs.daemon_seen_s())
+    |> assign(:ops_log, BoardLive.Ops.Jobs.log_tail(30))
+  end
+
+  # The authorization check lives HERE, server-side, on every queueing event
+  # -- not just in the markup hiding the form. A crafted phx-submit from a
+  # page whose session carries no allowed Tailscale login is refused.
+  defp ops_enqueue(socket, fun, clear_text?: clear_text?) do
+    if socket.assigns.ops_authorized do
+      case fun.("board_live:#{socket.assigns.ops_login}") do
+        {:ok, id} ->
+          {:noreply,
+           socket
+           |> assign(:ops_status, {:ok, "queued as ##{id}"})
+           |> assign(:ops_text, if(clear_text?, do: "", else: socket.assigns.ops_text))
+           |> assign_ops()}
+
+        {:error, reason} ->
+          {:noreply, assign(socket, :ops_status, {:error, reason})}
+      end
+    else
+      {:noreply,
+       assign(socket, :ops_status, {:error, "not authorized: #{ops_who(socket.assigns.ops_login)}"})}
+    end
+  end
+
+  defp ops_who(nil), do: "no Tailscale identity on this request (not reached via tailscale serve)"
+  defp ops_who(login), do: "#{login} is not in OPS_ALLOWED_LOGINS"
+
+  @doc false
+  # Public and pure for testing. The Python Ops page's thresholds: nil means
+  # the daemon never ran; over 15 minutes with work waiting means it isn't
+  # picking that work up.
+  def ops_daemon_warning(nil, _jobs), do: "The agent daemon has never run on this machine."
+
+  def ops_daemon_warning(age_s, jobs) do
+    waiting? = Enum.any?(jobs, &(&1.status in ["queued", "running"]))
+
+    if age_s > 900 and waiting?,
+      do: "Agent daemon last seen #{format_age(age_s)} ago -- queued work is not being picked up.",
+      else: nil
+  end
+
+  defp format_age(s) when s < 90, do: "#{s}s"
+  defp format_age(s) when s < 5400, do: "#{div(s, 60)}m"
+  defp format_age(s) when s < 172_800, do: "#{div(s, 3600)}h"
+  defp format_age(s), do: "#{div(s, 86_400)}d"
+
+  defp job_age(%{created_ts: ts}) when is_number(ts),
+    do: format_age(max(System.os_time(:second) - trunc(ts), 0)) <> " ago"
+
+  defp job_age(_), do: ""
+
+  defp job_status_class("done"), do: "text-green-600"
+  defp job_status_class("failed"), do: "text-red-600"
+  defp job_status_class("running"), do: "text-amber-600"
+  defp job_status_class(_), do: "text-gray-500"
+
+  defp job_summary(%{status: "done", result: %{"sha" => sha} = r}) when is_binary(sha) do
+    Enum.join(
+      [
+        String.slice(sha, 0, 7),
+        if(r["pushed"], do: "pushed", else: "not pushed"),
+        if(r["restart_needed"], do: "restart needed")
+      ]
+      |> Enum.reject(&is_nil/1),
+      " · "
+    )
+  end
+
+  defp job_summary(%{status: "done", result: %{"note" => note}}), do: note
+  defp job_summary(%{status: "failed", result: %{"why" => why}}), do: why
+  defp job_summary(_), do: ""
 
   @doc false
   # Coverage tab: which PrizePicks league(s) each KNOWN market_key/stat_type
@@ -1209,6 +1354,90 @@ defmodule BoardLiveWeb.DashboardLive do
           BoardLive.Relay isn't running (normal with :start_archive false,
           e.g. under `mix test`).
         </p>
+
+        <h3 id="ops" class="text-sm font-semibold mt-6 mb-1">Agent instructions</h3>
+        <p class="text-xs text-gray-500 mb-2">
+          Queues work for <code>run/agent_daemon.py</code>
+          via the <code>jobs</code>
+          table in data/board.db. <strong>It runs unattended on this machine, then commits to main and pushes. Nobody reviews it first.</strong>
+          Replaces the retired Python UI's Ops page. Only tailnet logins in
+          <code>OPS_ALLOWED_LOGINS</code>
+          can queue.
+        </p>
+        <p :if={ops_daemon_warning(@ops_daemon_s, @ops_jobs)} class="text-xs text-red-600 mb-2">
+          {ops_daemon_warning(@ops_daemon_s, @ops_jobs)}
+        </p>
+        <p :if={!@ops_authorized} class="text-xs text-amber-700 mb-2">
+          Read-only: {ops_who(@ops_login)}.
+        </p>
+        <form id="ops-form" phx-change="ops_change" phx-submit="ops_send" class="mb-2">
+          <textarea
+            name="text"
+            rows="3"
+            maxlength={BoardLive.Ops.Jobs.max_text()}
+            disabled={!@ops_authorized}
+            placeholder="e.g. add NHL shots on goal to the market map"
+            class="w-full border rounded p-2 text-sm font-mono"
+          >{@ops_text}</textarea>
+          <div class="flex flex-wrap items-center gap-3 mt-1">
+            <button
+              type="submit"
+              disabled={!@ops_authorized}
+              data-confirm="Run this unattended? It will commit to main and push."
+              class="px-3 py-1 text-sm rounded bg-blue-600 text-white disabled:opacity-40"
+            >
+              Run it
+            </button>
+            <button
+              type="button"
+              phx-click="ops_restart"
+              disabled={!@ops_authorized}
+              data-confirm="Restart the agent daemon?"
+              class="px-3 py-1 text-sm rounded border disabled:opacity-40"
+            >
+              Restart daemon
+            </button>
+            <span
+              :if={@ops_status}
+              class={["text-xs", if(elem(@ops_status, 0) == :ok, do: "text-green-600", else: "text-red-600")]}
+            >
+              {elem(@ops_status, 1)}
+            </span>
+          </div>
+        </form>
+        <table :if={@ops_jobs != []} class="w-full text-xs mb-2">
+          <tbody>
+            <%= for job <- @ops_jobs do %>
+              <tr
+                class="border-b border-gray-100 cursor-pointer align-top"
+                phx-click="ops_toggle_job"
+                phx-value-id={job.id}
+              >
+                <td class="py-1 pr-2 font-mono">#{job.id}</td>
+                <td class={["py-1 pr-2", job_status_class(job.status)]}>{job.status}</td>
+                <td class="py-1 pr-2 text-gray-500 whitespace-nowrap">{job_age(job)}</td>
+                <td class="py-1 pr-2">
+                  {if job.kind == "restart", do: "restart the daemon", else: job.text}
+                  <div class="text-gray-500">{job_summary(job)}</div>
+                </td>
+              </tr>
+              <tr :if={@ops_open == job.id and is_map(job.result)}>
+                <td colspan="4" class="pb-2">
+                  <pre :if={job.result["said"]} class="whitespace-pre-wrap text-xs bg-gray-50 p-2">{job.result["said"]}</pre>
+                  <pre :if={job.result["stat"]} class="whitespace-pre-wrap text-xs bg-gray-50 p-2">{job.result["stat"]}</pre>
+                  <pre :if={job.result["patch"]} class="overflow-x-auto text-xs bg-gray-50 p-2">{job.result["patch"]}{if job.result["patch_truncated"], do: "\n… (truncated)"}</pre>
+                </td>
+              </tr>
+            <% end %>
+          </tbody>
+        </table>
+        <p :if={@ops_jobs == []} class="text-gray-400 italic text-xs mb-2">No jobs yet.</p>
+        <details :if={@ops_log != []} class="mb-3">
+          <summary class="text-xs text-gray-500 cursor-pointer">
+            agent_daemon.log (last {length(@ops_log)} lines)
+          </summary>
+          <pre class="overflow-x-auto text-xs bg-gray-50 p-2">{Enum.join(@ops_log, "\n")}</pre>
+        </details>
       </div>
       <div :if={@tab == "history"}>
         <p class="text-xs text-gray-500 mb-2">
@@ -1456,10 +1685,10 @@ defmodule BoardLiveWeb.DashboardLive do
         originally planned -- see research/ at the repo root).
       </p>
       <svg
-        viewBox="0 0 820 700"
+        viewBox="0 0 820 760"
         class="w-full h-auto"
         role="img"
-        aria-label="Pipeline diagram: ParlayAPI and PrizePicks feed BoardLive.Matcher via board:ticks, which emits board:matched to the LiveView UI and BoardLive.Archive. The PrizePicks browser extension feeds BoardLive.Relay (live, real traffic, cut over 2026-09-14), which writes board.db and the account tables, minus identity resolution and a few entries columns; pickem_bridge.py is retired. The Performance tab also reads board.db's account tables, polled once a second by BoardLive.Performance.Watcher so writes from the daily Python reconciliation stream in too."
+        aria-label="Pipeline diagram: ParlayAPI and PrizePicks feed BoardLive.Matcher via board:ticks, which emits board:matched to the LiveView UI and BoardLive.Archive. The PrizePicks browser extension feeds BoardLive.Relay (live, real traffic, cut over 2026-09-14), which writes board.db and the account tables, minus identity resolution and a few entries columns; pickem_bridge.py is retired. The Performance tab also reads board.db's account tables, polled once a second by BoardLive.Performance.Watcher so writes from the daily Python reconciliation stream in too. The Control tab's agent instructions insert rows into board.db's jobs table, which the Python run/agent_daemon.py polls, runs, commits and pushes."
       >
         <defs>
           <marker
@@ -1552,6 +1781,16 @@ defmodule BoardLiveWeb.DashboardLive do
           <text x="680" y="673" text-anchor="middle" font-size="9">Python ML /</text>
           <text x="680" y="684" text-anchor="middle" font-size="9">backtesting (future)</text>
 
+          <%!-- agent instructions: the Control tab INSERTs into board.db's
+          jobs table (BoardLive.Ops.Jobs); the Python daemon claims, runs,
+          commits and pushes. Replaced the Python UI's Ops page 2026-09-16. --%>
+          <rect x="60" y="708" width="330" height="44" rx="6" fill="#fefce8" stroke="#fde047" />
+          <text x="225" y="726" text-anchor="middle">Python: run/agent_daemon.py</text>
+          <text x="225" y="742" text-anchor="middle" font-size="10" fill="#6b7280">
+            polls board.db jobs, commits + pushes
+          </text>
+          <text x="147" y="683" font-size="9" fill="#6b7280">jobs table (board.db)</text>
+
           <%!-- extension relay: the browser extension (unchanged JS) dials
           into BoardLive.Relay on :8788 -- pickem_bridge.py's own scheduled
           task is disabled and no longer binds anything. --%>
@@ -1594,6 +1833,8 @@ defmodule BoardLiveWeb.DashboardLive do
           a live row from a scraped one, live naturally winning since
           it's written later. --%>
           <path d="M780,460 L810,460 L810,218 L780,218" />
+          <%!-- Control tab agent instructions -> jobs table -> agent daemon --%>
+          <path d="M140,650 L140,708" />
         </g>
         <g
           stroke="#9ca3af"
@@ -1906,7 +2147,10 @@ defmodule BoardLiveWeb.DashboardLive do
             <td class="py-1 pr-3 text-green-600">live</td>
             <td class="py-1 pr-3">
               Tick/match rate (1s poll window) and per-sport on/off, backed by
-              BoardLive.ParlaySupervisor's stop_sport/1 and start_sport/1. See below.
+              BoardLive.ParlaySupervisor's stop_sport/1 and start_sport/1.
+              Plus agent instructions: BoardLive.Ops.Jobs queues work into
+              board.db's jobs table for the Python run/agent_daemon.py,
+              limited to OPS_ALLOWED_LOGINS. See below.
             </td>
           </tr>
           <tr class="border-b border-gray-100">
@@ -1985,7 +2229,7 @@ defmodule BoardLiveWeb.DashboardLive do
         was already writing board.db, for its OWN reasons
         (<code>pp_account.py</code>'s
         settlement math and <code>pickem_ui.py</code>'s
-        overlay, both file-based and untouched by which process writes the
+        overlay (the Python UI, retired 2026-09-16), both file-based and untouched by which process writes the
         row). Reading it read-only from a second process is exactly
         the same WAL-mode-enabled pattern BoardLive.Performance already
         used for the account tables -- the two now share one
@@ -2025,6 +2269,40 @@ defmodule BoardLiveWeb.DashboardLive do
         pitchers) and PrizePicks' own tiered payout multipliers, neither of
         which is ported here. The edge signal is real; the EV framing is
         not attempted.
+      </p>
+
+      <h2 class="text-lg font-semibold">The only UI: agent instructions and tab URLs</h2>
+      <p>
+        As of 2026-09-16 this app is the only UI. The Python pick'em UI
+        (<code>prediction/pickem_ui.py</code>, port 8789) is retired, and
+        <code>tailscale serve</code> sends the main hostname's <code>/</code>
+        here. Its Ops page moved into the Control tab as
+        <strong>Agent instructions</strong>: <code>BoardLive.Ops.Jobs</code>
+        inserts a <code>queued</code> row into <code>data/board.db</code>'s
+        <code>jobs</code> table (shared/jobs.py's schema), and the Python
+        <code>run/agent_daemon.py</code> polls that table every 3 seconds,
+        runs the instruction unattended, commits to main and pushes. The
+        tab re-reads the table every 5 seconds and tails
+        <code>data/logs/agent_daemon.log</code>.
+      </p>
+      <p>
+        Viewing needs only the tailnet. Queueing does not: the Python UI kept
+        it behind a paired-device token, and this keeps it behind a tailnet
+        identity. <code>BoardLiveWeb.TailscaleIdentity</code> copies the
+        <code>Tailscale-User-Login</code> header that <code>tailscale serve</code>
+        sets into the session, and every queueing event is refused unless that
+        login is in <code>OPS_ALLOWED_LOGINS</code> (unset means nobody). A
+        request straight to 127.0.0.1:4000 carries no identity, so the form is
+        read-only there. Tests point the queue at a database path that does
+        not exist, so no test can queue real work.
+      </p>
+      <p>
+        Tabs are addressable: <code>/?tab=coverage</code> opens Coverage, and
+        switching tabs updates the URL. The coverage audit's phone
+        notification links there. Not carried over from the Python UI: the
+        Slip Monitor (live slip pricing, credit-spending refresh), device
+        pairing, watchdog findings on the Ops page, live pricing of open
+        lineups, and the Grafana link.
       </p>
 
       <h2 class="text-lg font-semibold">Control panel and the data lake</h2>
@@ -2550,8 +2828,9 @@ defmodule BoardLiveWeb.DashboardLive do
         Bandit for the port, and relay.js/hook.js needed zero changes --
         they always dialed <code>ws://127.0.0.1:8788</code>, they just
         now reach a different process on the other end. <code>prediction/pickem_ui.py</code>
+        (since retired, 2026-09-16)
         and <code>pp_account.py</code>
-        are unaffected: both are file-based
+        were unaffected: both are file-based
         against paths (<code>data/pickem_slips/slip_latest.json</code>, <code>data/board.db</code>) BoardLive.Relay writes at the identical
         location, not a direct dependency on pickem_bridge.py's process.
       </p>
@@ -2580,6 +2859,11 @@ defmodule BoardLiveWeb.DashboardLive do
           table used
           to be listed here too; it's a real Elixir port now, not a
           Python-only one -- same section.)
+        </li>
+        <li>
+          <code>run/agent_daemon.py</code>: it runs Claude against this repo,
+          gates on the Python test suite, commits and pushes. This app only
+          queues its work (Control tab, agent instructions).
         </li>
         <li>
           <code>coverage_audit.py</code> isn't a data pipeline stage at all -- it

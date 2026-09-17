@@ -78,9 +78,9 @@ SAMPLES: dict[str, str] = {
     "entries_age_h":
         "SELECT (strftime('%s','now') - MAX(ingest_ts)) / 3600.0 FROM entries",
     # NOT a stream heartbeat, despite an earlier comment here saying so.
-    # `quotes` is written by an ON-DEMAND odds fetch from the UI's scan path
-    # (pickem_ui -> quotestore.upsert), so its age says when someone last
-    # loaded recommendations. Useful, but it sat under a Grafana panel titled
+    # `quotes` was written by an ON-DEMAND odds fetch from the Python UI's
+    # scan path (pickem_ui -> quotestore.upsert), retired 2026-09-16, so
+    # nothing writes it now and this only grows. Useful, but it sat under a Grafana panel titled
     # "the stream's heartbeat" reading 17 hours stale while two real streams
     # were writing every few seconds. The streams are sampled separately
     # below, from the event log.

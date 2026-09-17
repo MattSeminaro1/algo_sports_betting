@@ -8,6 +8,9 @@ defmodule BoardLiveWeb.Router do
     plug :put_root_layout, html: {BoardLiveWeb.Layouts, :root}
     plug :protect_from_forgery
     plug :put_secure_browser_headers
+    # Who tailscale serve says is asking; gates the Control tab's agent
+    # instructions. See BoardLiveWeb.TailscaleIdentity.
+    plug BoardLiveWeb.TailscaleIdentity
   end
 
   pipeline :api do

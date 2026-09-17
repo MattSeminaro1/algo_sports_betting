@@ -17,6 +17,10 @@ config :board_live,
 # "algo - stream" collector or its one-subscription-per-key limit.
 config :board_live, :repo_root, Path.expand("../../..", __DIR__)
 
+# Tailnet logins allowed to queue agent-daemon work from the Control tab.
+# Empty = nobody. Set at runtime from OPS_ALLOWED_LOGINS (config/runtime.exs).
+config :board_live, :ops_allowed_logins, []
+
 # Windows dev boxes can't symlink assets/node_modules without an elevated
 # shell; harmless without colocated hooks, so just silence it here rather
 # than in one env file at a time.

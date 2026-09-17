@@ -232,9 +232,12 @@ def push(title: str, body: str, topic: str | None = None,
 def ui_url(path: str = "/") -> str | None:
     """A link into the phone-reachable UI, or None if none is configured.
 
+    The UI is phx/board_live, one LiveView at `/`; pick a tab with
+    `/?tab=<name>` (coverage, performance, control, ...).
+
     Read from `ui_base_url` in config.local.json rather than derived, because
     the address a phone must use is not something this process can work out:
-    behind `tailscale serve` the UI binds 127.0.0.1 while the working link is
+    behind `tailscale serve` the app binds 127.0.0.1 while the working link is
     https://<host>.<tailnet>.ts.net with no port.
     """
     base = (_load_local().get("ui_base_url") or "").rstrip("/")

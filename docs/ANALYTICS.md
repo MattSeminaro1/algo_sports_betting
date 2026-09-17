@@ -5,7 +5,7 @@ Three questions, three tools:
 | question | tool |
 |---|---|
 | *what does the data say?* | `run.query`, `run.measure` |
-| *is the machine working?* | `run.doctor`, `run.digest`, `/health` |
+| *is the machine working?* | `run.doctor`, `run.digest`, the Control tab |
 | *should I act on something?* | `run.alerts` — **off**, and refusing to turn itself on |
 
 ---
@@ -88,7 +88,7 @@ python -m run.dashboards                  # http://127.0.0.1:3000
 python -m run.dashboards --setup-tailscale
 ```
 
-Runs as `algo - dashboards`. `/health` is a **snapshot**; Grafana is the same
+Runs as `algo - dashboards`. `run.doctor` is a **snapshot**; Grafana is the same
 data **over time**, which is what shows a number that quietly stopped moving.
 
 Reads `board.db` directly via `frser-sqlite-datasource` — no exporter, no
@@ -115,7 +115,7 @@ job-duration drift, tier hit rates, coverage per slate, recent failures.
 
 ### What did not move to a tool
 
-`/health` stays hand-written. Nothing off the shelf answers "did my Windows
+`run.doctor` stays hand-written. Nothing off the shelf answers "did my Windows
 scheduled task run, and was it killed mid-flight."
 
 ---
@@ -154,10 +154,9 @@ Metrics were chosen for what fails silently:
 | `settle_outcomes` | `disputed` | two feeds disagreeing about one stat means a parser is broken |
 | `compact_events` | `ratio` | the 14.5x that decides whether 512GB is enough |
 
-### `/health` and `python -m run.digest`
+### `python -m run.digest`
 
-The page answers *running / working / growing* in that order. The digest pushes
-the same thing to your phone at 10:30 and **leads with whatever is wrong**, or
+The digest answers *running / working / growing* and pushes it to your phone at 10:30 and **leads with whatever is wrong**, or
 nothing — a report opening with the same three numbers every morning trains you
 to stop opening it.
 

@@ -256,56 +256,33 @@ three-section report saved to `data/reports/daily_<date>.txt`:
 
 ## Remote access over Tailscale — **working, over HTTPS**
 
-The pick'em UI is reachable from the phone anywhere, not just at home, at
-<https://mattspc.tail16be59.ts.net>. `tailscale serve` terminates TLS
-on the tailnet and proxies to `127.0.0.1:8789`, so the UI binds loopback again:
-the LAN cannot reach the port at all, and the token no longer rides over plain
-HTTP. Verified: an unauthenticated GET at that URL gets a 401.
-
-```powershell
-tailscale serve --bg 8789    # https://<host>.<tailnet>.ts.net -> 127.0.0.1:8789
-tailscale serve status       # what is proxied where
-```
-
-- `--auth` is not redundant with the bind address. `shared/lanauth.py` turns
-  auth on automatically when the bind looks exposed, but behind
-  `tailscale serve` the bind *is* loopback — without the flag, auth-by-bind
-  would silently switch itself off on the one path that is remotely reachable.
-- `--url-base` sets the address the QR encodes: the `ts.net` name, no port.
-  Without it the QR carries the loopback bind, which is unscannable nonsense
-  from a phone.
-
-This is `serve` (tailnet only), not `funnel`: the certificate is public, the
-site is not. Off-tailnet exposure is still nobody's plan — no port is
-forwarded.
+The only UI is **phx/board_live** (Elixir/Phoenix LiveView), reachable from the
+phone anywhere at <https://mattspc.tail16be59.ts.net>. `tailscale serve`
+terminates TLS on the tailnet and proxies to `127.0.0.1:4000`; the app binds
+loopback only, so the LAN cannot reach the port at all.
 
 Current full mapping (`tailscale serve status`):
 
 ```
 https://mattspc.tail16be59.ts.net           (tailnet only)
-|-- /        proxy http://127.0.0.1:8789    pick'em UI (prediction.pickem_ui)
-|-- /grafana proxy http://127.0.0.1:3000    Grafana dashboards
-
-https://mattspc.tail16be59.ts.net:4443      (tailnet only)
 |-- /        proxy http://127.0.0.1:4000    phx/board_live (Elixir/Phoenix)
+|-- /grafana proxy http://127.0.0.1:3000    Grafana dashboards
 ```
 
-The Elixir app is on its own port (`4443`), not a subpath of the main
-hostname, unlike Grafana: `Plug.Static` and the LiveView socket
-(`lib/board_live_web/endpoint.ex`) are both mounted at root by default, with
-no subpath-awareness built in, so proxying it under e.g. `/board` would break
-asset and websocket URLs. A dedicated `--https` port sidesteps that entirely
-— same TLS-terminate-then-proxy pattern, just its own port instead of a path
-prefix:
+A tab opens directly with `/?tab=<name>` (`coverage`, `performance`,
+`control`, ...), which is what phone notifications link to (`notify.ui_url`,
+from `ui_base_url` in config.local.json).
 
-```powershell
-tailscale serve --bg --https=4443 http://127.0.0.1:4000
-```
+This is `serve` (tailnet only), not `funnel`: the certificate is public, the
+site is not. The tailnet is the boundary for viewing. Queueing work for the
+agent daemon from the Control tab (it commits and pushes unattended) is
+additionally limited to the tailnet logins in `OPS_ALLOWED_LOGINS`, checked
+against the `Tailscale-User-Login` header `tailscale serve` sets.
 
 The app runs as the Windows service `board_live_board_live`, installed by
 `deploy/board_live_service.ps1` (not `install_tasks.ps1`), so it comes up
-with the machine. The dev endpoint binds `127.0.0.1` only
-(`config/dev.exs`), same principle as the Python UI's bind.
+with the machine. The Python pick'em UI (`prediction/pickem_ui.py`, port 8789)
+was retired 2026-09-16.
 
 ## Why the scraper opens a Chrome window
 

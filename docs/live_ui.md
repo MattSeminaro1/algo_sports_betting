@@ -1,3 +1,5 @@
+> **Historical.** This describes the Python pick'em UI (`prediction/pickem_ui.py`), retired 2026-09-16. The only UI now is phx/board_live; see its Docs tab. Kept because code comments cite it.
+
 # The live UI: how it works
 
 How a PrizePicks slip on screen becomes a priced verdict, using the streaming

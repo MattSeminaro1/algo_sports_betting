@@ -425,7 +425,7 @@ def _notify_done(sha, before, after, summary, pushed, files):
         body += f"files: {', '.join(files[:6])}\n"
     body += f"\n{summary[:1200]}"
     link = notify.commit_url(sha)
-    page = notify.ui_url("/coverage")
+    page = notify.ui_url("/?tab=coverage")
     if page:
         body += f"\n\ncoverage page: {page}"
     if link:
@@ -460,7 +460,7 @@ def _notify_failed(test_out):
 
 def _notify_none(said):
     from shared import notify
-    page = notify.ui_url("/coverage")
+    page = notify.ui_url("/?tab=coverage")
     notify.push("Coverage audit: no change",
                 f"Nothing new to map today.\n\n{said[-600:]}"
                 + (f"\n\ncoverage page: {page}" if page else ""),

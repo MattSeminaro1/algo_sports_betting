@@ -70,8 +70,7 @@ def check_python() -> Check:
 # goes through curl_cffi.requests, which impersonates a browser's TLS
 # fingerprint -- the plain library would be refused by the same bot protection
 # the scraper exists to get past.
-RUNTIME_MODULES = ["playwright", "curl_cffi", "websockets",
-                   "segno"]
+RUNTIME_MODULES = ["playwright", "curl_cffi", "websockets"]
 
 
 def check_packages() -> Check:
@@ -635,7 +634,6 @@ SERVICES = {
     "relay": (8788, "captures live board/account/entry updates from the "
                     "browser extension -- NOT entry_legs, see comment above; "
                     "also the live feed + archive (board_live service)"),
-    "ui": (8789, "the pages"),
     "grafana (dashboards)": (3000, "the dashboards"),
 }
 
@@ -688,8 +686,9 @@ def check_services() -> Check:
 # run.stream / "algo - stream" retired 2026-09-15 alongside check_collector
 # and check_streams_by_sport above (same reason: both existed to supervise
 # this specific module, which is now permanently off).
+# prediction.pickem_ui / "algo - ui" retired 2026-09-16: phx/board_live is
+# the only UI (its Ops section replaced the Python Ops page).
 SUPERVISED_MODULES = {
-    "prediction.pickem_ui": "algo - ui",
     "run.dashboards": "algo - dashboards",
 }
 
@@ -811,66 +810,6 @@ def check_backup() -> Check:
               "python -m run.backup", warn_only=True)
 
 
-def check_ui_is_current() -> Check:
-    """Is the running UI older than the code it is supposed to be serving?
-
-    The failure this exists for: routes were added, tests passed, the files
-    were on disk -- and every new page 404'd, because the long-lived server
-    process still held the module it imported two days earlier. Nothing about
-    that looks wrong from either side. The code is right and the server is
-    running; they are just not the same code.
-
-    Any long-lived Python service has this problem. It is listed as a WARN
-    because a stale server still serves everything it knew about at startup.
-    """
-    import subprocess as sp
-
-    try:
-        out = sp.run(["wmic", "process", "where",
-                      "name='python.exe'", "get", "ProcessId,CommandLine",
-                      "/format:csv"],
-                     capture_output=True, text=True, timeout=20).stdout
-    except Exception as e:  # noqa: BLE001
-        return Check("UI is current", WARN, f"could not inspect: {e}", "")
-    if "pickem_ui" not in out:
-        return Check("UI is current", WARN, "not running",
-                     "Start-ScheduledTask -TaskName 'algo - ui'")
-
-    pids = [int(line.rsplit(",", 1)[-1]) for line in out.splitlines()
-            if "pickem_ui" in line and line.rsplit(",", 1)[-1].strip().isdigit()]
-    if not pids:
-        return Check("UI is current", OK, "running")
-
-    newest_code = max(
-        (p.stat().st_mtime for p in
-         list((ROOT / "prediction").rglob("*.py"))
-         + list((ROOT / "prediction" / "static").rglob("*"))
-         + list((ROOT / "shared").rglob("*.py"))
-         if p.is_file()), default=0)
-
-    try:
-        import datetime as _dt
-        started = min(
-            _dt.datetime.fromisoformat(
-                sp.run(["powershell", "-NoProfile", "-Command",
-                        f"(Get-Process -Id {pid}).StartTime.ToString('o')"],
-                       capture_output=True, text=True,
-                       timeout=20).stdout.strip()).timestamp()
-            for pid in pids)
-    except Exception as e:  # noqa: BLE001
-        return Check("UI is current", WARN, f"could not read start time: {e}", "")
-
-    behind_h = (newest_code - started) / 3600.0
-    if behind_h > 0:
-        return Check("UI is current", WARN,
-                     f"started {behind_h:.1f}h BEFORE the newest code change",
-                     "the running process holds the old modules -- restart it: "
-                     "Stop-ScheduledTask -TaskName 'algo - ui'; "
-                     "Start-ScheduledTask -TaskName 'algo - ui'")
-    return Check("UI is current", OK, "running code newer than itself is not "
-                                      "possible; it is up to date")
-
-
 def check_git() -> Check:
     exe = shutil.which("git") or str(ROOT / ".tools/mingit/cmd/git.exe")
     ok = Path(exe).exists() if exe else False
@@ -887,7 +826,7 @@ CHECKS = (check_python, check_packages, check_locked_versions,
           check_calibration_coverage, check_streams, check_metrics_writable,
           check_raw_snapshots, check_backup,
           check_scheduled_tasks, check_services, check_orphans,
-          check_ui_is_current, check_git)
+          check_git)
 
 
 def run_all() -> list[Check]:

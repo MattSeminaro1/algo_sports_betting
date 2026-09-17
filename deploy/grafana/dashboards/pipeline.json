@@ -17,7 +17,7 @@
       "id": 1,
       "type": "row",
       "title": "BATCH — runs on a schedule. ABSENCE is the failure",
-      "description": "A batch job that has not run today is broken even though nothing errored and every process exited 0. So the column that matters is AGE, not status. `kind` comes from runlog.JOB_KIND via shared/views.py, so this and the /health page classify jobs from one source.",
+      "description": "A batch job that has not run today is broken even though nothing errored and every process exited 0. So the column that matters is AGE, not status. `kind` comes from runlog.JOB_KIND via shared/views.py, so this and run.doctor classify jobs from one source.",
       "gridPos": {
         "h": 1,
         "w": 24,
@@ -534,7 +534,7 @@
       "id": 13,
       "type": "stat",
       "title": "Odds fetch age",
-      "description": "Hours since a book quote landed. NOT a stream -- this is the UI's on-demand fetch, so it says when recommendations were last scanned. Kept because a stale one means the recs page is pricing off old books.",
+      "description": "Hours since a book quote landed in `quotes`. Its only writer was the Python UI's on-demand fetch, retired 2026-09-16, so this now only grows.",
       "gridPos": {
         "h": 4,
         "w": 6,

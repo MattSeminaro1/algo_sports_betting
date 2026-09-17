@@ -641,35 +641,6 @@ class TestTheSixthOfSeptemberAuditGrewNothingUnpriceable:
                 assert map_stat_for(league, stat) is None
 
 
-class TestAConfiguredLeagueCanAlsoStream:
-    """One map, not two.
-
-    `pickem_ui._SPORT_KEY` was a second hand-written copy of the league ->
-    sport_key mapping LEAGUES already owns, and it had drifted: CFB was
-    configured here with a full stat_map and was absent there, so CFB legs
-    could be priced by the batch and could never open a stream. The failure is
-    silent by construction -- `.get()` returns None and the caller's `if sk:`
-    skips -- so nothing reported it while 308 CFB rows sat on the board.
-    """
-
-    def test_every_priced_league_is_streamable(self):
-        from prediction.pickem_ui import _SPORT_KEY
-        missing = sorted(set(LEAGUES) - set(_SPORT_KEY))
-        assert not missing, (
-            f"configured in LEAGUES but cannot start a stream: {missing}")
-
-    def test_the_two_maps_agree_on_the_key(self):
-        from prediction.pickem_ui import _SPORT_KEY
-        for league, cfg in LEAGUES.items():
-            assert _SPORT_KEY[league] == cfg["sport_key"]
-
-    def test_no_league_streams_that_cannot_be_priced(self):
-        """The reverse drift. A sport_key with no stat_map opens a connection
-        and banks quotes nothing can translate."""
-        from prediction.pickem_ui import _SPORT_KEY
-        assert not sorted(set(_SPORT_KEY) - set(LEAGUES))
-
-
 class TestFIBAIsRuleFourInItsClearestForm:
     """Added 2026-09-08, FIBA's first appearance in a packet.
 

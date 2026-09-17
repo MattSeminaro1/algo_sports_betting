@@ -11,78 +11,18 @@ import time
 
 import pytest
 
-from prediction import pickem_ui as ui
 from run import watchdog
 from shared import accountstore, db, runlog
-
-
-@pytest.fixture(autouse=True)
-def _clear():
-    ui._health_cache = (None, 0.0)
-    yield
-    ui._health_cache = (None, 0.0)
 
 
 class TestJobKinds:
     def test_scheduled_jobs_are_batch(self):
         for j in ("sync_games", "settle_outcomes", "snapshot_lines",
                   "digest", "backup", "account_batch"):
-            assert ui.JOB_KIND[j] == "batch"
+            assert runlog.JOB_KIND[j] == "batch"
 
     def test_continuous_collectors_are_streams(self):
-        assert ui.JOB_KIND["stream"] == "stream"
-
-    def test_an_unknown_job_defaults_to_batch(self):
-        """A new scheduled job should not silently be judged by stream rules,
-        where 'it started once' would read as healthy forever."""
-        with runlog.track("brand_new_job"):
-            pass
-        job = next(j for j in ui._health()["jobs"]
-                   if j["job"] == "brand_new_job")
-        assert job["kind"] == "batch"
-
-    def test_the_payload_carries_the_kind(self):
-        with runlog.track("sync_games"):
-            pass
-        job = next(j for j in ui._health()["jobs"] if j["job"] == "sync_games")
-        assert job["kind"] == "batch"
-
-
-class TestStreams:
-    def _quote(self, sport, age_s):
-        from shared import quotestore
-        quotestore.upsert([{
-            "player": "A Player", "market": "batter_hits", "line": 1.5,
-            "book": "bet365", "over_american": -110, "under_american": -110,
-        }], sport=sport)
-        con = db.connect()
-        with db.write_lock:
-            con.execute("UPDATE quotes SET ingest_ts=? WHERE sport=?",
-                        (time.time() - age_s, sport))
-            con.commit()
-
-    def test_a_recent_feed_is_live(self):
-        self._quote("baseball_mlb", 60)
-        s = next(x for x in ui._health()["streams"]
-                 if x["venue"] == "baseball_mlb")
-        assert s["live"] is True
-
-    def test_a_silent_feed_is_not_live(self):
-        """The failure a run log cannot see: a websocket that reconnected an
-        hour ago and has delivered nothing since looks identical to a healthy
-        one from process state alone."""
-        self._quote("baseball_mlb", ui.STREAM_QUIET_S + 600)
-        s = next(x for x in ui._health()["streams"]
-                 if x["venue"] == "baseball_mlb")
-        assert s["live"] is False
-        assert s["quiet_s"] > ui.STREAM_QUIET_S
-
-    def test_streams_are_not_in_the_batch_list(self):
-        self._quote("baseball_mlb", 60)
-        h = ui._health()
-        assert all(j["kind"] == "batch" for j in h["jobs"])
-        assert h["streams"]
-
+        assert runlog.JOB_KIND["stream"] == "stream"
 
 class TestAccountLedger:
     """The check that reported green for two days while the ledger was dead."""
@@ -123,9 +63,3 @@ class TestAccountLedger:
             con.commit()
         r = watchdog.check_account()
         assert r and r["issue"] == "account_no_entries"
-
-    def test_health_reports_both_ages_separately(self):
-        """They have different sources, so one number cannot stand for both."""
-        self._account(snapshot_age_h=1, entries_age_h=48)
-        a = ui._health()["account"]
-        assert a["snapshot_age_h"] < 2 and a["entries_age_h"] > 40

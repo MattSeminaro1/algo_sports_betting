@@ -16,7 +16,6 @@ import time
 
 import pytest
 
-from prediction import pickem_ui as ui
 from shared import db, runlog
 
 
@@ -165,35 +164,3 @@ class TestSummary:
             con.commit()
         assert runlog.prune(keep_days=180) == 1
         assert runlog.last("keep") and runlog.last("drop") is None
-
-
-class TestHealthEndpoint:
-    def test_it_answers_running_working_growing(self):
-        with runlog.track("demo") as run:
-            run.metric("rows", 1)
-        ui._health_cache = (None, 0.0)
-        h = ui._health()
-        assert h["jobs"] and h["data"] and h["freshness"]
-        assert h["data"]["db_mb"] is not None
-
-    def test_a_failing_job_surfaces_with_its_error(self):
-        with pytest.raises(ValueError):
-            with runlog.track("demo"):
-                raise ValueError("scrape 403")
-        ui._health_cache = (None, 0.0)
-        h = ui._health()
-        job = next(j for j in h["jobs"] if j["job"] == "demo")
-        assert job["last_status"] == "failed"
-        assert "403" in job["last_error"]
-        assert any("403" in (f["error"] or "") for f in h["failures"])
-
-    def test_it_is_cached_so_a_polling_page_is_cheap(self):
-        ui._health_cache = (None, 0.0)
-        first = ui._health()
-        second = ui._health()
-        assert first is second
-
-    def test_it_reports_board_staleness(self):
-        ui._health_cache = (None, 0.0)
-        f = ui._health()["freshness"]
-        assert "board_fresh" in f and isinstance(f["board_fresh"], bool)

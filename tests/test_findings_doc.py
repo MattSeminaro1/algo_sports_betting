@@ -67,7 +67,6 @@ def test_every_cited_view_exists(view):
 @pytest.mark.parametrize("path", [
     "tests/test_query_examples.py",
     "tests/test_doctor_health.py",
-    "tests/test_api_smoke.py",
     "tests/test_column_surfaces.py",
     "tests/test_calibration_tier.py",
     "tests/test_corroboration.py",

@@ -112,8 +112,8 @@ of state.
 python -m run.dashboards          # http://127.0.0.1:3000
 ```
 
-Runs as a service (`algo - dashboards`). **`/health` shows you now; Grafana
-shows you the shape.** Archive growth, freshness sawtooths, job-duration drift,
+Runs as a service (`algo - dashboards`). **The Control tab and `run.doctor` show
+you now; Grafana shows you the shape.** Archive growth, freshness sawtooths, job-duration drift,
 tier rates. This is where a number that quietly stopped moving becomes obvious.
 
 ### Reaching it from your phone
@@ -121,7 +121,7 @@ tier rates. This is where a number that quietly stopped moving becomes obvious.
 Both are published on one hostname, one certificate:
 
 ```
-https://<your-box>.ts.net/           the UI
+https://<your-box>.ts.net/           the UI (phx/board_live)
 https://<your-box>.ts.net/grafana    Grafana
 ```
 
@@ -131,20 +131,25 @@ Set up once:
 python -m run.dashboards --setup-tailscale
 ```
 
-The **Health** page links to Grafana, using whatever hostname you reached it on.
-
 ---
 
-## The pages
+## The tabs
 
-| page | what it's for |
+One page, phx/board_live. `/?tab=<name>` opens a tab directly.
+
+| tab | what it's for |
 |---|---|
-| **Slip** | live monitoring of a slip you're building |
-| **Recommendations** | tonight's candidates, with the archive's track record above them |
-| **Performance** | deposits, withdrawals, entries |
-| **Coverage** | PrizePicks leagues → ParlayAPI mapping |
-| **Health** | is it running, working, growing |
-| **Ops** | controls |
+| **Live Board** / **Matched Props** | the live ParlayAPI feed, and each quote joined to a board line |
+| **Recommendations** | tonight's candidates and possible parlays |
+| **Performance** | profit, ROI, deposits, withdrawals, entries |
+| **Coverage** | which markets the live matcher knows, by league |
+| **Control** | per-sport streaming, the data lake, the extension relay, and **agent instructions** (queue work for the agent daemon) |
+| **History** | the archived matched feed |
+| **Docs** | how it fits together |
+
+The Python UI's Slip Monitor (live pricing of the slip you were building) was
+retired with it on 2026-09-16 and has no replacement; slips are still captured
+to `data/pickem_slips/`.
 
 ---
 

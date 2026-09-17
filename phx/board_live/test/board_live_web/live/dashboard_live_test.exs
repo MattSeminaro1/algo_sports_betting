@@ -662,4 +662,24 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     assert html =~ "can&#39;t tell a"
     refute html =~ "BoardLive.Replay</text>"
   end
+
+  test "Docs describe the Python UI's retirement and the agent-instruction path, prose and diagram",
+       %{conn: conn} do
+    {:ok, view, _html} = live(conn, "/")
+    html = view |> element("button", "Docs") |> render_click()
+
+    # Prose
+    assert html =~ "The only UI: agent instructions and tab URLs"
+    assert html =~ "BoardLive.Ops.Jobs"
+    assert html =~ "OPS_ALLOWED_LOGINS"
+    assert html =~ "Tailscale-User-Login"
+    assert html =~ "/?tab=coverage"
+    assert html =~ "retired 2026-09-16"
+    assert html =~ "limited to OPS_ALLOWED_LOGINS"
+    # Diagram -- the jobs-table flow has its own box and label
+    assert html =~ "Python: run/agent_daemon.py"
+    assert html =~ "polls board.db jobs, commits + pushes"
+    assert html =~ "jobs table (board.db)"
+    assert html =~ "run/agent_daemon.py polls, runs, commits and pushes"
+  end
 end

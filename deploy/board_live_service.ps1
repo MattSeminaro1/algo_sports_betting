@@ -244,6 +244,13 @@ $envArgs = @(
 # box it is checking. Passed through only when set, so the app can tell the
 # difference between "healthy" and "nobody armed this" rather than silently
 # looking covered.
+# Optional too: tailnet logins allowed to queue agent-daemon instructions from
+# the Control tab (BoardLiveWeb.TailscaleIdentity). Unset = the form is
+# read-only for everyone, which is the safe failure.
+$opsLogins = [Environment]::GetEnvironmentVariable("OPS_ALLOWED_LOGINS", "User")
+if (-not $opsLogins) { $opsLogins = [Environment]::GetEnvironmentVariable("OPS_ALLOWED_LOGINS", "Machine") }
+if ($opsLogins) { $envArgs += "OPS_ALLOWED_LOGINS=$opsLogins" }
+
 $deadman = [Environment]::GetEnvironmentVariable("DEADMAN_URL", "User")
 if (-not $deadman) { $deadman = [Environment]::GetEnvironmentVariable("DEADMAN_URL", "Machine") }
 if ($deadman) {

@@ -216,7 +216,6 @@ Each is now guarded by a test, because each happened more than once.
 |---|---|
 | A demon statistic applied to a standard bet — hit rate, lift, the licence for finer lift, calibration, the query examples | `tests/test_query_examples.py` — no example may average `over_hit` without naming a tier |
 | A check watching a proxy: settlement freshness from a dead JSONL, task health from names not results | `tests/test_doctor_health.py` |
-| A page failing while its modules pass — the endpoints swallow exceptions on purpose | `tests/test_api_smoke.py` — serves the real handler, fails on `error` at any depth. **Its fixture must stay seeded**: on an empty DB the faulty loop never runs |
 | An explicit column list forgetting a new column (`wager_sides` was missed in three) | `tests/test_column_surfaces.py` |
 | `CREATE VIEW IF NOT EXISTS` silently ignoring every later edit | `tests/test_calibration_tier.py` — all views DROP first |
 | A constant nobody checked, or that reaches nothing while reading as belief | `tests/test_corroboration.py`, `tests/test_payout_reachability.py` |

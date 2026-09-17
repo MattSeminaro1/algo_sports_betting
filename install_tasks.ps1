@@ -37,14 +37,6 @@ $Root = $PSScriptRoot
 $Py   = Join-Path $Root ".venv\Scripts\python.exe"
 $User = "$env:USERDOMAIN\$env:USERNAME"
 
-# Behind `tailscale serve`, which terminates TLS on the tailnet and proxies to
-# loopback -- so the bind is 127.0.0.1 and the LAN cannot reach the port at all.
-# --auth is not redundant: the bind now looks private, so auth-by-bind-address
-# would switch off on the one path that is remotely reachable.
-# Requires `tailscale serve --bg 8789` once; it persists across reboots.
-$Bind  = "127.0.0.1"
-$TsUrl = "https://mattspc.tail16be59.ts.net"
-
 # NO COLONS IN TASK NAMES. Task Scheduler treats ':' as a namespace separator
 # and rejects the name with a bare "The parameter is incorrect" -- which says
 # nothing about the name and sent this on a long detour through settings and
@@ -55,9 +47,9 @@ $Tasks = @(
   # superseded by BoardLive.Relay (phx/board_live), which the extension now
   # dials into on the same port with zero JS changes. See
   # phx/board_live's Docs tab ("BoardLive.Relay") for the full writeup.
-  @{ Name = "algo - ui"
-     Args = "-m prediction.pickem_ui --host $Bind --auth --url-base $TsUrl"
-     Desc = "Slip monitor / ops UI, tailnet only" },
+  # "algo - ui" (prediction.pickem_ui, port 8789) retired 2026-09-16 -- the
+  # only UI is phx/board_live (the board_live_board_live service, see
+  # deploy/board_live_service.ps1); its Control tab queues agent-daemon work.
   @{ Name = "algo - agent daemon"
      Args = "-m run.agent_daemon"
      Desc = "Runs instructions sent from the phone, commits and pushes" },

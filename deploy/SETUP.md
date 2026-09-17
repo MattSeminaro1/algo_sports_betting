@@ -134,7 +134,6 @@ output — six tasks once printed "registered" without existing.
 Expect every task in `install_tasks.ps1` to verify. Then start the always-on services without logging out:
 
 ```powershell
-Start-ScheduledTask -TaskName 'algo - ui'
 Start-ScheduledTask -TaskName 'algo - agent daemon'
 ```
 

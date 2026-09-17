@@ -250,3 +250,48 @@ class TestSlipShapes:
     def test_results_are_ranked_best_first(self):
         evs = [s["ev"] for s in ui._best_slips(self._legs(), sizes=(2, 3))]
         assert evs == sorted(evs, reverse=True)
+
+
+# Moved from tests/test_api_smoke.py when the Python UI was retired.
+
+def test_a_stack_never_doubles_up_on_one_player():
+    """`stacked` must mean distinct players on one team.
+
+    The board carries several stats per hitter, so taking the first n-1 rows
+    of a team could return two legs on one player. That is a same_player pair,
+    and standard tier has no licence to price stat-pair detail -- so it is a
+    shape the engine cannot value and therefore should not offer.
+    """
+    clears = [
+        {"player": "A", "player_id": "p1", "team": "NYY", "league": "MLB",
+         "stat": "Hits", "prob": 0.55, "tier": "standard"},
+        {"player": "A", "player_id": "p1", "team": "NYY", "league": "MLB",
+         "stat": "Total Bases", "prob": 0.54, "tier": "standard"},
+        {"player": "B", "player_id": "p2", "team": "NYY", "league": "MLB",
+         "stat": "Runs", "prob": 0.53, "tier": "standard"},
+        {"player": "C", "player_id": "p3", "team": "BOS", "league": "MLB",
+         "stat": "Hits", "prob": 0.52, "tier": "standard"},
+    ]
+    legs = ui._pick_stacked(clears, 3)
+    ids = [x["player_id"] for x in legs]
+    assert len(ids) == len(set(ids)), f"same player twice: {ids}"
+    assert len(legs) == 3
+    assert {x["team"] for x in legs} == {"NYY", "BOS"}
+
+
+def test_a_team_without_enough_distinct_players_cannot_fill_a_stack():
+    """Six legs across two players is not a four-stack."""
+    clears = [
+        {"player": "A", "player_id": "p1", "team": "NYY", "league": "MLB",
+         "stat": s, "prob": 0.55, "tier": "standard"}
+        for s in ("Hits", "Total Bases", "Runs")
+    ] + [
+        {"player": "B", "player_id": "p2", "team": "NYY", "league": "MLB",
+         "stat": s, "prob": 0.54, "tier": "standard"}
+        for s in ("Hits", "Runs")
+    ] + [
+        {"player": "C", "player_id": "p3", "team": "BOS", "league": "MLB",
+         "stat": "Hits", "prob": 0.52, "tier": "standard"},
+    ]
+    assert ui._pick_stacked(clears, 4) == []      # needs 3 distinct on a team
+    assert len(ui._pick_stacked(clears, 3)) == 3  # 2 distinct + 1 elsewhere

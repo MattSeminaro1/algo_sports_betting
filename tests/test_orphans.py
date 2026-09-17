@@ -41,7 +41,14 @@ def _tasks_csv(rows):
 
 @pytest.fixture()
 def system(monkeypatch):
-    """Set the task states and the running processes independently."""
+    """Set the task states and the running processes independently.
+
+    "algo - svc" / "run.svc" is a stand-in second supervised service. The
+    real second one was prediction.pickem_ui / "algo - ui", retired
+    2026-09-16; the check needs two to show one orphaned beside one healthy.
+    """
+    monkeypatch.setitem(doctor.SUPERVISED_MODULES, "run.svc", "algo - svc")
+
     def setup(tasks, modules):
         class _R:
             stdout = _tasks_csv(tasks)
@@ -61,9 +68,9 @@ def system(monkeypatch):
 def test_a_task_that_is_idle_while_its_processes_run(system):
     """The live failure, exactly as it presented (module renamed -- see the
     module docstring -- the shape of the fault is what this locks in)."""
-    system([("algo - dashboards", "Ready"), ("algo - ui", "Running")],
+    system([("algo - dashboards", "Ready"), ("algo - svc", "Running")],
            ["run.dashboards", "run.dashboards",
-            "prediction.pickem_ui"])
+            "run.svc"])
 
     c = doctor.check_orphans()
     assert c.status != doctor.OK
@@ -81,7 +88,7 @@ def test_the_fix_hint_names_the_consequence(system):
 
 
 def test_a_supervised_module_with_processes_is_healthy(system):
-    system([("algo - ui", "Running")], ["prediction.pickem_ui"])
+    system([("algo - svc", "Running")], ["run.svc"])
     assert doctor.check_orphans().status == doctor.OK
 
 
@@ -95,15 +102,15 @@ def test_an_idle_task_with_no_processes_is_healthy(system):
 
 def test_a_task_running_nothing_is_a_ghost(system):
     """The scheduler believes it started something that is not there."""
-    system([("algo - ui", "Running")], [])
+    system([("algo - svc", "Running")], [])
     c = doctor.check_orphans()
     assert c.status != doctor.OK
     assert "GHOST" in c.detail
-    assert "algo - ui" in c.detail
+    assert "algo - svc" in c.detail
 
 
 def test_both_directions_are_reported_together(system):
-    system([("algo - dashboards", "Ready"), ("algo - ui", "Running")],
+    system([("algo - dashboards", "Ready"), ("algo - svc", "Running")],
            ["run.dashboards"])
     d = doctor.check_orphans().detail
     assert "ORPHANED" in d and "GHOST" in d
@@ -114,15 +121,14 @@ def test_both_directions_are_reported_together(system):
 def test_an_unregistered_task_is_skipped(system):
     """Registration is check_scheduled_tasks' job. Reporting it here as well
     would mean one cause raising two different-sounding faults."""
-    system([("algo - ui", "Running")], ["prediction.pickem_ui"])
+    system([("algo - svc", "Running")], ["run.svc"])
     assert doctor.check_orphans().status == doctor.OK
 
 
 def test_only_continuous_modules_are_supervised():
     """A BATCH job is expected to have no process almost all the time, so its
     absence says nothing and would be a permanent false ghost."""
-    for module in doctor.SUPERVISED_MODULES:
-        assert module in ("prediction.pickem_ui", "run.dashboards")
+    assert set(doctor.SUPERVISED_MODULES) == {"run.dashboards"}
     assert "batch_pickem.daily" not in doctor.SUPERVISED_MODULES
     assert "run.sample_metrics" not in doctor.SUPERVISED_MODULES
 
@@ -132,7 +138,7 @@ def test_an_unreadable_process_list_warns_rather_than_clearing(monkeypatch):
     is a far stronger claim than "I could not look" -- and it would report
     every supervised task as a ghost."""
     class _R:
-        stdout = _tasks_csv([("algo - ui", "Running")])
+        stdout = _tasks_csv([("algo - svc", "Running")])
 
     monkeypatch.setattr(doctor.subprocess, "run", lambda *a, **kw: _R())
     monkeypatch.setattr(doctor, "_python_processes", lambda: None)
