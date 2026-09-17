@@ -11,7 +11,7 @@ import json
 
 import pytest
 
-from prediction import pickem_ui as ui
+from batch_pickem import recommendations as ui
 
 
 @pytest.fixture(autouse=True)

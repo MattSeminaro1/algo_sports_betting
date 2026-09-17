@@ -10,7 +10,7 @@ used without passing a replication test, one of these fails.
 
 import pytest
 
-from prediction import pickem_ui as ui
+from batch_pickem import recommendations as ui
 from shared import correlations as C
 from shared import boardstore, db, identity, outcomestore
 

@@ -111,7 +111,7 @@ class TestDigest:
 class TestMeasuredBlock:
     def test_the_page_agrees_with_the_views(self, half_over_half_pushed):
         """/api/recommendations renders these beside v_tier_sides' numbers."""
-        from prediction import pickem_ui
+        from batch_pickem import recommendations as pickem_ui
 
         pickem_ui._measured_cache = (None, 0.0)
         block = pickem_ui._measured_block()
@@ -123,7 +123,7 @@ class TestMeasuredBlock:
     def test_it_matches_v_tier_sides_exactly(self, half_over_half_pushed):
         """The view is the reference: it has carried `is_push = 0` all along,
         and Datasette and Grafana read it directly."""
-        from prediction import pickem_ui
+        from batch_pickem import recommendations as pickem_ui
 
         pickem_ui._measured_cache = (None, 0.0)
         block = pickem_ui._measured_block()

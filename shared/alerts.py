@@ -101,7 +101,7 @@ def _edge_candidates() -> list[dict]:
     EV is not computable and an alert about one would be an opinion wearing a
     number.
     """
-    from prediction.pickem_ui import _scan_recommendations
+    from batch_pickem.recommendations import _scan_recommendations
 
     bar = float(_cfg("alert_edge_prob", DEFAULT_EDGE_PROB))
     scan = _scan_recommendations(top=200)
@@ -166,7 +166,7 @@ def _edge_backtest() -> dict:
         hits += 1 if res == "win" else 0
     games = len({r["game_id"] for r in fired})
     rate = (hits / decided) if decided else None
-    from prediction.pickem_ui import _leg_bar
+    from batch_pickem.recommendations import _leg_bar
     need = _leg_bar(3)
     # `decided`, not len(fired): a pushed leg is not evidence about the rule,
     # so it must not help clear MIN_BACKTEST_LEGS either.

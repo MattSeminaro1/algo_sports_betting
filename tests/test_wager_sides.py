@@ -160,7 +160,7 @@ def test_the_measured_block_splits_by_side(graded):
     sqlite3.Row has no .get(), so the first attempt at this raised and the
     block silently served its error fallback with an empty tier list.
     """
-    from prediction import pickem_ui as ui
+    from batch_pickem import recommendations as ui
 
     # Past the block's own 50-leg floor, which is there so a three-leg bucket
     # never reaches the page as if it meant something.

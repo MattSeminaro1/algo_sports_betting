@@ -26,6 +26,7 @@ from http.server import ThreadingHTTPServer
 
 import pytest
 
+from batch_pickem import recommendations as recs
 from prediction import pickem_ui as ui
 
 # Read-only, no network, no credits. Each is a page the UI actually loads.
@@ -91,8 +92,8 @@ def server(monkeypatch):
     monkeypatch.setattr(ui, "AUTH", None, raising=False)
     # Caches are module-level and would otherwise carry a block built against
     # a previous test's database.
-    monkeypatch.setattr(ui, "_measured_cache", (None, 0.0), raising=False)
-    monkeypatch.setattr(ui, "_corr_cache", (None, 0.0), raising=False)
+    monkeypatch.setattr(recs, "_measured_cache", (None, 0.0))
+    monkeypatch.setattr(recs, "_corr_cache", (None, 0.0))
 
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), ui.Handler)
     t = threading.Thread(target=httpd.serve_forever, daemon=True)
@@ -177,7 +178,7 @@ def test_a_stack_never_doubles_up_on_one_player():
         {"player": "C", "player_id": "p3", "team": "BOS", "league": "MLB",
          "stat": "Hits", "prob": 0.52, "tier": "standard"},
     ]
-    legs = ui._pick_stacked(clears, 3)
+    legs = recs._pick_stacked(clears, 3)
     ids = [x["player_id"] for x in legs]
     assert len(ids) == len(set(ids)), f"same player twice: {ids}"
     assert len(legs) == 3
@@ -198,8 +199,8 @@ def test_a_team_without_enough_distinct_players_cannot_fill_a_stack():
         {"player": "C", "player_id": "p3", "team": "BOS", "league": "MLB",
          "stat": "Hits", "prob": 0.52, "tier": "standard"},
     ]
-    assert ui._pick_stacked(clears, 4) == []      # needs 3 distinct on a team
-    assert len(ui._pick_stacked(clears, 3)) == 3  # 2 distinct + 1 elsewhere
+    assert recs._pick_stacked(clears, 4) == []      # needs 3 distinct on a team
+    assert len(recs._pick_stacked(clears, 3)) == 3  # 2 distinct + 1 elsewhere
 
 
 def test_every_listed_route_is_actually_handled(server):
