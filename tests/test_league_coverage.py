@@ -140,14 +140,21 @@ class TestNFLBoardGapsAreAccountedFor:
     @pytest.mark.parametrize("stat,feed_key", [
         ("Longest Reception", "player_longest_reception"),
         ("Longest Rush", "player_longest_rush"),
-        ("Rush+Rec Yds", "player_rushing_receiving_yards"),
     ])
     def test_real_two_sided_markets_the_feed_does_not_translate(
             self, stat, feed_key):
-        """These three are the best of the rejected pile -- genuine over/under
-        markets on 2-7 consensus books. They are still None because
-        normalize_market drops the row, so no key written here can reach them.
-        Unblocking them is a one-line alias in shared/feeds/parlayapi.py."""
+        """The best of the rejected pile -- genuine over/under markets on 2-7
+        consensus books. They are still None because normalize_market drops
+        the row, so no key written here can reach them. Unblocking them is a
+        one-line alias in shared/feeds/parlayapi.py.
+
+        "Rush+Rec Yds" sat in this list until 2026-09-17 and has been removed
+        from it, not silently left to pass: the bulk market
+        player_rushing_receiving_yards is indeed still untranslated, but the
+        stat itself now maps through a DIFFERENT key the feed does emit
+        canonically, so the "still None" half of this assertion stopped being
+        true. Its evidence moved to TestNFLRushRecYardsIsMappedAgain, and the
+        untranslated-key half is pinned there too."""
         assert stat.lower() in NFL_MAP
         assert map_stat_for("NFL", stat) is None
         assert normalize_market(feed_key, 50.5) is None
@@ -414,12 +421,17 @@ class TestTheAuditGrewNothingUnpriceable:
             "player_receptions", "player_rush_yds"]
 
     def test_nfl_still_requests_its_full_set(self):
+        """player_rush_reception_yds joined this list on 2026-09-17, long
+        after the 2026-09-04 audit this class pins. That audit still grew the
+        list by nothing; the literal tracks the live list so it keeps
+        guarding."""
         assert markets_for("NFL") == [
             "player_kicking_points", "player_pass_attempts",
             "player_pass_completions", "player_pass_interceptions",
             "player_pass_tds", "player_pass_yds", "player_reception_yds",
-            "player_receptions", "player_rush_attempts", "player_rush_yds",
-            "player_sacks"]
+            "player_receptions", "player_rush_attempts",
+            "player_rush_reception_yds",  # added 2026-09-17, see that class
+            "player_rush_yds", "player_sacks"]
 
     def test_the_new_mlb_rejections_added_no_market(self):
         """Four new Nones must not widen the MLB request list by one key."""
@@ -589,6 +601,14 @@ class TestTheSixthOfSeptemberAuditGrewNothingUnpriceable:
     league must request exactly the markets it requested before. Pinned as
     literals, because a test that recomputes its expectation from the map under
     test would pass just as happily after a mapping was deleted.
+
+    NOTE 2026-09-17: the NFL literal below now carries
+    player_rush_reception_yds. That key was NOT part of this audit -- it was
+    added by the 2026-09-17 one, which mapped NFL "Rush+Rec Yds" after the
+    feed started emitting the canonical key. The claim this class makes is
+    still exactly what it was: THIS audit grew the list by nothing. The
+    literal tracks the live list, because a pin that no longer matches reality
+    stops guarding anything.
     """
 
     def test_mlb_nfl_and_cfb_request_lists_are_byte_identical(self):
@@ -600,8 +620,9 @@ class TestTheSixthOfSeptemberAuditGrewNothingUnpriceable:
             "player_kicking_points", "player_pass_attempts",
             "player_pass_completions", "player_pass_interceptions",
             "player_pass_tds", "player_pass_yds", "player_reception_yds",
-            "player_receptions", "player_rush_attempts", "player_rush_yds",
-            "player_sacks"]
+            "player_receptions", "player_rush_attempts",
+            "player_rush_reception_yds",  # added 2026-09-17, see that class
+            "player_rush_yds", "player_sacks"]
         assert markets_for("MLB") == sorted({m for m in MLB_MAP.values() if m})
 
     def test_the_seven_soccer_nones_did_not_widen_world_cup(self):
@@ -625,8 +646,13 @@ class TestTheSixthOfSeptemberAuditGrewNothingUnpriceable:
                      "Pitcher Fantasy Score", "Pitches Thrown",
                      "Batters Faced", "Strikes Thrown", "Balls Thrown",
                      "Pitcher Strikeouts (Combo)"]),
+            # "Rush+Rec Yds" was on this roll-call and has been dropped from
+            # it: it WAS an explicit None on 2026-09-06, which is what this
+            # audit found, but it is a live mapping since 2026-09-17, so
+            # asserting None here would now be pinning the past as the
+            # present. The 2026-09-17 class pins its current value.
             ("NFL", ["Longest Reception", "Player Touchdowns", "Fantasy Score",
-                     "Rush+Rec Yds", "Pass+Rush Yds", "Longest Completion",
+                     "Pass+Rush Yds", "Longest Completion",
                      "FG Made", "Longest Rush", "Rec Targets"]),
             ("CFB", ["Player Touchdowns", "Rec TDs", "Longest Reception",
                      "Rush TDs", "Pass+Rush Yds", "Longest Rush",
@@ -768,20 +794,25 @@ class TestNFLRushRecYardsWasADuplicateKey:
     markets_for("NFL") never contained the key. A reader auditing coverage saw a
     stat that priced; the pipeline saw a stat that did not.
 
-    The None is the correct value (player_rush_reception_yds is not emitted for
-    americanfootball_nfl at all -- it appears nowhere in the 2026-09-08 packet),
-    so the fix was to delete the dead line, not the live one. Nothing changes at
-    runtime, which is precisely why it needed pinning: a silent no-op is
-    invisible to every other test in this file.
+    The None was the correct value in 2026-09-08 terms
+    (player_rush_reception_yds was not emitted for americanfootball_nfl at all
+    -- it appeared nowhere in that packet), so the fix was to delete the dead
+    line, not the live one. Nothing changed at runtime, which is precisely why
+    it needed pinning: a silent no-op is invisible to every other test here.
+
+    The MAPPING has since changed -- see TestNFLRushRecYardsIsMappedAgain --
+    but the bug this class exists for has not, so what it pins is narrowed to
+    the bug: one entry per stat, resolved from one place.
     """
 
-    def test_both_board_spellings_are_none(self):
-        assert map_stat_for("NFL", "Rush+Rec Yards") is None
-        assert map_stat_for("NFL", "Rush+Rec Yds") is None
-
-    def test_the_key_never_reached_the_request_list_and_still_does_not(self):
-        assert "player_rush_reception_yds" not in markets_for("NFL")
-        assert "player_rush_reception_yds" not in NFL_MAP.values()
+    def test_both_board_spellings_still_agree_with_each_other(self):
+        """The duplicate-key bug in its observable form: the two spellings of
+        one stat must never disagree, whatever value they carry. They were
+        both None from 2026-09-08 to 2026-09-16 and are both the same market
+        key now; a run where one prices and the other does not is the split
+        brain returning."""
+        assert (map_stat_for("NFL", "Rush+Rec Yards")
+                == map_stat_for("NFL", "Rush+Rec Yds"))
 
     def test_no_dict_in_league_markets_has_a_duplicate_key(self):
         """The general guard, because the specific bug is unfindable by eye in
@@ -875,6 +906,14 @@ class TestTheEighthOfSeptemberAuditGrewNothingUnpriceable:
     had never been reachable. So every configured league must request exactly
     the markets it requested before, pinned as literals rather than recomputed
     from the maps under test.
+
+    NOTE 2026-09-17: the NFL literal below now carries
+    player_rush_reception_yds. That key was NOT part of this audit -- it was
+    added by the 2026-09-17 one, which mapped NFL "Rush+Rec Yds" after the
+    feed started emitting the canonical key. The claim this class makes is
+    still exactly what it was: THIS audit grew the list by nothing. The
+    literal tracks the live list, because a pin that no longer matches reality
+    stops guarding anything.
     """
 
     def test_mlb_nfl_and_cfb_request_lists_are_byte_identical(self):
@@ -886,8 +925,9 @@ class TestTheEighthOfSeptemberAuditGrewNothingUnpriceable:
             "player_kicking_points", "player_pass_attempts",
             "player_pass_completions", "player_pass_interceptions",
             "player_pass_tds", "player_pass_yds", "player_reception_yds",
-            "player_receptions", "player_rush_attempts", "player_rush_yds",
-            "player_sacks"]
+            "player_receptions", "player_rush_attempts",
+            "player_rush_reception_yds",  # added 2026-09-17, see that class
+            "player_rush_yds", "player_sacks"]
         assert markets_for("MLB") == sorted({m for m in MLB_MAP.values() if m})
         assert markets_for("WORLD CUP") == [
             "player_assists", "player_shots", "player_shots_on_target"]
@@ -908,8 +948,10 @@ class TestTheEighthOfSeptemberAuditGrewNothingUnpriceable:
                      "Strikes Counted", "Plate Appearances",
                      "Pitcher Fantasy Score", "Pitches Thrown", "Balls Thrown",
                      "Batters Faced", "Strikes Thrown"]),
+            # "Rush+Rec Yds" dropped for the reason given in the 2026-09-06
+            # class above: a None then, a mapping now.
             ("NFL", ["Longest Reception", "Fantasy Score", "Player Touchdowns",
-                     "Rush+Rec Yds", "Pass+Rush Yds", "Rec Targets",
+                     "Pass+Rush Yds", "Rec Targets",
                      "Longest Completion", "FG Made", "Longest Rush"]),
             ("CFB", ["Player Touchdowns", "Rec TDs", "Longest Reception",
                      "Fantasy Score", "Rush TDs", "Pass+Rush Yds"]),
@@ -982,12 +1024,16 @@ class TestNFLStatsAddedToTheBoardOnTheTenth:
         assert "sleeper" not in CONSENSUS_BOOKS
 
     def test_the_new_nones_added_no_market_to_the_request_list(self):
+        """The five 2026-09-10 Nones added nothing. The one extra key in the
+        literal is player_rush_reception_yds, added by the 2026-09-17 audit as
+        a real mapping, not by any None here."""
         assert markets_for("NFL") == [
             "player_kicking_points", "player_pass_attempts",
             "player_pass_completions", "player_pass_interceptions",
             "player_pass_tds", "player_pass_yds", "player_reception_yds",
-            "player_receptions", "player_rush_attempts", "player_rush_yds",
-            "player_sacks"]
+            "player_receptions", "player_rush_attempts",
+            "player_rush_reception_yds",  # added 2026-09-17, see that class
+            "player_rush_yds", "player_sacks"]
 
 
 class TestTTIsTheOddEvenParityTrapOnAConsensusBook:
@@ -1060,6 +1106,14 @@ class TestTheTenthOfSeptemberAuditGrewNothingUnpriceable:
     a league that was never configured, a comment, or a rename of an
     unreachable dict key to a reachable one. So every configured league must
     request exactly the markets it requested before.
+
+    NOTE 2026-09-17: the NFL literal below now carries
+    player_rush_reception_yds. That key was NOT part of this audit -- it was
+    added by the 2026-09-17 one, which mapped NFL "Rush+Rec Yds" after the
+    feed started emitting the canonical key. The claim this class makes is
+    still exactly what it was: THIS audit grew the list by nothing. The
+    literal tracks the live list, because a pin that no longer matches reality
+    stops guarding anything.
     """
 
     def test_mlb_nfl_and_cfb_request_lists_are_byte_identical(self):
@@ -1071,8 +1125,9 @@ class TestTheTenthOfSeptemberAuditGrewNothingUnpriceable:
             "player_kicking_points", "player_pass_attempts",
             "player_pass_completions", "player_pass_interceptions",
             "player_pass_tds", "player_pass_yds", "player_reception_yds",
-            "player_receptions", "player_rush_attempts", "player_rush_yds",
-            "player_sacks"]
+            "player_receptions", "player_rush_attempts",
+            "player_rush_reception_yds",  # added 2026-09-17, see that class
+            "player_rush_yds", "player_sacks"]
         assert markets_for("MLB") == sorted({m for m in MLB_MAP.values() if m})
         assert markets_for("WORLD CUP") == [
             "player_assists", "player_shots", "player_shots_on_target"]
@@ -1126,7 +1181,16 @@ class TestTheSixteenthOfSeptemberAuditGrewNothingUnpriceable:
     """2026-09-16: zero new mappings, PGA added to NO_BOOK_REFERENCE, and
     SOCCER / TENNIS / CS2 / VAL re-probed. Every change was a comment or a
     reason string, so every configured league must request exactly what it
-    requested before."""
+    requested before.
+
+    NOTE 2026-09-17: the NFL literal below now carries
+    player_rush_reception_yds. That key was NOT part of this audit -- it was
+    added by the 2026-09-17 one, which mapped NFL "Rush+Rec Yds" after the
+    feed started emitting the canonical key. The claim this class makes is
+    still exactly what it was: THIS audit grew the list by nothing. The
+    literal tracks the live list, because a pin that no longer matches reality
+    stops guarding anything.
+    """
 
     def test_request_lists_are_byte_identical(self):
         assert markets_for("CFB") == [
@@ -1137,8 +1201,9 @@ class TestTheSixteenthOfSeptemberAuditGrewNothingUnpriceable:
             "player_kicking_points", "player_pass_attempts",
             "player_pass_completions", "player_pass_interceptions",
             "player_pass_tds", "player_pass_yds", "player_reception_yds",
-            "player_receptions", "player_rush_attempts", "player_rush_yds",
-            "player_sacks"]
+            "player_receptions", "player_rush_attempts",
+            "player_rush_reception_yds",  # added 2026-09-17, see that class
+            "player_rush_yds", "player_sacks"]
         assert markets_for("MLB") == sorted({m for m in MLB_MAP.values() if m})
         assert markets_for("WORLD CUP") == [
             "player_assists", "player_shots", "player_shots_on_target"]
@@ -1152,7 +1217,8 @@ class TestTheSixteenthOfSeptemberAuditGrewNothingUnpriceable:
         ("NFL", "Longest Reception"), ("NFL", "Player Touchdowns"),
         ("NFL", "Pass+Rush Yds"), ("NFL", "Longest Completion"),
         ("NFL", "Longest Rush"), ("NFL", "Fantasy Score"),
-        ("NFL", "Rush+Rec Yds"), ("NFL", "Tackles+Ast"), ("NFL", "FG Made"),
+        # ("NFL", "Rush+Rec Yds") was here and is now mapped -- 2026-09-17.
+        ("NFL", "Tackles+Ast"), ("NFL", "FG Made"),
         ("NFL", "Rush TDs"),
         ("MLB", "Hitter Fantasy Score"), ("MLB", "Balls Counted"),
         ("MLB", "Pitches Seen"), ("MLB", "Strikes Counted"),

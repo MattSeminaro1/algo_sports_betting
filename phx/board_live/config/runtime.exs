@@ -76,6 +76,27 @@ if config_env() == :prod do
 
   config :board_live, BoardLiveWeb.Endpoint,
     url: [host: host, port: 443, scheme: "https"],
+    # LOOPBACK MUST BE ALLOWED, NOT JUST THE TAILNET NAME.
+    #
+    # check_origin defaults to "must match :url host", which here is the
+    # tailscale hostname -- so opening the dashboard at http://127.0.0.1:4000
+    # served the PAGE fine (plain HTTP 200) and then REJECTED the LiveView
+    # websocket. The result is the worst kind of broken: a dashboard that
+    # renders, looks alive, and never updates, while the browser retries the
+    # socket in a loop. Measured on the night of 2026-09-16: 4,842 "Could not
+    # check origin" errors and 4,835 matching :econnaborted terminations in
+    # about an hour, from one local tab.
+    #
+    # An explicit list rather than `false`: this endpoint binds loopback and is
+    # reached from outside only through `tailscale serve`, so these four are
+    # every origin that can legitimately reach it, and turning the check off
+    # entirely would discard a real protection for no extra reach.
+    check_origin: [
+      "https://#{host}",
+      "http://#{host}",
+      "http://127.0.0.1:#{System.get_env("PORT", "4000")}",
+      "http://localhost:#{System.get_env("PORT", "4000")}"
+    ],
     http: [
       # LOOPBACK, NOT ALL INTERFACES -- the generated default here was
       # `ip: {0, 0, 0, 0, 0, 0, 0, 0}`, and shipping that unchanged is how a
