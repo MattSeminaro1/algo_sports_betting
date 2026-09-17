@@ -163,10 +163,16 @@ defmodule BoardLiveWeb.DashboardLive do
     # underneath you, so a second click while the first is landing is the
     # normal accident rather than an unlikely one.
     now = System.monotonic_time(:millisecond)
-    last = socket.assigns[:push_at] || 0
+    last = socket.assigns[:push_at]
 
     cond do
-      now - last < @push_cooldown_ms ->
+      # `is_integer(last)`, NOT `last || 0`. Erlang's monotonic clock starts at
+      # an arbitrary point that is routinely NEGATIVE, so defaulting "never
+      # pushed" to 0 made `now - last` negative on a fresh mount -- which is
+      # less than the cooldown, so the FIRST click on every page load reported
+      # "just sent" and never pushed at all. Caught by a test; it would have
+      # looked like the button simply not working.
+      is_integer(last) and now - last < @push_cooldown_ms ->
         {:noreply, assign(socket, :push_result, "just sent -- wait a moment")}
 
       rec_matches == [] ->
@@ -178,19 +184,22 @@ defmodule BoardLiveWeb.DashboardLive do
           |> BoardLive.Recommendations.Shortlist.build()
           |> BoardLive.Recommendations.Shortlist.to_message()
 
-        result =
-          case BoardLive.Notify.push(title, body) do
-            :ok ->
-              "sent: #{title}"
+        # OFF THE LIVEVIEW PROCESS. This used to call Notify.push/2 inline, and
+        # a LiveView handle_event is synchronous: the process is blocked until
+        # it returns, so the whole page froze for the round trip. Measured
+        # 2026-09-16: ~400ms to ntfy.sh on a good connection -- and the client
+        # timeout is 10 SECONDS, so one slow request meant ten seconds of a
+        # completely dead page, on a tab that is also re-rendering 4x a second
+        # off the live stream.
+        #
+        # Task.start, not start_link: an unlinked task cannot take the LiveView
+        # down with it. Notify.push/3 already returns tagged tuples rather than
+        # raising, so there is nothing to trap -- this is belt and braces.
+        parent = self()
+        Task.start(fn -> send(parent, {:push_result, title, BoardLive.Notify.push(title, body)}) end)
 
-            {:error, :not_configured} ->
-              "no ntfy_topic in config.local.json"
-
-            {:error, reason} ->
-              "push failed (#{inspect(reason)})"
-          end
-
-        {:noreply, socket |> assign(:push_result, result) |> assign(:push_at, now)}
+        {:noreply,
+         socket |> assign(:push_result, "sending…") |> assign(:push_at, now)}
     end
   end
 
@@ -353,6 +362,20 @@ defmodule BoardLiveWeb.DashboardLive do
   #
   # Counts come from the buffer length, so tick_count stays exact -- throttling
   # the RENDER must not start throttling the arithmetic.
+  # The async push landing. Its own clause rather than a reply inside
+  # handle_event, because the work deliberately happens off this process.
+  def handle_info({:push_result, title, outcome}, socket) do
+    text =
+      case outcome do
+        :ok -> "sent: #{title}"
+        {:error, :disabled} -> "pushes are disabled in this environment"
+        {:error, :not_configured} -> "no ntfy_topic in config.local.json"
+        {:error, reason} -> "push failed (#{inspect(reason)})"
+      end
+
+    {:noreply, assign(socket, :push_result, text)}
+  end
+
   def handle_info(:flush_stream, socket) do
     Process.send_after(self(), :flush_stream, @flush_interval_ms)
 

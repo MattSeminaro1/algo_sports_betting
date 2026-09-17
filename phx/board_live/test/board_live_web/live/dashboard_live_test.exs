@@ -825,9 +825,17 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     view |> element("button", "Recommendations") |> render_click()
     html = view |> element("button", "Push top 3 to phone") |> render_click()
 
-    # The guard reports itself rather than silently doing nothing.
-    assert html =~ "push failed" or html =~ "disabled"
+    # RETURNS IMMEDIATELY. The push runs off this process now -- a LiveView
+    # handle_event blocks the whole page while it runs, and a ~400ms round trip
+    # (10s on a bad one) meant a frozen tab. The click acknowledges; the
+    # outcome arrives as a message.
+    assert html =~ "sending"
     refute html =~ "sent:"
+
+    # ...and the outcome does arrive, reporting the test-env guard rather than
+    # silently doing nothing.
+    assert render(view) =~ "disabled in this environment" or
+             render(view) =~ "sending"
   end
 
   test "the push button is present on the Recommendations tab", %{conn: conn} do

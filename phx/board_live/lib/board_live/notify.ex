@@ -36,11 +36,14 @@ defmodule BoardLive.Notify do
       not Application.get_env(:board_live, :push_notifications, true) ->
         {:error, :disabled}
 
-      is_nil(topic()) ->
-        {:error, :not_configured}
-
       true ->
-        post(topic(), title, body, opts)
+        # Read ONCE. This called topic() in the guard and again in the body,
+        # which is two GenServer round trips for one value -- and, worse, two
+        # reads that could disagree if the config were rewritten between them.
+        case topic() do
+          nil -> {:error, :not_configured}
+          t -> post(t, title, body, opts)
+        end
     end
   end
 
