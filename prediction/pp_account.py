@@ -150,6 +150,15 @@ def backfill_transactions(sc: PrizePicksScraper, months_back: int = 36,
             doc = sc.get_json(url)
         except ScrapeError as e:
             print(f"  {_MONTHS[m-1]} {y}: {type(e).__name__} {str(e)[:60]}")
+            # 404 IS THE END OF THE LEDGER, not a failed fetch. Measured
+            # 2026-09-16 with a --full walk: every month back to 2025-01 answered
+            # (empty or not), and 2024-12, -11, -10 all returned 404 -- the
+            # endpoint does not serve anything older. Counting those as failed
+            # months would mark every daily check "needs attention" forever, and
+            # walking on past them is requests for nothing.
+            if "HTTP 404" in str(e):
+                check["history_ends"] = key
+                break
             # A month that could not be fetched was not checked. Recorded, so
             # "0 discrepancies" can never be read off a walk that saw nothing.
             check["failed_months"].append(key)
@@ -399,17 +408,25 @@ def _reconcile_lifetime(sc, attrs: dict, check: dict) -> dict:
     months that was missing or stale (its `check`). What it cannot see is a
     whole OLDER month that never made it into the store. /users/current's
     lifetime deposited_amount is the independent total that can: if the
-    ledger sums to less, walk further back once -- the same early-stopping
-    walk a manual `pp_account` poll does, so a handful of requests, not 36 --
-    and report whatever gap is left.
+    ledger sums to less, walk every month back 36 and report whatever gap is
+    left.
+
+    EVERY month, not the early-stopping walk. That walk halts after four empty
+    months in a row, and a gap in the store is exactly the case where betting
+    history has a hole: on 2026-09-16 it walked Sep..Jun 2026, found May..Feb
+    2026 empty, and stopped -- never reaching the whole of Jan-Jul 2025 behind
+    a ten-month break. The note that used to sit here claimed "the endpoint
+    does not serve older history"; that was never measured, it was this early
+    stop. 36 requests, and only on days the totals disagree -- once the
+    history is in, the gap closes and this branch stops running.
 
     `ok` means every month walked was fetched and nothing is left that this
     could not fix (no `extra` rows). `corrected` counts what this run changed.
-    The lifetime gap is reported alongside, NOT folded into `ok`: measured
-    2026-09-16 the ledger starts 2026-06-08 on an account opened in 2023, so
-    a gap survives every deep walk because the endpoint does not serve older
-    history -- folding it in would mark every run as failing forever and teach
-    whoever reads it to ignore the flag.
+    The lifetime gap is reported alongside, NOT folded into `ok`: a gap that
+    survives a full 36-month walk is something the ledger genuinely cannot
+    explain (history older than 36 months, or deposited_amount counting
+    something the ledger does not), and marking every run failed for it
+    would teach whoever reads the flag to ignore it.
     """
     from shared import accountstore
 
@@ -422,7 +439,7 @@ def _reconcile_lifetime(sc, attrs: dict, check: dict) -> dict:
     if gap["gap_cents"] and gap["gap_cents"] > 0:
         print(f"  ledger deposits short of lifetime by "
               f"${gap['gap_cents'] / 100:,.2f}; walking further back")
-        deep = backfill_transactions(sc, months_back=36, stop_after_empty=4)
+        deep = backfill_transactions(sc, months_back=36, stop_after_empty=0)
         out["deep_walk"] = True
         out["months_checked"] = len(deep["months"])
         # missing/changed ADD: the deep walk re-covers the two months just
@@ -434,6 +451,10 @@ def _reconcile_lifetime(sc, attrs: dict, check: dict) -> dict:
         out["extra"] = deep["check"]["extra"]
         out["failed_months"] = sorted(set(out["failed_months"])
                                       | set(deep["check"]["failed_months"]))
+        # The newest month PrizePicks answered 404 for, if the walk reached
+        # one: the ledger has nothing from here back, so any gap left is
+        # deposits older than the ledger itself.
+        out["history_ends"] = deep["check"].get("history_ends")
         gap = accountstore.lifetime_deposit_gap(gap["account_cents"])
     out["lifetime_deposits"] = gap
     out["corrected"] = out["missing"] + out["changed"]

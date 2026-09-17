@@ -28,8 +28,7 @@ defmodule BoardLive.Relay.Store do
     leg_ids, raw, code. Real business logic (payout ladders,
     pick_protection/promo_tag handling) that shared/accountstore.py's
     OWN read side (performance/1, pnl/1 -- neither ported) depends on
-    getting right; BoardLive.Performance's own recent_entries/1 doesn't
-    read any of them. Left nil and COALESCE-preserved on every UPDATE
+    getting right; nothing in BoardLive reads any of them. Left nil and COALESCE-preserved on every UPDATE
     clause below, so a row pickem_bridge.py already wrote in full is
     never regressed to nil by a later Elixir write of the same entry_id.
   * The entry_legs table. Not read by anything on the Elixir side yet.

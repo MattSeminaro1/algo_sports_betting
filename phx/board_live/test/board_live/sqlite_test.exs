@@ -2,8 +2,8 @@ defmodule BoardLive.SqliteTest do
   @moduledoc """
   Direct tests of the shared query helper, against a scratch SQLite file
   -- never the real project's data/board.db. BoardLive.PerformanceTest
-  already covers this indirectly through recent_snapshots/1 and
-  recent_entries/1; this covers query/4 itself, including the
+  already covers this indirectly through money_rows/0; this covers
+  query/4 itself, including the
   connection-leak fix, independent of any one caller's schema.
   """
   use ExUnit.Case, async: false

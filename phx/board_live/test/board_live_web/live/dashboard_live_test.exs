@@ -52,6 +52,32 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     assert html =~ "basketball_nba"
   end
 
+  test "tick times render in America/Chicago, not UTC", %{conn: conn} do
+    {:ok, view, _html} = live(conn, "/")
+
+    Phoenix.PubSub.broadcast(
+      BoardLive.PubSub,
+      BoardLive.ParlaySocket.topic(),
+      {:tick,
+       %{
+         id: 1,
+         player: "Clock Player",
+         sport: "baseball_mlb",
+         market: "hits",
+         line: 0.5,
+         over_american: -110,
+         under_american: -110,
+         book: "testbook",
+         at: ~U[2026-09-17 06:46:05Z]
+       }}
+    )
+
+    html = render(view)
+    assert html =~ "At (CT)"
+    assert html =~ "01:46:05"
+    refute html =~ "06:46:05"
+  end
+
   test "the stream filter narrows Live Board to one sport and back to all", %{conn: conn} do
     {:ok, view, _html} = live(conn, "/")
 
@@ -125,26 +151,26 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     {:ok, view, _html} = live(conn, "/")
     html = view |> element("button", "Performance") |> render_click()
 
-    assert html =~ "Balance snapshots"
-    assert html =~ "Recent entries"
-    # This dev box's real board.db has real rows (416 entries at last
-    # count) -- assert real rows actually rendered, not just that the
-    # empty-state message would have (same standard BoardLive.BoardTest
-    # holds its own real-data test to).
-    refute html =~ "no entries rows yet"
-    # By month (profit merged with deposits/withdrawals) -- real board.db.
-    assert html =~ "By month: profit, deposits &amp; withdrawals"
-    assert html =~ "September 2026"
-    refute html =~ "no entries or transactions rows yet"
-    # Headline tiles, the chart, and the entry-type breakdown all rendered
-    # off real rows rather than their empty states.
-    assert html =~ "Profit"
-    assert html =~ "ROI"
-    assert html =~ "Cumulative profit"
-    refute html =~ "no settled entries yet"
+    # Deposits and withdrawals only, off this dev box's real ledger -- real
+    # rows rendered, not the empty states.
+    assert html =~ "Deposited"
+    assert html =~ "Withdrawn"
+    assert html =~ "Net over time"
     assert html =~ "<polyline"
-    assert html =~ "By entry type"
-    assert html =~ "prizepools"
+    assert html =~ "By month"
+    assert html =~ "Month (CT)"
+    assert html =~ "September 2026"
+    assert html =~ "January 2025"
+    assert html =~ "Recent deposits &amp; withdrawals"
+    refute html =~ "no deposits or withdrawals"
+    # The betting view is gone, at the user's request.
+    for gone <- ["Balance snapshots", "Recent entries", "By entry type", "ROI", "Staked"] do
+      refute html =~ gone
+    end
+
+    # The page re-renders every second; without ignoring "open" each patch
+    # snapped the section shut within 300ms of being clicked open.
+    assert html =~ ~r/id="perf-how-computed"[^>]*phx-mounted=/
   end
 
   test "the Performance tab updates live on :transactions_updated, no reload", %{conn: conn} do
@@ -165,7 +191,7 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     )
 
     html = render(view)
-    assert html =~ "By month: profit, deposits &amp; withdrawals"
+    assert html =~ "Recent deposits &amp; withdrawals"
     assert html =~ "September 2026"
   end
 
@@ -185,7 +211,7 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     html = render(view)
     assert html =~ "Daily check"
     assert html =~ "September 2026"
-    refute html =~ "no entries rows yet"
+    refute html =~ "no deposits or withdrawals"
   end
 
   test "a broadcast match updates Matched Props and Recommendations", %{conn: conn} do
@@ -624,8 +650,12 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     assert html =~ "Reads BoardLive.Archive&#39;s output back on demand"
     assert html =~ "Possible parlays: real payout math, not real correlation"
     assert html =~ "BoardLive.ParlayBuilder"
-    assert html =~ "Performance: profit in Elixir, collection in Python, and a live update"
-    assert html =~ "BoardLive.Performance.profit_summary/1"
+
+    assert html =~
+             "Performance: deposits &amp; withdrawals in Elixir, collection in Python, and a live update"
+
+    assert html =~ "BoardLive.Performance.money_rows/0"
+    assert html =~ "live (deposits &amp; withdrawals only"
     # Daily reconciliation + Watcher (2026-09-16) -- prose AND diagram, the
     # two representations CLAUDE.md warns drift independently.
     assert html =~ "The daily check, and streaming from every writer"
@@ -636,7 +666,7 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     # Deposits/withdrawals real-time port (2026-09-15) -- regression guard
     # for the same class of drift the earlier entry_legs/transactions
     # write-up got wrong twice before being corrected.
-    assert html =~ "a real, if narrower, port"
+    assert html =~ "Live transaction capture (added 2026-09-15)"
     assert html =~ "BoardLive.Relay.Transactions"
     assert html =~ "BoardLive.Relay.Store.record_transactions/3"
     assert html =~ "no reload, no polling interval"

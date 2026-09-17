@@ -130,3 +130,44 @@ def test_daily_walks_deeper_when_lifetime_deposits_are_short(
     assert "2026-June" in sc.asked
     assert rec["missing"] == 3
     assert rec["lifetime_deposits"]["gap_cents"] == 0
+
+
+def test_deep_walk_sees_past_a_long_break_in_betting(monkeypatch, frozen):
+    """The real 2026-09-16 case: bets in 2026-06..09, then nothing back to
+    2025-07. The early-stopping walk quit after four empty months and never
+    reached 2025, leaving the lifetime-deposit gap looking unexplainable."""
+    sc = _Ledger({"2026-September": ["s1"], "2026-August": ["a1"],
+                  "2026-June": ["j1"], "2025-July": ["old1"],
+                  "2025-January": ["old2"]}, 50.00)
+    monkeypatch.setattr(pp_account, "PrizePicksScraper", sc)
+    rec = pp_account.daily()["reconcile"]
+    assert "2025-January" in sc.asked
+    assert rec["lifetime_deposits"]["gap_cents"] == 0
+    assert rec["missing"] == 5
+
+
+class _LedgerWithEnd(_Ledger):
+    """Answers 404 for any month before 2025, the way the real endpoint does."""
+
+    def get_json(self, url):
+        import re
+
+        m = re.search(r"year=(\d+)", url)
+        if m and int(m.group(1)) < 2025:
+            self.asked.append(url)
+            raise pp_account.ScrapeError(f"HTTP 404 for {url}")
+        return super().get_json(url)
+
+
+def test_a_404_ends_the_walk_and_is_not_a_failed_month(monkeypatch, frozen):
+    sc = _LedgerWithEnd({"2026-September": ["s1"], "2025-January": ["old"]},
+                        99.00)
+    monkeypatch.setattr(pp_account, "PrizePicksScraper", sc)
+    rec = pp_account.daily()["reconcile"]
+    assert rec["history_ends"] == "2024-12"
+    assert rec["failed_months"] == []
+    assert rec["ok"] is True
+    # Stopped at the first 404 rather than asking for 2024-11, -10, ...
+    assert sum("year=2024" in a for a in sc.asked) == 1
+    # The gap is real and still reported: deposits older than the ledger.
+    assert rec["lifetime_deposits"]["gap_cents"] == 7900
