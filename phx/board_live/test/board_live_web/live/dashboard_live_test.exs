@@ -663,6 +663,13 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     assert html =~ "heartbeat-driven"
     assert html =~ "@silence_timeout_ms"
     assert html =~ "BoardLive.VmMonitor"
+    # WHY correlated pairs never appear in possible parlays. Without this
+    # paragraph the next person to read the two sections reasonably concludes
+    # it is a bug and "fixes" it -- which would push same-game stacks priced
+    # as if independent, overstating EV in the confident direction.
+    assert html =~ "opposite shapes"
+    assert html =~ "multi_team?/1"
+    assert html =~ "Shortlist"
     # One judgement shared by the endpoint and the timer. Two copies drift,
     # and then the dashboard and the alert disagree about whether anything is
     # wrong -- worse than either being wrong alone.
@@ -769,5 +776,63 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     refute html =~ "OPS_ALLOWED_LOGINS"
     refute html =~ "jobs table (board.db)"
     refute html =~ "Python: run/agent_daemon.py"
+  end
+
+  # THE BUTTON MUST NOT SEND A REAL PUSH FROM A TEST. config/test.exs sets
+  # :push_notifications false precisely because :repo_root points at the real
+  # repo here, so LocalConfig would read the real ntfy topic and notify a real
+  # phone -- while the test still passed. This asserts the guard is in force.
+  test "the push button is disabled until there is something to send", %{conn: conn} do
+    {:ok, view, _html} = live(conn, "/")
+    html = view |> element("button", "Recommendations") |> render_click()
+
+    # Nothing matched yet: offering a button that can only report failure is
+    # worse than not offering it.
+    assert html =~ "Push top 3 to phone"
+    assert has_element?(view, "button[phx-click='push_shortlist'][disabled]")
+  end
+
+  test "pushing the shortlist never sends a real notification from a test", %{conn: conn} do
+    # config/test.exs sets this false precisely because :repo_root points at
+    # the real repo here, so LocalConfig would read the real ntfy topic and
+    # notify a real phone -- while the test still passed.
+    refute Application.get_env(:board_live, :push_notifications, true)
+
+    {:ok, view, _html} = live(conn, "/")
+
+    Phoenix.PubSub.broadcast(
+      BoardLive.PubSub,
+      BoardLive.Matcher.topic(),
+      {:matched,
+       %{
+         player: "Shortlist Tester",
+         sport: "baseball_mlb",
+         league: "MLB",
+         player_team: "NYY",
+         market: "Home Runs",
+         book: "draftkings",
+         book_line: 0.5,
+         pp_line: 0.5,
+         pp_tier: "standard",
+         pp_is_discounted: false,
+         line_match: true,
+         fair_prob_over: 0.65,
+         fair_prob_under: 0.35,
+         at: DateTime.utc_now()
+       }}
+    )
+
+    view |> element("button", "Recommendations") |> render_click()
+    html = view |> element("button", "Push top 3 to phone") |> render_click()
+
+    # The guard reports itself rather than silently doing nothing.
+    assert html =~ "push failed" or html =~ "disabled"
+    refute html =~ "sent:"
+  end
+
+  test "the push button is present on the Recommendations tab", %{conn: conn} do
+    {:ok, view, _html} = live(conn, "/")
+    html = view |> element("button", "Recommendations") |> render_click()
+    assert html =~ "Push top 3 to phone"
   end
 end

@@ -45,6 +45,13 @@ config :board_live, :reconcile_task, "board_live test -- no such task"
 # the buffering path has its own explicit test that drives :flush_stream.
 config :board_live, :buffer_stream_updates, false
 
+# BoardLive.Notify would otherwise send a REAL ntfy push to a REAL phone:
+# :repo_root points at the real repo here, so LocalConfig reads the real
+# config.local.json and finds the real topic. A test that clicks "Push top 3"
+# would notify the owner, and would still pass -- so the suite would never
+# reveal it. Same reasoning as :start_health_monitor above.
+config :board_live, :push_notifications, false
+
 # Print only warnings and errors during test
 config :logger, level: :warning
 

@@ -14,6 +14,9 @@ defmodule BoardLiveWeb.DashboardLive do
   # How often buffered stream messages are actually rendered. See the
   # handle_info({:tick, ...}) clause for why this exists at all.
   @flush_interval_ms 250
+  # Long enough that a double-tap is swallowed, short enough that a genuine
+  # re-send after the board moves is not blocked.
+  @push_cooldown_ms 10_000
 
   @tabs ~w(live matched recommendations performance coverage control history docs)
 
@@ -49,6 +52,7 @@ defmodule BoardLiveWeb.DashboardLive do
      |> assign(:live_sport_filter, "all")
      |> assign(:matched_sport_filter, "all")
      |> assign(:recommendations_sport_filter, "all")
+     |> assign(:push_result, nil)
      |> assign(:reconcile_request, nil)
      |> assign_performance()
      |> assign_history_placeholder()}
@@ -146,6 +150,48 @@ defmodule BoardLiveWeb.DashboardLive do
 
   def handle_event("set_purge_days", %{"days" => days}, socket) do
     {:noreply, assign(socket, :purge_days, days)}
+  end
+
+  # Sends the Recommendations shortlist to the phone. Kept with the other
+  # handle_event clauses because Elixir wants same-name/arity clauses grouped,
+  # and the prod release build treats that warning as an error.
+  def handle_event("push_shortlist", _params, socket) do
+    rec_matches = filter_by_sport(socket.assigns.matches, socket.assigns.recommendations_sport_filter)
+
+    # A DOUBLE-TAP MUST NOT SEND TWICE. A phone notification is not idempotent
+    # the way a re-render is, and the button sits on a page that updates
+    # underneath you, so a second click while the first is landing is the
+    # normal accident rather than an unlikely one.
+    now = System.monotonic_time(:millisecond)
+    last = socket.assigns[:push_at] || 0
+
+    cond do
+      now - last < @push_cooldown_ms ->
+        {:noreply, assign(socket, :push_result, "just sent -- wait a moment")}
+
+      rec_matches == [] ->
+        {:noreply, assign(socket, :push_result, "nothing matched to send")}
+
+      true ->
+        {title, body} =
+          rec_matches
+          |> BoardLive.Recommendations.Shortlist.build()
+          |> BoardLive.Recommendations.Shortlist.to_message()
+
+        result =
+          case BoardLive.Notify.push(title, body) do
+            :ok ->
+              "sent: #{title}"
+
+            {:error, :not_configured} ->
+              "no ntfy_topic in config.local.json"
+
+            {:error, reason} ->
+              "push failed (#{inspect(reason)})"
+          end
+
+        {:noreply, socket |> assign(:push_result, result) |> assign(:push_at, now)}
+    end
   end
 
   def handle_event("purge_lake", %{"days" => days}, socket) do
@@ -300,13 +346,6 @@ defmodule BoardLiveWeb.DashboardLive do
     end
   end
 
-  # Gated the same way :start_parlay_stream and :start_archive are, and for the
-  # same reason: the test env wants the synchronous behaviour so a broadcast is
-  # observable in the very next render/1, while every real environment wants the
-  # throttle. Defaults to ON -- config/test.exs is the one place that turns it
-  # off, so a new environment gets the fast path rather than inheriting a
-  # test-only compromise.
-  defp buffer_stream?, do: Application.get_env(:board_live, :buffer_stream_updates, true)
 
   # One render per @flush_interval_ms instead of one per message. 250ms is
   # four updates a second: past the point a human can read a scrolling table,
@@ -394,6 +433,14 @@ defmodule BoardLiveWeb.DashboardLive do
       }
     end
   end
+
+  # Gated the same way :start_parlay_stream and :start_archive are, and for the
+  # same reason: the test env wants the synchronous behaviour so a broadcast is
+  # observable in the very next render/1, while every real environment wants the
+  # throttle. Defaults to ON -- config/test.exs is the one place that turns it
+  # off, so a new environment gets the fast path rather than inheriting a
+  # test-only compromise.
+  defp buffer_stream?, do: Application.get_env(:board_live, :buffer_stream_updates, true)
 
   defp now_ms, do: System.monotonic_time(:millisecond)
 
@@ -578,6 +625,17 @@ defmodule BoardLiveWeb.DashboardLive do
 
         <.stream_filter selected={@recommendations_sport_filter} event="filter_recommendations_sport" /> <% rec_matches =
           filter_by_sport(@matches, @recommendations_sport_filter) %>
+
+        <div class="flex items-center gap-3 my-2">
+          <button
+            phx-click="push_shortlist"
+            disabled={rec_matches == []}
+            class="px-3 py-1 rounded bg-gray-800 text-white text-xs disabled:opacity-40"
+          >
+            Push top 3 to phone
+          </button>
+          <span :if={@push_result} class="text-xs text-gray-500">{@push_result}</span>
+        </div>
         <table class="w-full text-sm">
           <thead>
             <tr class="text-left border-b">
@@ -2209,6 +2267,45 @@ defmodule BoardLiveWeb.DashboardLive do
         still supplies the displayed line/probability -- this doesn't
         average multiple books into one consensus fair value the way
         batch_pickem/match.py's _consensus_at_line does).
+      </p>
+
+      <h2 class="text-lg font-semibold">Push top 3: why the correlated pairs are not in it</h2>
+      <p>
+        The Recommendations tab can send a shortlist to the phone --
+        <code>BoardLive.Recommendations.Shortlist</code>
+        picks the single highest-edge leg plus the best 2-leg and 3-leg Power
+        parlay, and <code>BoardLive.Notify</code>
+        posts it to the same ntfy topic shared/notify.py uses (read from
+        config.local.json, so rotating the topic does not need a service
+        reinstall). One per size, not five: a push is read on a lock screen,
+        and a list you scroll is a list you act on badly.
+      </p>
+      <p>
+        <strong>The same-team pairs above are deliberately excluded, and this
+        is the reason the two sections never overlap.</strong>
+        <code>Correlation.candidate_pairs/2</code>
+        groups by team -- it looks for SAME-team legs, because that is where
+        positive correlation lives. <code>ParlayBuilder.possible_parlays/2</code>
+        filters every combination through <code>multi_team?/1</code>, which
+        REQUIRES two or more distinct teams. They are opposite shapes on
+        purpose.
+      </p>
+      <p>
+        The reason is the EV arithmetic, not the layout. Both modules price a
+        parlay as the product of each leg's own devigged probability -- pure
+        independence. That is roughly defensible across different games and
+        plainly wrong inside one, where the outcomes move together. So a
+        correlated pair priced this way would report an EV that is too high,
+        in the confident direction. On screen that caveat sits in the
+        surrounding text; in a push there is no surrounding page, which is why
+        the message carries the independence warning in its own body and why
+        a same-game stack is never sent at all.
+      </p>
+      <p>
+        What is genuinely missing, stated plainly: nothing here prices a
+        correlated pair CORRECTLY. Making those first-class needs a real joint
+        probability -- research/correlation.py's territory, measured off a
+        season of game logs -- not a UI change.
       </p>
 
       <h2 class="text-lg font-semibold">Possible parlays: real payout math, not real correlation</h2>

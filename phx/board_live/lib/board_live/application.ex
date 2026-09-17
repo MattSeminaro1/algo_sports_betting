@@ -15,6 +15,10 @@ defmodule BoardLive.Application do
         # Early, and before anything that does real work: it can only report
         # pathologies it was registered in time to see.
         BoardLive.VmMonitor,
+        # Reads config.local.json on demand (the ntfy topic). Cheap, no network,
+        # and degrades to "unconfigured" rather than failing, so it needs no
+        # gating of its own.
+        BoardLive.LocalConfig,
         BoardLive.Board,
         BoardLive.Matcher
       ] ++
