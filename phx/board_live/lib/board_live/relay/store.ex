@@ -141,6 +141,50 @@ defmodule BoardLive.Relay.Store do
     end)
   end
 
+  # UPDATE, never INSERT, and the distinction is the whole safety property.
+  #
+  # A websocket delta carries an id and a line and nothing else -- no player,
+  # no team, no league, no stat. Those are exactly the columns BoardLive.Board
+  # indexes on and BoardLive.Matcher joins against, so a row invented from a
+  # delta would be a projection_id with no identity: invisible to the matcher,
+  # counted in the catalogue, and indistinguishable from a real row that had
+  # lost its name. Dropping an unknown id costs one stale line until the next
+  # scrape; inserting one corrupts the table the whole match depends on.
+  @board_touch_sql """
+  UPDATE board SET line = ?1, status = COALESCE(?2, status),
+                   source = 'live', updated = ?3
+   WHERE projection_id = ?4
+  """
+
+  @doc """
+  Applies a live line change to a projection ALREADY in the catalogue.
+
+  Returns how many rows it actually touched -- 0 meaning the id is unknown,
+  which is normal and not an error: the websocket pushes projections created
+  since the last scrape, and roughly two thirds of what it sends is not in the
+  catalogue yet (measured 637 of 900 on 2026-09-16). That ratio is the real
+  ceiling on how fresh the stream alone can keep the board, so the caller
+  counts both outcomes rather than silently discarding the misses.
+  """
+  def touch_board_line(path, projection_id, line, status, observed_ts \\ nil)
+
+  def touch_board_line(_path, nil, _line, _status, _ts), do: 0
+  def touch_board_line(_path, _pid, nil, _status, _ts), do: 0
+
+  def touch_board_line(path, projection_id, line, status, observed_ts)
+      when is_number(line) do
+    now = observed_ts || System.os_time(:second) * 1.0
+
+    write(path, fn conn ->
+      {:ok, stmt} = Exqlite.Sqlite3.prepare(conn, @board_touch_sql)
+      :ok = Exqlite.Sqlite3.bind(stmt, [line * 1.0, status, now, to_string(projection_id)])
+      :done = Exqlite.Sqlite3.step(conn, stmt)
+      Exqlite.Sqlite3.changes(conn)
+    end)
+  end
+
+  def touch_board_line(_path, _pid, _line, _status, _ts), do: 0
+
   defp board_row_values(row, source, now) do
     pid = row["projection_id"]
     player = row["player_display_name"]

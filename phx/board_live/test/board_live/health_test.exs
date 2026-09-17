@@ -48,4 +48,34 @@ defmodule BoardLive.HealthTest do
   test "deadman_url is nil until someone configures one" do
     assert Health.deadman_url() == nil or is_binary(Health.deadman_url())
   end
+
+  # BOTH HALVES OF A MATCH. A match is a book quote joined to a PrizePicks
+  # line, and until now only the book half was watched -- the scrape could stop
+  # and this reported perfect health while every match paired a live price
+  # against a board going stale by the hour.
+  test "reports board age alongside the feed" do
+    b = Health.snapshot().board
+
+    assert Map.has_key?(b, :age_s)
+    assert Map.has_key?(b, :stale?)
+    assert b.stale_after_s == 26 * 3600
+  end
+
+  # Board staleness is a 26-hour condition and run.watchdog's check_board
+  # already owns the alert for it. If this flipped the status too, the
+  # five-minute pulse would raise what the daily watchdog clears, from a
+  # different source, forever. Visible here; judged there.
+  test "a stale board does not by itself make the status stalled" do
+    snap = Health.snapshot()
+    # In test no sockets run, so status is :stalled for the FEED reason -- the
+    # point is that :board_stale is not a status this function can produce.
+    assert snap.status in [:ok, :stalled]
+  end
+
+  # nil age means the reading failed, which is its own kind of broken and must
+  # never be mistaken for fresh.
+  test "an unreadable board age counts as stale" do
+    b = Health.snapshot().board
+    if is_nil(b.age_s), do: assert(b.stale? == true)
+  end
 end

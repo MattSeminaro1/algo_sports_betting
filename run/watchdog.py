@@ -377,6 +377,18 @@ def check_closing_lines() -> dict | None:
     return None
 
 
+# Everything check_live_feeds/0 can raise. Declared once because run.pulse must
+# know exactly which findings it is entitled to CLEAR: a fast job that resolves
+# an issue it never looked at is how two jobs end up flapping one alert between
+# them.
+#
+# `board_stale` is deliberately NOT here even though /api/health now reports
+# board age. That issue belongs to check_board, which judges it from
+# board_latest.jsonl on a daily cadence; this path reads board.db through the
+# app. Two owners for one condition, on two cadences, from two sources, is a
+# flap waiting to happen -- the fast job raising what the slow job clears.
+FEED_ISSUES = {"live_feed_stalled"}
+
 # board_live's own health endpoint. Loopback, because that is where it binds.
 HEALTH_URL = "http://127.0.0.1:4000/api/health"
 HEALTH_TIMEOUT_S = 5.0
@@ -427,7 +439,8 @@ def _board_live_health() -> dict | None:
         # in run.doctor probes the port for the same reason.
         return None
 
-    if body.get("status") == "ok":
+    status = body.get("status")
+    if status == "ok":
         return None
 
     silent = [s["sport"] for s in body.get("sports", []) if not s.get("streaming?")]

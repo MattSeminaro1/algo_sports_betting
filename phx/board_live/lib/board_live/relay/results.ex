@@ -22,6 +22,13 @@ defmodule BoardLive.Relay.Results do
     Map.get(@aliases, r, r)
   end
 
+  @doc """
+  True for a finished entry whose stake came back (refunded/cancelled/void):
+  not a bet in either direction. BoardLive.Performance excludes these from
+  profit and ROI, as accountstore.pnl/0 and perfstats do.
+  """
+  def void?(result), do: canonical(result) in @void
+
   @doc "Every result string this codebase spells SETTLED, canonical + aliases."
   def settled_spellings, do: spellings(@settled)
 

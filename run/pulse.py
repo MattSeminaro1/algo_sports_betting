@@ -57,14 +57,14 @@ def main() -> None:
         # finding it never looked at.
         if not args.dry_run:
             for r in alertstate.take_resolved(present=set(),
-                                              only={"live_feed_stalled"}):
+                                              only=watchdog.FEED_ISSUES):
                 if r["announce"]:
                     notify.push(
-                        "Resolved: live feed",
-                        f"Frames flowing again after "
+                        f"Resolved: {r['issue']}",
+                        f"Back to healthy after "
                         f"{r['lasted_s'] / 60:.0f} min.",
                         priority="low", tags="white_check_mark")
-                    print("  resolved: live_feed_stalled")
+                    print(f"  resolved: {r['issue']}")
         return
 
     send, why = alertstate.should_send(finding["issue"])

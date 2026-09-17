@@ -23,6 +23,7 @@ defmodule BoardLive.Application do
         lake_maintenance_children() ++
         relay_children() ++
         health_children() ++
+        performance_watcher_children() ++
         [
           # Start to serve requests, typically the last entry
           BoardLiveWeb.Endpoint
@@ -87,6 +88,17 @@ defmodule BoardLive.Application do
   defp health_children do
     if Application.get_env(:board_live, :start_health_monitor, true) do
       [BoardLive.Health]
+    else
+      []
+    end
+  end
+
+  # Read-only, but gated anyway: it polls data/board.db once a second, and a
+  # test suite has no business holding handles on the real betting database
+  # in the background of unrelated tests. See BoardLive.Performance.Watcher.
+  defp performance_watcher_children do
+    if Application.get_env(:board_live, :start_performance_watcher, true) do
+      [BoardLive.Performance.Watcher]
     else
       []
     end

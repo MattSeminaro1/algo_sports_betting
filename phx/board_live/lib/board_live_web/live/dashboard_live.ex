@@ -18,6 +18,7 @@ defmodule BoardLiveWeb.DashboardLive do
       Phoenix.PubSub.subscribe(BoardLive.PubSub, BoardLive.ParlaySocket.topic())
       Phoenix.PubSub.subscribe(BoardLive.PubSub, BoardLive.Matcher.topic())
       Phoenix.PubSub.subscribe(BoardLive.PubSub, BoardLive.Relay.Store.topic())
+      Phoenix.PubSub.subscribe(BoardLive.PubSub, BoardLive.Performance.topic())
       Process.send_after(self(), :poll_control, @poll_interval_ms)
     end
 
@@ -42,13 +43,18 @@ defmodule BoardLiveWeb.DashboardLive do
      |> assign(:live_sport_filter, "all")
      |> assign(:matched_sport_filter, "all")
      |> assign(:recommendations_sport_filter, "all")
-     |> assign(:deposits_by_month, BoardLive.Performance.deposits_by_month())
-     |> assign_history(%{})}
+     |> assign(:reconcile_request, nil)
+     |> assign_performance()
+     |> assign_history_placeholder()}
   end
 
   @impl true
   def handle_event("switch_tab", %{"tab" => tab}, socket) do
-    {:noreply, assign(socket, :tab, tab)}
+    socket = assign(socket, :tab, tab)
+
+    # History is loaded HERE, on first open, not at mount -- see
+    # assign_history_lazily/1 for the 2.5 seconds that bought back.
+    {:noreply, if(tab == "history", do: assign_history_lazily(socket), else: socket)}
   end
 
   def handle_event("filter_live_sport", %{"sport" => sport}, socket) do
@@ -87,7 +93,9 @@ defmodule BoardLiveWeb.DashboardLive do
   end
 
   def handle_event("history_query", params, socket) do
-    {:noreply, assign_history(socket, params)}
+    # Marks it loaded too, so leaving the tab and coming back does not throw
+    # away the query the user just ran and re-scan the archive behind them.
+    {:noreply, socket |> assign_history(params) |> assign(:history_loaded?, true)}
   end
 
   def handle_event("compact_lake_now", _params, socket) do
@@ -104,6 +112,22 @@ defmodule BoardLiveWeb.DashboardLive do
      socket
      |> assign(:compactor_stats, BoardLive.Lake.Compactor.stats())
      |> assign(:lake_stats, BoardLive.Lake.Monitor.scan(repo_root()))}
+  end
+
+  # Starts the daily reconciliation now, via its scheduled task -- see
+  # BoardLive.Performance.Reconcile for why it can't run from this process.
+  # The result is only "request accepted"; the check's own outcome arrives
+  # through the runs table and BoardLive.Performance.Watcher, the same way
+  # the 09:00 run's does.
+  def handle_event("run_reconcile", _params, socket) do
+    if BoardLive.Performance.Reconcile.in_progress?(socket.assigns.last_reconcile) do
+      {:noreply, socket}
+    else
+      result = BoardLive.Performance.Reconcile.run_now()
+
+      {:noreply,
+       assign(socket, :reconcile_request, %{at: System.os_time(:second), result: result})}
+    end
   end
 
   def handle_event("set_purge_days", %{"days" => days}, socket) do
@@ -127,10 +151,68 @@ defmodule BoardLiveWeb.DashboardLive do
 
   defp repo_root, do: Application.get_env(:board_live, :repo_root, ".")
 
+  # Every Performance-tab read, in one place, as assigns. The balance
+  # snapshots and recent entries used to be queried inline in the template,
+  # which only re-ran when something else happened to re-render -- so a new
+  # snapshot could sit unseen. As assigns, the live updates below refresh
+  # the whole tab, not just the month table.
+  defp assign_performance(socket) do
+    rows = BoardLive.Performance.entry_rows()
+    deposit_months = BoardLive.Performance.deposits_by_month()
+
+    socket
+    |> assign(:perf_summary, BoardLive.Performance.profit_summary(rows))
+    |> assign(:perf_months, BoardLive.Performance.profit_by_month(rows, deposit_months))
+    |> assign(:perf_legs, BoardLive.Performance.profit_by_legs(rows))
+    |> assign(:perf_curve, BoardLive.Performance.profit_curve(rows))
+    |> assign(:perf_snapshots, BoardLive.Performance.recent_snapshots(10))
+    |> assign(:perf_entries, BoardLive.Performance.recent_entries(15))
+    |> assign(:last_reconcile, BoardLive.Performance.last_reconcile())
+  end
+
   # Re-reads available_dates/0 every query (not just at mount): the archive
   # gains a new date= partition at UTC midnight while a viewer could easily
   # still be connected from the day before, and a query tab that can never
   # see today without a page reload defeats the point of it being live.
+  # THE ARCHIVE IS NOT SCANNED AT MOUNT ANY MORE.
+  #
+  # assign_history/2 calls BoardLive.History.query/2, which File.stream!s the
+  # day's matched.jsonl and JSON-decodes up to @max_lines_scanned (500,000)
+  # lines to return @default_limit (200). Measured 2026-09-16: that was
+  # 2.4-2.7 SECONDS on every single page load -- paid by everyone opening the
+  # dashboard, while mount assigns tab "live" and the History tab is not even
+  # rendered.
+  #
+  # It got worse precisely BECAUSE the streaming started working. The archive
+  # went from a trickle to ~900MB a day once BoardLive.Archive was actually
+  # running, so the file this scans grew by orders of magnitude and the mount
+  # cost grew with it. "The app is slow when everything is streaming" was a
+  # literal description of the mechanism, not a coincidence.
+  #
+  # The dates list is cheap (a directory listing) and the History tab needs it
+  # to render its picker, so that stays. Only the row scan is deferred.
+  defp assign_history_placeholder(socket) do
+    socket
+    |> assign(:history_dates, BoardLive.History.available_dates())
+    |> assign(:history_date, nil)
+    |> assign(:history_player, "")
+    |> assign(:history_market, "")
+    |> assign(:history_tier, "")
+    |> assign(:history_sport, "")
+    |> assign(:history_rows, [])
+    |> assign(:history_loaded?, false)
+  end
+
+  # Idempotent: switching to the tab repeatedly must not re-scan the archive
+  # each time. history_query re-runs it deliberately, which is the user asking.
+  defp assign_history_lazily(socket) do
+    if socket.assigns[:history_loaded?] do
+      socket
+    else
+      socket |> assign_history(%{}) |> assign(:history_loaded?, true)
+    end
+  end
+
   defp assign_history(socket, params) do
     dates = BoardLive.History.available_dates()
     prior_date = socket.assigns[:history_date]
@@ -178,11 +260,19 @@ defmodule BoardLiveWeb.DashboardLive do
   end
 
   # BoardLive.Relay.Store broadcasts this the moment a real deposit or
-  # withdrawal is captured -- the Performance tab's month-by-month table
-  # updates immediately, not on a poll interval, same as Live Board and
-  # Matched Props already do for their own topics above.
+  # withdrawal is captured -- the Performance tab updates immediately, not
+  # on a poll interval, same as Live Board and Matched Props already do for
+  # their own topics above.
   def handle_info(:transactions_updated, socket) do
-    {:noreply, assign(socket, :deposits_by_month, BoardLive.Performance.deposits_by_month())}
+    {:noreply, assign_performance(socket)}
+  end
+
+  # BoardLive.Performance.Watcher broadcasts this when board.db's account
+  # tables change for ANY writer -- chiefly the daily reconciliation, a
+  # separate Python process no in-VM broadcast could announce. Reloads
+  # every section of the tab, including the last check's result.
+  def handle_info(:performance_updated, socket) do
+    {:noreply, assign_performance(socket)}
   end
 
   def handle_info(:poll_control, socket) do
@@ -528,116 +618,220 @@ defmodule BoardLiveWeb.DashboardLive do
         </p>
       </div>
       <div :if={@tab == "performance"}>
+        <% s = @perf_summary %> <% balance = List.first(@perf_snapshots) %>
+        <div class="grid grid-cols-2 md:grid-cols-5 gap-3 mb-4">
+          <.stat_tile label="Balance" value={format_cents(balance && balance.credit_cents)}>
+            {if balance, do: "as of #{format_epoch(balance.ts)}", else: "no snapshot yet"}
+          </.stat_tile>
+          <.stat_tile label="Profit" value={format_signed_cents(s.net_cents)} tone={s.net_cents}>
+            ROI {format_pct(s.roi)} on {format_cents(s.staked_cents)} staked
+          </.stat_tile>
+          <.stat_tile label="Record" value={"#{s.wins}–#{s.losses}"}>
+            {format_pct(s.hit_rate, false)} of {s.n} settled entries returned more than their stake
+          </.stat_tile>
+          <.stat_tile label="Open" value={"#{s.open_n}"}>
+            {format_cents(s.open_stake_cents)} still riding
+          </.stat_tile>
+          <.stat_tile label="Voided" value={"#{s.void_n}"}>
+            {format_cents(s.void_cents)} refunded; not counted as losses
+          </.stat_tile>
+        </div>
+
+        <div class="border rounded p-3 mb-4">
+          <div class="flex flex-wrap items-baseline justify-between gap-2 mb-1">
+            <h3 class="text-sm font-semibold">Cumulative profit</h3>
+            <span class="text-xs text-gray-500">
+              every settled entry in the order it was placed; hover a point for that entry
+            </span>
+          </div>
+          <.profit_chart points={@perf_curve} />
+        </div>
+
+        <.reconcile_panel run={@last_reconcile} request={@reconcile_request} />
+
+        <h3 class="text-sm font-semibold mb-1">By month: profit, deposits &amp; withdrawals</h3>
         <p class="text-xs text-gray-500 mb-2">
-          Reads data/board.db directly (BoardLive.Performance, read-only) --
-          the same database <code>pp_account.py</code>'s scheduled poll
-          writes, and (as of 2026-09-15) BoardLive.Relay writes to in real
-          time too. Deposits/withdrawals below are a real, if narrower,
-          port of accountstore.py's performance/1 -- everything else on
-          this tab is still raw stored rows, not its full settlement/P&L
-          math (payout ladders, pick_protection, promo_tag) -- see Docs for
-          why that stays Python.
+          Profit is on settled, non-void entries. Deposits and withdrawals
+          come from PrizePicks' ledger, which only reaches back so far --
+          a "-" means no ledger data for that month, not $0.
+        </p>
+        <div class="overflow-x-auto mb-4">
+          <table class="w-full text-sm">
+            <thead>
+              <tr class="text-left border-b">
+                <th class="py-1 pr-3">Month</th>
+                <th class="py-1 pr-3 text-right">Entries</th>
+                <th class="py-1 pr-3 text-right">Record</th>
+                <th class="py-1 pr-3 text-right">Staked</th>
+                <th class="py-1 pr-3 text-right">Profit</th>
+                <th class="py-1 pr-3 text-right">ROI</th>
+                <th class="py-1 pr-3 text-right">Deposited</th>
+                <th class="py-1 pr-3 text-right">Withdrawn</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr :for={m <- @perf_months} class="border-b border-gray-100">
+                <td class="py-1 pr-3 whitespace-nowrap">{m.label}</td>
+                <td class="py-1 pr-3 text-right">{m.n}</td>
+                <td class="py-1 pr-3 text-right font-mono">{m.wins}–{m.losses}</td>
+                <td class="py-1 pr-3 text-right font-mono">{format_cents(m.staked_cents)}</td>
+                <td class={["py-1 pr-3 text-right font-mono", tone_class(m.net_cents)]}>
+                  {if m.n > 0, do: format_signed_cents(m.net_cents), else: "-"}
+                </td>
+                <td class={["py-1 pr-3 text-right font-mono", tone_class(m.net_cents)]}>
+                  {format_pct(m.roi)}
+                </td>
+                <td class="py-1 pr-3 text-right font-mono">
+                  {if m.ledger, do: format_cents(m.ledger.deposited_cents), else: "-"}
+                </td>
+                <td class="py-1 pr-3 text-right font-mono">
+                  {if m.ledger, do: format_cents(m.ledger.withdrawn_cents), else: "-"}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p :if={@perf_months == []} class="text-gray-400 italic mb-4">
+          no entries or transactions rows yet
         </p>
 
-        <h3 class="text-sm font-semibold mb-1">Deposits &amp; withdrawals, by month</h3>
+        <h3 class="text-sm font-semibold mb-1">By entry type</h3>
         <p class="text-xs text-gray-500 mb-2">
-          Grouped the same way <code>accountstore.months/0</code>
-          groups
-          (<code>strftime('%Y-%m', created_at)</code>), so a month here
-          never disagrees with the Python side's own boundary. <strong>Live:</strong>
-          updates the moment a real deposit or withdrawal is captured
-          from the browser extension -- <code>BoardLive.Relay.Store.record_transactions/3</code>
-          broadcasts on write, this page is subscribed, no
-          reload or polling interval involved. A month can show real
-          activity with $0.00 both ways -- that means the account moved
-          money in ways other than a deposit or withdrawal that month
-          (a stake, a return, a cashout), not that nothing happened.
+          Which kinds of entry actually make money -- game mode and number of legs, most played first.
         </p>
-        <% months = @deposits_by_month %>
-        <table class="w-full text-sm mb-2">
-          <thead>
-            <tr class="text-left border-b">
-              <th class="py-1 pr-3">Month</th>
-              <th class="py-1 pr-3">Deposited</th>
-              <th class="py-1 pr-3">Withdrawn</th>
-              <th class="py-1 pr-3">Net</th>
-              <th class="py-1 pr-3"># deposits</th>
-              <th class="py-1 pr-3"># withdrawals</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr :for={m <- months} class="border-b border-gray-100">
-              <td class="py-1 pr-3">{m.label}</td>
-              <td class="py-1 pr-3 font-mono">{format_cents(m.deposited_cents)}</td>
-              <td class="py-1 pr-3 font-mono">{format_cents(m.withdrawn_cents)}</td>
-              <td class={[
-                "py-1 pr-3 font-mono",
-                if(m.net_cents > 0, do: "text-green-600", else: "text-gray-400")
-              ]}>
-                {if m.net_cents > 0, do: "+"}{format_cents(m.net_cents)}
-              </td>
-              <td class="py-1 pr-3">{m.n_deposits}</td>
-              <td class="py-1 pr-3">{m.n_withdrawals}</td>
-            </tr>
-          </tbody>
-        </table>
-        <p :if={months == []} class="text-gray-400 italic mb-4">
-          no transactions rows yet -- the extension needs to have been open
-          on a page that fetched deposit/withdrawal history at least once,
-          or run `python -m prediction.pp_account --daily` to backfill
-        </p>
-
-        <% snapshots = BoardLive.Performance.recent_snapshots(10) %> <% entries =
-          BoardLive.Performance.recent_entries(15) %>
-        <h3 class="text-sm font-semibold mb-1">Balance snapshots</h3>
-        <table class="w-full text-sm mb-4">
-          <thead>
-            <tr class="text-left border-b">
-              <th class="py-1 pr-3">At</th>
-              <th class="py-1 pr-3">Credit</th>
-              <th class="py-1 pr-3">Withdrawable</th>
-              <th class="py-1 pr-3">Deposited</th>
-              <th class="py-1 pr-3">Won</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr :for={s <- snapshots} class="border-b border-gray-100">
-              <td class="py-1 pr-3 text-gray-400">{format_epoch(s.ts)}</td>
-              <td class="py-1 pr-3 font-mono">{format_cents(s.credit_cents)}</td>
-              <td class="py-1 pr-3 font-mono">{format_cents(s.withdrawable_cents)}</td>
-              <td class="py-1 pr-3 font-mono">{format_cents(s.deposited_cents)}</td>
-              <td class="py-1 pr-3 font-mono">{format_cents(s.won_cents)}</td>
-            </tr>
-          </tbody>
-        </table>
-        <p :if={snapshots == []} class="text-gray-400 italic mb-4">
-          no account_snapshots rows yet -- run `python -m prediction.pp_account`
+        <div class="overflow-x-auto mb-4">
+          <table class="w-full text-sm">
+            <thead>
+              <tr class="text-left border-b">
+                <th class="py-1 pr-3">Mode</th>
+                <th class="py-1 pr-3 text-right">Legs</th>
+                <th class="py-1 pr-3 text-right">Entries</th>
+                <th class="py-1 pr-3 text-right">Hit rate</th>
+                <th class="py-1 pr-3 text-right">Staked</th>
+                <th class="py-1 pr-3 text-right">Profit</th>
+                <th class="py-1 pr-3 text-right">ROI</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr :for={t <- @perf_legs} class="border-b border-gray-100">
+                <td class="py-1 pr-3">{t.game_mode || "-"}</td>
+                <td class="py-1 pr-3 text-right">{t.legs}</td>
+                <td class="py-1 pr-3 text-right">
+                  {t.n}<span :if={t.n < 10} class="text-xs text-gray-400" title="too few to judge">*</span>
+                </td>
+                <td class="py-1 pr-3 text-right font-mono">{format_pct(t.hit_rate, false)}</td>
+                <td class="py-1 pr-3 text-right font-mono">{format_cents(t.staked_cents)}</td>
+                <td class={["py-1 pr-3 text-right font-mono", tone_class(t.net_cents)]}>
+                  {format_signed_cents(t.net_cents)}
+                </td>
+                <td class={["py-1 pr-3 text-right font-mono", tone_class(t.net_cents)]}>
+                  {format_pct(t.roi)}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p :if={Enum.any?(@perf_legs, &(&1.n < 10))} class="text-xs text-gray-400 mb-4">
+          * fewer than 10 entries -- too few for the ROI to mean much
         </p>
 
         <h3 class="text-sm font-semibold mb-1">Recent entries</h3>
-        <table class="w-full text-sm">
-          <thead>
-            <tr class="text-left border-b">
-              <th class="py-1 pr-3">Created</th>
-              <th class="py-1 pr-3">Sport</th>
-              <th class="py-1 pr-3">Legs</th>
-              <th class="py-1 pr-3">Bet</th>
-              <th class="py-1 pr-3">Won</th>
-              <th class="py-1 pr-3">Result</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr :for={e <- entries} class="border-b border-gray-100">
-              <td class="py-1 pr-3 text-gray-400">{e.created_at}</td>
-              <td class="py-1 pr-3 font-mono text-xs">{e.sport}</td>
-              <td class="py-1 pr-3">{e.parlay_count}</td>
-              <td class="py-1 pr-3 font-mono">{format_cents(e.amount_bet_cents)}</td>
-              <td class="py-1 pr-3 font-mono">{format_cents(e.amount_won_cents)}</td>
-              <td class="py-1 pr-3 capitalize">{e.result}</td>
-            </tr>
-          </tbody>
-        </table>
-        <p :if={entries == []} class="text-gray-400 italic">no entries rows yet</p>
+        <div class="overflow-x-auto mb-4">
+          <table class="w-full text-sm">
+            <thead>
+              <tr class="text-left border-b">
+                <th class="py-1 pr-3">Placed</th>
+                <th class="py-1 pr-3">Mode</th>
+                <th class="py-1 pr-3">Sport</th>
+                <th class="py-1 pr-3 text-right">Legs</th>
+                <th class="py-1 pr-3 text-right">Bet</th>
+                <th class="py-1 pr-3 text-right">Won</th>
+                <th class="py-1 pr-3 text-right">Profit</th>
+                <th class="py-1 pr-3">Result</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr :for={e <- @perf_entries} class="border-b border-gray-100">
+                <td class="py-1 pr-3 text-gray-500 whitespace-nowrap">{format_iso(e.created_at)}</td>
+                <td class="py-1 pr-3 text-xs">{e.game_mode}</td>
+                <td class="py-1 pr-3 font-mono text-xs">{e.sport}</td>
+                <td class="py-1 pr-3 text-right">{e.parlay_count}</td>
+                <td class="py-1 pr-3 text-right font-mono">{format_cents(e.amount_bet_cents)}</td>
+                <td class="py-1 pr-3 text-right font-mono">{format_cents(e.amount_won_cents)}</td>
+                <td class={["py-1 pr-3 text-right font-mono", tone_class(entry_profit(e))]}>
+                  {if entry_profit(e), do: format_signed_cents(entry_profit(e)), else: "-"}
+                </td>
+                <td class="py-1 pr-3"><.result_badge result={e.result} /></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p :if={@perf_entries == []} class="text-gray-400 italic">no entries rows yet</p>
+
+        <details class="mb-3">
+          <summary class="text-sm font-semibold cursor-pointer">Balance snapshots</summary>
+          <div class="overflow-x-auto">
+            <table class="w-full text-sm mt-2">
+              <thead>
+                <tr class="text-left border-b">
+                  <th class="py-1 pr-3">At</th>
+                  <th class="py-1 pr-3 text-right">Credit</th>
+                  <th class="py-1 pr-3 text-right">Withdrawable</th>
+                  <th class="py-1 pr-3 text-right">Deposited (lifetime)</th>
+                  <th class="py-1 pr-3 text-right">Won (lifetime)</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr :for={snap <- @perf_snapshots} class="border-b border-gray-100">
+                  <td class="py-1 pr-3 text-gray-500">{format_epoch(snap.ts)}</td>
+                  <td class="py-1 pr-3 text-right font-mono">{format_cents(snap.credit_cents)}</td>
+                  <td class="py-1 pr-3 text-right font-mono">
+                    {format_cents(snap.withdrawable_cents)}
+                  </td>
+                  <td class="py-1 pr-3 text-right font-mono">{format_cents(snap.deposited_cents)}</td>
+                  <td class="py-1 pr-3 text-right font-mono">{format_cents(snap.won_cents)}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p :if={@perf_snapshots == []} class="text-gray-400 italic">
+            no account_snapshots rows yet -- run `python -m prediction.pp_account`
+          </p>
+        </details>
+
+        <details>
+          <summary class="text-sm font-semibold cursor-pointer">
+            How these numbers are computed
+          </summary>
+          <div class="text-xs text-gray-600 space-y-2 mt-2">
+            <p>
+              Everything here is read straight from <code>data/board.db</code>
+              by <code>BoardLive.Performance</code>
+              (read-only). Profit, ROI and
+              record follow the same rules as <code>accountstore.pnl()</code>:
+              only settled entries count, and refunded/cancelled/void entries
+              are left out entirely -- their stake came back, so they are
+              neither wins nor losses. A "win" in the record is an entry that
+              returned more than its stake, so a partial win or cash-out above
+              stake counts and one below does not.
+            </p>
+            <p>
+              <strong>Live:</strong>
+              a deposit or withdrawal captured by the browser extension shows up
+              the moment <code>BoardLive.Relay.Store.record_transactions/3</code>
+              writes it, and anything written by another process (the daily
+              check, a manual <code>pp_account</code>
+              poll) shows up within a second, via <code>BoardLive.Performance.Watcher</code>.
+              Months use <code>strftime('%Y-%m', created_at)</code>, the same
+              boundary as <code>accountstore.months/0</code>.
+            </p>
+            <p>
+              Not ported: accountstore's per-entry payout ladders,
+              pick_protection and promo_tag handling -- see Docs for why that
+              stays Python.
+            </p>
+          </div>
+        </details>
       </div>
       <div :if={@tab == "coverage"}>
         <p class="text-xs text-gray-500 mb-3">
@@ -1181,8 +1375,7 @@ defmodule BoardLiveWeb.DashboardLive do
       <p>
         Two consequences of being a service rather than a scheduled task, both
         deliberate. It does NOT inherit your user environment: a Windows
-        service gets the system block, so
-        <code>PARLAY_API_KEY</code>
+        service gets the system block, so <code>PARLAY_API_KEY</code>
         and <code>SECRET_KEY_BASE</code>
         are baked into the service definition at install time. Installed the
         obvious way instead, it would start cleanly, serve both ports, and
@@ -1203,8 +1396,7 @@ defmodule BoardLiveWeb.DashboardLive do
         <strong>How "stalled" is decided, and why it stopped taking two
         hours.</strong>
         <code>BoardLive.Health.snapshot/0</code>
-        is the single place that decides, and it has two callers:
-        <code>/api/health</code>
+        is the single place that decides, and it has two callers: <code>/api/health</code>
         serves it (503 when every sport is silent) and the GenServer beside it
         reads it on a 60s timer. One function on purpose -- two copies of "what
         counts as healthy" drift, and then the dashboard and the alert disagree
@@ -1216,8 +1408,7 @@ defmodule BoardLiveWeb.DashboardLive do
         Tuesday legitimately produces none for hours, so it had to allow a
         two-hour grace before daring to call anything wrong. Frames are
         heartbeat-driven. The upstream sends one every 30 seconds whether or
-        not a game exists, which is why
-        <code>@silence_timeout_ms</code>
+        not a game exists, which is why <code>@silence_timeout_ms</code>
         is 75 seconds. Judging on frames instead of rows turns a two-hour maybe
         into a sub-minute certainty, and the archive check stays as the slower,
         independent second opinion.
@@ -1225,8 +1416,7 @@ defmodule BoardLiveWeb.DashboardLive do
       <p>
         <strong>The app reports; it never decides.</strong>
         Nothing in here pushes an alert, because a process cannot report its
-        own absence -- if this app is down so is
-        <code>/api/health</code>, and the ABSENCE of a reply is the signal.
+        own absence -- if this app is down so is <code>/api/health</code>, and the ABSENCE of a reply is the signal.
         <code>run/pulse.py</code>
         looks for exactly that absence every five minutes, because noticing it
         is the one thing this app structurally cannot do for itself.
@@ -1243,16 +1433,14 @@ defmodule BoardLiveWeb.DashboardLive do
         that lies in the reassuring direction. Because the arbiter is off-box,
         it is also the only signal here that survives the machine losing power,
         which is the one failure every other check on this list shares fate
-        with. Unset by default, and
-        <code>/api/health</code>
+        with. Unset by default, and <code>/api/health</code>
         reports <code>deadman_configured</code>
         so an unarmed switch cannot be mistaken for a quiet one.
       </p>
       <p>
         <strong>BoardLive.VmMonitor</strong>
         covers the failure none of the above sees: not a crash, but slow
-        degradation. It registers
-        <code>:erlang.system_monitor</code>
+        degradation. It registers <code>:erlang.system_monitor</code>
         for long GC pauses, oversized heaps and busy ports, and only LOGS them.
         Deliberately not alerts -- a long GC while indexing the board is normal,
         and paging on normal behaviour is how a signal gets muted. Its value is
@@ -1271,7 +1459,7 @@ defmodule BoardLiveWeb.DashboardLive do
         viewBox="0 0 820 700"
         class="w-full h-auto"
         role="img"
-        aria-label="Pipeline diagram: ParlayAPI and PrizePicks feed BoardLive.Matcher via board:ticks, which emits board:matched to the LiveView UI and BoardLive.Archive. The PrizePicks browser extension feeds BoardLive.Relay (live, real traffic, cut over 2026-09-14), which writes board.db and the account tables, minus identity resolution and a few entries columns; pickem_bridge.py is retired."
+        aria-label="Pipeline diagram: ParlayAPI and PrizePicks feed BoardLive.Matcher via board:ticks, which emits board:matched to the LiveView UI and BoardLive.Archive. The PrizePicks browser extension feeds BoardLive.Relay (live, real traffic, cut over 2026-09-14), which writes board.db and the account tables, minus identity resolution and a few entries columns; pickem_bridge.py is retired. The Performance tab also reads board.db's account tables, polled once a second by BoardLive.Performance.Watcher so writes from the daily Python reconciliation stream in too."
       >
         <defs>
           <marker
@@ -1330,7 +1518,7 @@ defmodule BoardLiveWeb.DashboardLive do
             "board:matched" (PubSub)
           </text>
           <%!-- UI + archive --%>
-          <rect x="60" y="570" width="330" height="66" rx="6" fill="#eef2ff" stroke="#a5b4fc" />
+          <rect x="60" y="570" width="330" height="80" rx="6" fill="#eef2ff" stroke="#a5b4fc" />
           <text x="225" y="592" text-anchor="middle" font-weight="bold">
             BoardLiveWeb.DashboardLive
           </text>
@@ -1339,6 +1527,9 @@ defmodule BoardLiveWeb.DashboardLive do
           </text>
           <text x="225" y="622" text-anchor="middle" font-size="10" fill="#6b7280">
             + Parlays/Control/History
+          </text>
+          <text x="225" y="638" text-anchor="middle" font-size="10" fill="#6b7280">
+            + Performance: board.db, Watcher polls 1s
           </text>
           <rect x="450" y="570" width="300" height="52" rx="6" fill="#fdf2f8" stroke="#f9a8d4" />
           <text x="600" y="592" text-anchor="middle" font-weight="bold">BoardLive.Archive</text>
@@ -1411,7 +1602,7 @@ defmodule BoardLiveWeb.DashboardLive do
           fill="none"
           marker-end="url(#arrow)"
         >
-          <path d="M600,622 L520,655" /> <path d="M600,622 L680,655" /> <path d="M520,655 L225,636" />
+          <path d="M600,622 L520,655" /> <path d="M600,622 L680,655" /> <path d="M520,655 L225,650" />
         </g>
       </svg>
 
@@ -1597,6 +1788,8 @@ defmodule BoardLiveWeb.DashboardLive do
             <td class="py-1 pr-3">
               This page -- every tab (Live Board, Matched Props,
               Recommendations, Performance, Control, History, Docs).
+              Performance reads board.db's account tables, refreshed by
+              BoardLive.Performance.Watcher -- not drawn as its own box.
             </td>
           </tr>
           <tr class="border-b border-gray-100">
@@ -1681,14 +1874,20 @@ defmodule BoardLiveWeb.DashboardLive do
           <tr class="border-b border-gray-100">
             <td class="py-1 pr-3">Performance</td>
             <td class="py-1 pr-3 text-green-600">
-              live (raw rows, plus real-time deposits/withdrawals)
+              live (profit/ROI/record, chart, by-month and by-entry-type
+              breakdowns, real-time deposits/withdrawals)
             </td>
             <td class="py-1 pr-3">
-              BoardLive.Performance reads data/board.db directly; deposits/
-              withdrawals by month are a real port of accountstore.py's
-              performance/1, updating live off BoardLive.Relay's capture.
-              pp_account.py's collection (DataDome-bound) and its full
-              P&amp;L math (payout ladders, ROI) both still stay Python.
+              BoardLive.Performance reads data/board.db directly. Profit,
+              ROI and record are an Elixir port of accountstore.py's pnl()
+              rules (settled entries only, voids excluded) and match it to
+              the cent; deposits/withdrawals by month port performance/1.
+              Updates live off BoardLive.Relay's capture and, via
+              BoardLive.Performance.Watcher, off any other writer. A daily
+              check (pp_account.py --daily, 09:00, or the tab's "Run check
+              now" button) reconciles the ledger against PrizePicks.
+              pp_account.py's collection (DataDome-bound) and the per-entry
+              payout ladder / pick_protection / promo_tag math stay Python.
               See below.
             </td>
           </tr>
@@ -1880,15 +2079,13 @@ defmodule BoardLiveWeb.DashboardLive do
         <strong>The directory convention was not enough, and the gap cost
         four days.</strong>
         Matching <code>date=/venue=</code>
-        got this into the right tree, but every Python reader in
-        <code>shared/eventlog.py</code>
+        got this into the right tree, but every Python reader in <code>shared/eventlog.py</code>
         looked for the literal basename <code>events.jsonl</code>, and this
         app writes <code>matched.jsonl</code>. So from Python the busiest
-        venue on the disk read as an EMPTY directory:
-        <code>venue_freshness</code>
+        venue on the disk read as an EMPTY directory: <code>venue_freshness</code>
         reported it infinitely old and <code>run/doctor.py</code>
-        rendered that as "unreadable". Three separate comments -- in
-        <code>install_tasks.ps1</code>, <code>run/doctor.py</code>
+        rendered that as "unreadable". Three separate comments -- in <code>install_tasks.ps1</code>,
+        <code>run/doctor.py</code>
         and <code>shared/eventlog.py</code>
         -- then concluded from the tooling's own silence that the durable
         log had no replacement at all, while it was quietly writing 284MB
@@ -1896,12 +2093,10 @@ defmodule BoardLiveWeb.DashboardLive do
         (<code>_FRESHNESS_STEMS</code>).
       </p>
       <p>
-        That fix is scoped to FRESHNESS on purpose.
-        <code>partitions()</code>/<code>replay()</code>
+        That fix is scoped to FRESHNESS on purpose. <code>partitions()</code>/<code>replay()</code>
         and <code>run/compact_events.py</code>
         still read <code>events.jsonl</code>
-        alone, because these rows carry a different schema (an ISO-8601
-        <code>at</code>, no <code>ingest_ts</code>, which is what replay
+        alone, because these rows carry a different schema (an ISO-8601 <code>at</code>, no <code>ingest_ts</code>, which is what replay
         orders by) and because this app's own Compactor already owns these
         files -- pointing the Python job at them too would put two
         compactors on one file. Reading "has anything arrived lately" needs
@@ -2062,8 +2257,22 @@ defmodule BoardLiveWeb.DashboardLive do
       </p>
 
       <h2 class="text-lg font-semibold">
-        Performance: raw rows, one real port, and a live update
+        Performance: profit in Elixir, collection in Python, and a live update
       </h2>
+      <p>
+        <strong>Profit, ROI, record, the cumulative-profit chart and the
+        by-entry-type table (added 2026-09-16)</strong>
+        are computed in Elixir by <code>BoardLive.Performance.profit_summary/1</code>, <code>profit_by_month/2</code>,
+        <code>profit_by_legs/1</code>
+        and <code>profit_curve/1</code>, all over one read
+        (<code>entry_rows/0</code>) so the tiles, chart and tables never
+        disagree. They follow <code>accountstore.pnl()</code>'s
+        rules exactly -- settled entries only, refunded/cancelled/void left
+        out because the stake came back (via <code>BoardLive.Relay.Results.void?/1</code>,
+        the Elixir port of <code>shared/results.py</code>) -- and on the real
+        board.db they matched it to the cent (net -$96.08, ROI -2.63%, 383
+        entries). The chart is server-rendered SVG with no JS dependency.
+      </p>
       <p>
         <code>BoardLive.Performance</code>
         reads <code>data/board.db</code>
@@ -2083,9 +2292,9 @@ defmodule BoardLiveWeb.DashboardLive do
         background process": it already IS a background process
         (a scheduled poll, decoupled from any interactive session) and
         still needs that browser regardless. Balance snapshots and recent
-        entries are the raw stored rows -- not accountstore.py's real
-        settlement math (payout ladders per entry, pick_protection/
-        promo_tag handling), which stays Python.
+        entries are the raw stored rows. accountstore.py's per-entry
+        settlement math (payout ladders, pick_protection/promo_tag
+        handling) is not ported and stays Python.
       </p>
       <p>
         <strong>Deposits &amp; withdrawals, by month (added 2026-09-15) is
@@ -2112,6 +2321,39 @@ defmodule BoardLiveWeb.DashboardLive do
         and this
         page is subscribed -- a real deposit or withdrawal updates the
         table the moment it's captured, no reload, no polling interval.
+      </p>
+      <p>
+        <strong>The daily check, and streaming from every writer (added
+        2026-09-16).</strong>
+        The live capture only sees ledger pages the browser happens to
+        fetch, and can store a withdrawal while it is still pending. So
+        <code>pp_account.py --daily</code>
+        (the <code>algo - account batch</code>
+        task, 09:00) no longer just re-writes this and last month's ledger:
+        <code>accountstore.reconcile_transactions</code>
+        compares each month PrizePicks returns against what's stored --
+        missing rows added, changed rows (kind/amount/status/created_at)
+        updated, rows stored but no longer listed reported and never
+        deleted -- then checks lifetime deposits from <code>/users/current</code>
+        against the ledger's sum and walks further back when the ledger
+        is short. The result lands in the <code>runs</code>
+        table (job <code>account_batch</code>, metrics key <code>reconcile</code>), which
+        <code>BoardLive.Performance.last_reconcile/0</code>
+        reads back into the tab's "Daily check" panel.
+        Its "Run check now" button calls <code>BoardLive.Performance.Reconcile</code>,
+        which runs <code>schtasks /run</code>
+        on that same task rather than
+        launching Python itself: this app is a LocalSystem service with no
+        desktop, and the check needs the headed, signed-in Chrome (so it
+        also needs the Windows user logged in). Because that Python
+        process writes board.db from outside this VM, no in-VM broadcast
+        can announce its corrections -- <code>BoardLive.Performance.Watcher</code>
+        polls <code>BoardLive.Performance.fingerprint/0</code>
+        (counts plus newest <code>ingest_ts</code>
+        per account table, and the newest run's status) once a
+        second and broadcasts <code>:performance_updated</code>
+        when it changes, so every section of the tab -- months, balance
+        snapshots, entries, the check's result -- refreshes on its own.
       </p>
 
       <h2 class="text-lg font-semibold">Found live: the old event log going stale</h2>
@@ -2448,7 +2690,24 @@ defmodule BoardLiveWeb.DashboardLive do
   # accumulates float representation error over a summed column -- display
   # divides back to dollars only at the very last step, for a human.
   defp format_cents(nil), do: "-"
-  defp format_cents(cents), do: "$#{:erlang.float_to_binary(cents / 100, decimals: 2)}"
+  defp format_cents(cents) when cents < 0, do: "−" <> format_cents(-cents)
+
+  # Thousands-separated: $3,646.75, not $3646.75. Integer math, so a
+  # cents value never picks up float rounding on its way to the page.
+  defp format_cents(cents) do
+    cents = round(cents)
+    dollars = div(cents, 100) |> Integer.to_string() |> group_thousands()
+    "$#{dollars}.#{cents |> rem(100) |> Integer.to_string() |> String.pad_leading(2, "0")}"
+  end
+
+  defp group_thousands(digits) do
+    digits
+    |> String.reverse()
+    |> String.graphemes()
+    |> Enum.chunk_every(3)
+    |> Enum.map_join(",", &Enum.join/1)
+    |> String.reverse()
+  end
 
   defp format_epoch(nil), do: "-"
 
@@ -2469,6 +2728,359 @@ defmodule BoardLiveWeb.DashboardLive do
   def format_bytes(n) when n >= 1_000_000, do: "#{Float.round(n / 1_000_000, 1)} MB"
   def format_bytes(n) when n >= 1_000, do: "#{Float.round(n / 1_000, 1)} KB"
   def format_bytes(n), do: "#{n} B"
+
+  # -- Performance tab pieces --
+
+  attr :label, :string, required: true
+  attr :value, :string, required: true
+  # Signed cents when the value is money that can go either way; colors the
+  # number green/red. nil keeps it neutral.
+  attr :tone, :any, default: nil
+  slot :inner_block
+
+  defp stat_tile(assigns) do
+    ~H"""
+    <div class="border rounded p-3">
+      <div class="text-xs text-gray-500">{@label}</div>
+      <div class={["text-2xl font-semibold font-mono", tone_class(@tone) || "text-gray-900"]}>
+        {@value}
+      </div>
+      <div class="text-xs text-gray-500 mt-1">{render_slot(@inner_block)}</div>
+    </div>
+    """
+  end
+
+  attr :result, :string, default: nil
+
+  defp result_badge(assigns) do
+    ~H"""
+    <span class={[
+      "px-1.5 py-0.5 rounded text-xs",
+      case BoardLive.Relay.Results.canonical(@result) do
+        r when r in ["won", "partial_win", "cashed_out"] -> "bg-green-50 text-green-700"
+        "lost" -> "bg-red-50 text-red-700"
+        r when r in ["refunded", "cancelled", "void"] -> "bg-gray-100 text-gray-600"
+        _ -> "bg-blue-50 text-blue-700"
+      end
+    ]}>
+      {String.replace(@result || "pending", "_", " ")}
+    </span>
+    """
+  end
+
+  attr :points, :list, required: true
+
+  # Cumulative profit, one point per settled entry. Server-rendered SVG --
+  # no JS dependency -- with a zero line, a few round-dollar gridlines, the
+  # final value labeled at the line's end, and a per-entry hover target
+  # (a transparent column carrying a <title>, wider than the 2px line).
+  defp profit_chart(assigns) do
+    assigns = assign(assigns, :geo, profit_chart_geometry(assigns.points))
+
+    ~H"""
+    <p :if={@points == []} class="text-gray-400 italic text-sm">no settled entries yet</p>
+    <div :if={@points != []} class="overflow-x-auto">
+      <svg
+        viewBox={"0 0 #{@geo.w} #{@geo.h}"}
+        class="w-full h-auto min-w-[560px]"
+        role="img"
+        aria-label={"Cumulative profit over #{length(@points)} settled entries, ending at #{format_signed_cents(List.last(@points).cum_cents)}"}
+      >
+        <g font-size="11" fill="#52514e">
+          <g :for={t <- @geo.ticks}>
+            <line
+              x1={@geo.left}
+              x2={@geo.w - @geo.right}
+              y1={t.y}
+              y2={t.y}
+              stroke={if t.cents == 0, do: "#9ca3af", else: "#eceae4"}
+              stroke-width="1"
+            />
+            <text x={@geo.left - 6} y={t.y + 4} text-anchor="end">{format_dollars(t.cents)}</text>
+          </g>
+          <text
+            :for={x <- @geo.x_labels}
+            x={x.x}
+            y={@geo.h - 6}
+            text-anchor={x.anchor}
+          >
+            {x.label}
+          </text>
+        </g>
+        <polyline
+          points={@geo.polyline}
+          fill="none"
+          stroke="#2a78d6"
+          stroke-width="2"
+          stroke-linejoin="round"
+          stroke-linecap="round"
+        />
+        <circle
+          cx={@geo.last.x}
+          cy={@geo.last.y}
+          r="4"
+          fill="#2a78d6"
+          stroke="#ffffff"
+          stroke-width="2"
+        />
+        <text
+          x={@geo.last.x - 8}
+          y={@geo.label_y}
+          text-anchor="end"
+          font-size="12"
+          font-weight="600"
+          fill="#0b0b0b"
+          stroke="#ffffff"
+          stroke-width="4"
+          paint-order="stroke"
+        >
+          {format_signed_cents(@geo.last.cum_cents)}
+        </text>
+        <g fill="transparent">
+          <rect
+            :for={p <- @geo.hits}
+            x={p.x}
+            y={@geo.top}
+            width={p.width}
+            height={@geo.h - @geo.top - @geo.bottom}
+          >
+            <title>
+              #{p.i} {format_iso(p.created_at)}: {format_signed_cents(p.net_cents)} (total {format_signed_cents(
+                p.cum_cents
+              )})
+            </title>
+          </rect>
+        </g>
+      </svg>
+    </div>
+    """
+  end
+
+  @doc false
+  # Public and pure so the chart's scaling is testable without rendering.
+  def profit_chart_geometry(points) do
+    {w, h, left, right, top, bottom} = {720, 220, 64, 16, 16, 24}
+    n = max(length(points), 1)
+    values = [0 | Enum.map(points, & &1.cum_cents)]
+    step = nice_step(Enum.max(values) - Enum.min(values))
+    lo = floor_to(Enum.min(values), step)
+    hi = ceil_to(Enum.max(values), step)
+    hi = if hi == lo, do: lo + step, else: hi
+    plot_w = w - left - right
+    plot_h = h - top - bottom
+    x_of = fn i -> left + if(n == 1, do: plot_w / 2, else: (i - 1) * plot_w / (n - 1)) end
+    y_of = fn c -> top + (hi - c) * plot_h / (hi - lo) end
+    col = plot_w / n
+
+    placed = Enum.map(points, &Map.merge(&1, %{x: x_of.(&1.i), y: y_of.(&1.cum_cents)}))
+    last = List.last(placed) || %{x: left, y: y_of.(0), cum_cents: 0}
+
+    %{
+      w: w,
+      h: h,
+      left: left,
+      right: right,
+      top: top,
+      bottom: bottom,
+      ticks: for(c <- lo..hi//step, do: %{cents: c, y: y_of.(c)}),
+      polyline:
+        Enum.map_join(placed, " ", &"#{Float.round(&1.x * 1.0, 1)},#{Float.round(&1.y * 1.0, 1)}"),
+      last: last,
+      # The end label sits on whichever side of the line has room: below
+      # the point when it is in the top half of the plot, above otherwise.
+      label_y: if(last.y < top + plot_h / 2, do: last.y + 20, else: last.y - 10),
+      hits: Enum.map(placed, &Map.merge(&1, %{x: &1.x - col / 2, width: col})),
+      x_labels:
+        case placed do
+          [] ->
+            []
+
+          [first | _] ->
+            last = List.last(placed)
+
+            [
+              %{x: left, label: format_date(first.created_at), anchor: "start"},
+              %{x: w - right, label: format_date(last.created_at), anchor: "end"}
+            ]
+        end
+    }
+  end
+
+  # A round gridline step giving roughly four bands: 1, 2 or 5 x 10^k
+  # dollars, in cents.
+  defp nice_step(range_cents) when range_cents <= 0, do: 100
+
+  defp nice_step(range_cents) do
+    raw = range_cents / 4
+    mag = :math.pow(10, :math.floor(:math.log10(raw)))
+
+    step =
+      Enum.find([1, 2, 5, 10], fn m -> m * mag >= raw end)
+      |> Kernel.*(mag)
+
+    max(round(step), 100)
+  end
+
+  defp floor_to(v, step), do: Integer.floor_div(v, step) * step
+  defp ceil_to(v, step), do: -Integer.floor_div(-v, step) * step
+
+  defp tone_class(nil), do: nil
+  defp tone_class(c) when c > 0, do: "text-green-700"
+  defp tone_class(c) when c < 0, do: "text-red-700"
+  defp tone_class(_), do: "text-gray-500"
+
+  @doc false
+  def format_signed_cents(nil), do: "-"
+  def format_signed_cents(0), do: "$0.00"
+  def format_signed_cents(c) when c > 0, do: "+" <> format_cents(c)
+  def format_signed_cents(c), do: "−" <> format_cents(-c)
+
+  # ROI and hit rate. signed? puts a + on positive ROI; a hit rate has no sign.
+  @doc false
+  def format_pct(v, signed? \\ true)
+  def format_pct(nil, _), do: "-"
+
+  def format_pct(v, signed?) do
+    pct = :erlang.float_to_binary(abs(v) * 100.0, decimals: 1) <> "%"
+
+    cond do
+      not signed? -> pct
+      v > 0 -> "+" <> pct
+      v < 0 -> "−" <> pct
+      true -> pct
+    end
+  end
+
+  defp format_dollars(cents) when cents < 0, do: "−$#{div(-cents, 100)}"
+  defp format_dollars(cents), do: "$#{div(cents, 100)}"
+
+  # "2026-09-15T21:01:07.415-04:00" -> "2026-09-15 21:01", in the time zone
+  # PrizePicks recorded it in (the bettor's local time), not converted.
+  defp format_iso(nil), do: "-"
+
+  defp format_iso(s) when is_binary(s) and byte_size(s) >= 16,
+    do: String.slice(s, 0, 10) <> " " <> String.slice(s, 11, 5)
+
+  defp format_iso(s), do: to_string(s)
+
+  defp format_date(nil), do: ""
+  defp format_date(s), do: String.slice(to_string(s), 0, 10)
+
+  # Profit on one entry, or nil when it isn't a counted bet yet (open) or
+  # never will be (void) -- the same split BoardLive.Performance uses.
+  defp entry_profit(%{result: result, settled: settled} = e) do
+    if settled == 1 and not BoardLive.Relay.Results.void?(result) do
+      (e.amount_won_cents || 0) - (e.amount_bet_cents || 0)
+    end
+  end
+
+  attr :run, :map, default: nil
+  attr :request, :map, default: nil
+
+  # The daily reconciliation's last result plus the button that starts one.
+  # See BoardLive.Performance.Reconcile and prediction/pp_account.py's
+  # _reconcile_lifetime for what each number means.
+  defp reconcile_panel(assigns) do
+    rec = assigns.run && assigns.run.metrics["reconcile"]
+
+    assigns =
+      assigns
+      |> assign(:rec, rec)
+      |> assign(:running, BoardLive.Performance.Reconcile.in_progress?(assigns.run))
+      |> assign(:gap, rec && rec["lifetime_deposits"])
+
+    ~H"""
+    <div class="border rounded p-3 mb-4 text-sm">
+      <div class="flex flex-wrap items-center gap-3 mb-1">
+        <h3 class="font-semibold">Daily check</h3>
+        <button
+          phx-click="run_reconcile"
+          disabled={@running}
+          class={[
+            "px-2 py-1 text-xs rounded border",
+            if(@running,
+              do: "text-gray-400 border-gray-200 cursor-not-allowed",
+              else: "border-blue-400 text-blue-700 hover:bg-blue-50"
+            )
+          ]}
+        >
+          {if @running, do: "Check running...", else: "Run check now"}
+        </button>
+      </div>
+      <p class="text-xs text-gray-500 mb-2">
+        Every day at 09:00 (<code>algo - account batch</code>, <code>pp_account --daily</code>)
+        re-fetches this and last month's ledger from PrizePicks, compares
+        it row by row against what's stored, fixes anything missing or
+        stale, and checks lifetime deposits against the account's own
+        total -- walking further back when they disagree. Rows stored but
+        absent from PrizePicks are reported, never deleted. The button starts
+        the same scheduled task; it needs the Windows user logged in, since
+        the fetch opens the signed-in Chrome.
+      </p>
+
+      <p :if={@request} class="text-xs mb-2">
+        <%= case @request.result do %>
+          <% {:ok, _} -> %>
+            <span class="text-blue-700">
+              Requested {format_epoch(@request.at)} -- the result shows here when the run finishes.
+            </span>
+          <% {:error, msg} -> %>
+            <span class="text-red-600">Could not start the check: {msg}</span>
+        <% end %>
+      </p>
+
+      <p :if={is_nil(@run)} class="text-gray-400 italic">no check has run yet</p>
+
+      <div :if={@run}>
+        <div class="mb-1">
+          Last run {format_epoch(@run.started_ts)}:
+          <span class={[
+            "font-semibold",
+            case @run.status do
+              "ok" -> "text-green-600"
+              "failed" -> "text-red-600"
+              _ -> "text-blue-700"
+            end
+          ]}>
+            {@run.status}
+          </span>
+          <span :if={@run.error} class="text-red-600 text-xs">-- {@run.error}</span>
+        </div>
+
+        <p :if={@run.status != "running" and is_nil(@rec)} class="text-gray-400 italic text-xs">
+          no reconciliation recorded for this run {if @run.metrics["fetch_failed"],
+            do: "(fetch failed: #{@run.metrics["fetch_failed"]})"}
+        </p>
+
+        <ul :if={@rec} class="text-xs space-y-0.5">
+          <li>
+            <span class={if @rec["ok"], do: "text-green-600", else: "text-amber-600"}>
+              {if @rec["ok"], do: "Ledger matches PrizePicks", else: "Needs attention"}
+            </span>
+            -- {@rec["months_checked"]} month(s) checked{if @rec["deep_walk"],
+              do: " (walked further back: lifetime deposits disagreed)"}
+          </li>
+          <li>
+            Corrected {@rec["corrected"]}: {@rec["missing"]} missing row(s) added, {@rec["changed"]} stale row(s) updated
+          </li>
+          <li :if={@rec["extra"] > 0} class="text-amber-600">
+            {@rec["extra"]} stored row(s) PrizePicks no longer lists (kept, not deleted)
+          </li>
+          <li :if={@rec["failed_months"] != []} class="text-red-600">
+            Could not fetch: {Enum.join(@rec["failed_months"], ", ")}
+          </li>
+          <li :if={@gap}>
+            Lifetime deposits: account {format_cents(@gap["account_cents"])},
+            ledger {format_cents(@gap["ledger_cents"])}
+            <span :if={(@gap["gap_cents"] || 0) > 0} class="text-amber-600">
+              -- ledger short by {format_cents(@gap["gap_cents"])}; PrizePicks' ledger does not serve that older history
+            </span>
+          </li>
+        </ul>
+      </div>
+    </div>
+    """
+  end
 
   defp tab_button(assigns) do
     ~H"""

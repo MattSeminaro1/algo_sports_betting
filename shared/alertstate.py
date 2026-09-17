@@ -52,6 +52,10 @@ db.register(_SCHEMA)
 COOLDOWN_S = {
     "live_feed_stalled": 30 * 60,
     "board_live_down": 15 * 60,
+    # The board moves once a day, so nagging hourly about a missed scrape says
+    # nothing new -- but it is losing the freshness every match depends on, so
+    # it should not go a whole day unmentioned either.
+    "board_stale": 4 * 3600,
     "credits_low": 24 * 3600,
     "identity_conflicts": 7 * 24 * 3600,
 }

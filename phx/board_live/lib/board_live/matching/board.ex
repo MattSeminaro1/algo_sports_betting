@@ -78,7 +78,7 @@ defmodule BoardLive.Board do
   @impl true
   def init(_init_arg) do
     :ets.new(__MODULE__, [:named_table, :public, :set, read_concurrency: true])
-    {:ok, %{loaded_players: 0}, {:continue, :load}}
+    {:ok, %{loaded_players: 0, data_age_s: nil}, {:continue, :load}}
   end
 
   @impl true
@@ -97,6 +97,9 @@ defmodule BoardLive.Board do
   @impl true
   def handle_call(:row_count, _from, state), do: {:reply, state.loaded_players, state}
 
+  def handle_call(:stats, _from, state),
+    do: {:reply, %{players: state.loaded_players, data_age_s: state.data_age_s}, state}
+
   defp schedule_reload, do: Process.send_after(self(), :reload, @reload_interval_ms)
 
   defp reload(state) do
@@ -110,7 +113,44 @@ defmodule BoardLive.Board do
       Logger.info("BoardLive.Board: indexed #{map_size(index)} players from the board")
     end
 
-    %{state | loaded_players: map_size(index)}
+    %{state | loaded_players: map_size(index), data_age_s: data_age_s()}
+  end
+
+  @doc """
+  How old the BOARD ITSELF is, in seconds -- not how long since we reloaded it.
+
+  The distinction is the entire point. This process re-reads its source every
+  five minutes, so "last reload" is always under five minutes and is therefore
+  worthless as a freshness signal: it would read healthy while re-reading a
+  file nothing had written for a week. What matters is when the DATA was last
+  written, which for board.db is the newest `updated` its own writers stamped.
+
+  Worth watching because the board is the half of the match that does NOT
+  stream. ParlaySocket delivers book quotes continuously, but the PrizePicks
+  side moves only when the 17:00 scrape runs (or when the browser extension is
+  live, which it currently is not). So the plausible failure here is not a
+  crash -- it is the scrape quietly stopping while everything else looks
+  perfect, and every match after that pairing a fresh book price against a
+  progressively older DFS line.
+  """
+  def stats, do: GenServer.call(__MODULE__, :stats)
+
+  defp data_age_s do
+    case Sqlite.query(db_path(), "SELECT MAX(updated) AS updated FROM board", [], [:updated]) do
+      [%{updated: ts}] when is_number(ts) and ts > 0 ->
+        max(System.system_time(:second) - trunc(ts), 0)
+
+      _ ->
+        # board.db unreadable or empty: fall back to the jsonl the scrape also
+        # writes, since that is what load_index/0 would have used anyway.
+        case File.stat(board_path(), time: :posix) do
+          {:ok, %{mtime: m}} -> max(System.system_time(:second) - m, 0)
+          _ -> nil
+        end
+    end
+  rescue
+    # A freshness reading must never be the thing that stops the board loading.
+    _ -> nil
   end
 
   defp repo_root, do: Application.get_env(:board_live, :repo_root, ".")

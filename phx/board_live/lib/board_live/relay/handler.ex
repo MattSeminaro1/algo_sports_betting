@@ -33,7 +33,7 @@ defmodule BoardLive.Relay.Handler do
 
   require Logger
 
-  alias BoardLive.Relay.{BoardProjections, Store, Transactions}
+  alias BoardLive.Relay.{BoardProjections, PushFrame, Store, Transactions}
 
   @api_hosts ~w(api.prizepicks.com api.prizepicks.net prizepicks.com/api)
   @account_url "/users/current"
@@ -58,6 +58,7 @@ defmodule BoardLive.Relay.Handler do
       state
       |> maybe_handle_slip(frame, kind)
       |> maybe_handle_heartbeat(frame, kind)
+      |> maybe_handle_ws(frame, kind)
       |> maybe_handle_api(frame)
       |> capture(frame)
 
@@ -145,6 +146,39 @@ defmodule BoardLive.Relay.Handler do
   end
 
   defp maybe_handle_heartbeat(state, _frame, _kind), do: state
+
+  # -- websocket deltas: the other half of how the board stays current --
+  #
+  # maybe_handle_api/2 below routes on frame["url"], which ws_recv frames do
+  # not have -- so until 2026-09-16 every websocket push fell through to
+  # capture/2 and was written to disk and otherwise ignored. That is why a
+  # single open tab only ever refreshed the ONE league the page had fetched
+  # /projections for, while the socket was pushing deltas for fourteen.
+  #
+  # See BoardLive.Relay.PushFrame for the envelope and, more importantly, for
+  # what a delta does NOT contain.
+  defp maybe_handle_ws(state, frame, "ws_recv") do
+    case PushFrame.line_change(Map.get(frame, "data")) do
+      nil ->
+        state
+
+      %{id: id, line: line, status: status} ->
+        case Store.touch_board_line(board_db_path(), id, line, status) do
+          n when n > 0 -> BoardLive.Relay.Stats.ws_line_applied()
+          _ -> BoardLive.Relay.Stats.ws_line_unknown()
+        end
+
+        state
+    end
+  rescue
+    # One malformed push must not kill a socket carrying tens of thousands of
+    # them per session.
+    e ->
+      Logger.warning("BoardLive.Relay: ws delta failed (#{Exception.message(e)})")
+      state
+  end
+
+  defp maybe_handle_ws(state, _frame, _kind), do: state
 
   # -- API frame recognition + board/account writes --
   #

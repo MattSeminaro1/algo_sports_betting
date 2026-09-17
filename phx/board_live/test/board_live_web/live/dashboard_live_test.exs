@@ -132,13 +132,19 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     # empty-state message would have (same standard BoardLive.BoardTest
     # holds its own real-data test to).
     refute html =~ "no entries rows yet"
-    # Deposits & withdrawals, by month -- real board.db, verified live
-    # while this test was written: September 2026 shows a real NEGATIVE
-    # net (withdrew more than deposited), so this also exercises the
-    # negative-number display path, not just a happy-path positive month.
-    assert html =~ "Deposits &amp; withdrawals, by month"
+    # By month (profit merged with deposits/withdrawals) -- real board.db.
+    assert html =~ "By month: profit, deposits &amp; withdrawals"
     assert html =~ "September 2026"
-    refute html =~ "no transactions rows yet"
+    refute html =~ "no entries or transactions rows yet"
+    # Headline tiles, the chart, and the entry-type breakdown all rendered
+    # off real rows rather than their empty states.
+    assert html =~ "Profit"
+    assert html =~ "ROI"
+    assert html =~ "Cumulative profit"
+    refute html =~ "no settled entries yet"
+    assert html =~ "<polyline"
+    assert html =~ "By entry type"
+    assert html =~ "prizepools"
   end
 
   test "the Performance tab updates live on :transactions_updated, no reload", %{conn: conn} do
@@ -159,8 +165,27 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     )
 
     html = render(view)
-    assert html =~ "Deposits &amp; withdrawals, by month"
+    assert html =~ "By month: profit, deposits &amp; withdrawals"
     assert html =~ "September 2026"
+  end
+
+  test "the Performance tab re-reads on :performance_updated from the Watcher", %{conn: conn} do
+    {:ok, view, _html} = live(conn, "/")
+    view |> element("button", "Performance") |> render_click()
+
+    # What BoardLive.Performance.Watcher sends when an OUTSIDE writer (the
+    # daily Python reconciliation) changes board.db -- pushed directly, same
+    # reasoning as the :transactions_updated test above.
+    Phoenix.PubSub.broadcast(
+      BoardLive.PubSub,
+      BoardLive.Performance.topic(),
+      :performance_updated
+    )
+
+    html = render(view)
+    assert html =~ "Daily check"
+    assert html =~ "September 2026"
+    refute html =~ "no entries rows yet"
   end
 
   test "a broadcast match updates Matched Props and Recommendations", %{conn: conn} do
@@ -599,7 +624,15 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     assert html =~ "Reads BoardLive.Archive&#39;s output back on demand"
     assert html =~ "Possible parlays: real payout math, not real correlation"
     assert html =~ "BoardLive.ParlayBuilder"
-    assert html =~ "Performance: raw rows, one real port, and a live update"
+    assert html =~ "Performance: profit in Elixir, collection in Python, and a live update"
+    assert html =~ "BoardLive.Performance.profit_summary/1"
+    # Daily reconciliation + Watcher (2026-09-16) -- prose AND diagram, the
+    # two representations CLAUDE.md warns drift independently.
+    assert html =~ "The daily check, and streaming from every writer"
+    assert html =~ "accountstore.reconcile_transactions"
+    assert html =~ "BoardLive.Performance.Reconcile"
+    assert html =~ "+ Performance: board.db, Watcher polls 1s"
+    assert html =~ "polled once a second by BoardLive.Performance.Watcher"
     # Deposits/withdrawals real-time port (2026-09-15) -- regression guard
     # for the same class of drift the earlier entry_legs/transactions
     # write-up got wrong twice before being corrected.

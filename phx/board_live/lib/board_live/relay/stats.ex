@@ -21,6 +21,13 @@ defmodule BoardLive.Relay.Stats do
       api_frames: 0,
       slips: 0,
       heartbeats: 0,
+      # Websocket line deltas: applied vs dropped-as-unknown. Both are kept
+      # because their RATIO is the interesting number -- a delta for an id the
+      # catalogue has never seen is normal (the stream pushes projections
+      # created since the last scrape), and that miss rate is the actual
+      # ceiling on how fresh the stream alone can keep the board.
+      ws_lines_applied: 0,
+      ws_lines_unknown: 0,
       capture_bytes: 0,
       by_kind: %{}
     }
@@ -46,6 +53,10 @@ defmodule BoardLive.Relay.Stats do
   def slip_received, do: bump(:slip)
   @doc false
   def heartbeat_received, do: bump(:heartbeat)
+  @doc false
+  def ws_line_applied, do: bump(:ws_line_applied)
+  @doc false
+  def ws_line_unknown, do: bump(:ws_line_unknown)
   @doc false
   def capture_bytes_written(n), do: bump({:capture_bytes, n})
 
@@ -83,6 +94,12 @@ defmodule BoardLive.Relay.Stats do
 
   def handle_cast({:bump, :heartbeat}, state),
     do: {:noreply, %{state | heartbeats: state.heartbeats + 1}}
+
+  def handle_cast({:bump, :ws_line_applied}, state),
+    do: {:noreply, %{state | ws_lines_applied: state.ws_lines_applied + 1}}
+
+  def handle_cast({:bump, :ws_line_unknown}, state),
+    do: {:noreply, %{state | ws_lines_unknown: state.ws_lines_unknown + 1}}
 
   def handle_cast({:bump, {:capture_bytes, n}}, state) do
     {:noreply, %{state | capture_bytes: state.capture_bytes + n}}

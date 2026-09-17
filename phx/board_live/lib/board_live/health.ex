@@ -57,14 +57,62 @@ defmodule BoardLive.Health do
   def snapshot do
     sports = Enum.map(ParlaySupervisor.sports(), &sport_health/1)
     streaming = Enum.filter(sports, & &1.streaming?)
+    board = board_health()
+
+    # BOARD AGE IS REPORTED, BUT DOES NOT SET THE STATUS. Both halves of a
+    # match are visible here now -- the book feed and the PrizePicks line it
+    # joins to -- because the board half does not stream and could go stale
+    # while frames kept arriving.
+    #
+    # It deliberately does not flip the status, and that is not timidity. Board
+    # staleness is a 26-HOUR condition: the board moves once a day, so there is
+    # nothing a five-minute loop can usefully do about it that a daily check
+    # cannot. run.watchdog's own check_board already owns that alert, under the
+    # issue id `board_stale`, reading board_latest.jsonl's mtime.
+    #
+    # Raising it here too would mean two jobs judging one condition from two
+    # different sources -- this reads board.db's MAX(updated), that reads a
+    # file mtime -- on two different cadences. The moment they disagreed, the
+    # fast job would raise the alert and the daily job would clear it, forever.
+    # One condition, one owner; this one just makes the number visible.
+    status = if streaming == [], do: :stalled, else: :ok
 
     %{
-      status: if(streaming == [], do: :stalled, else: :ok),
+      status: status,
       sports: sports,
       sports_streaming: length(streaming),
       sports_total: length(sports),
-      stale_frame_ms: @stale_frame_ms
+      stale_frame_ms: @stale_frame_ms,
+      board: board
     }
+  end
+
+  # 26 HOURS, matching run.watchdog's own BOARD_MAX_H rather than inventing a
+  # second opinion. The board is rewritten once a day at 17:00, so anything
+  # under ~24h is simply the normal trough between scrapes; past 26h a run has
+  # been missed. Two checks disagreeing about when a board is stale is how you
+  # get a dashboard and an alert that contradict each other.
+  @board_stale_s 26 * 3600
+
+  defp board_health do
+    stats = BoardLive.Board.stats()
+    age = stats.data_age_s
+
+    %{
+      players: stats.players,
+      # Age of the DATA, not of the last reload -- Board re-reads every five
+      # minutes, so "last reload" would always look fresh even if nothing had
+      # written the board for a week.
+      age_s: age,
+      # nil means the age could not be read at all, which is its own kind of
+      # broken and must not read as healthy.
+      stale?: is_nil(age) or age > @board_stale_s,
+      stale_after_s: @board_stale_s
+    }
+  catch
+    # Board is a GenServer.call; if it is wedged this must still answer.
+    :exit, _ ->
+      %{players: nil, age_s: nil, stale?: true, stale_after_s: @board_stale_s}
   end
 
   defp sport_health(sport) do

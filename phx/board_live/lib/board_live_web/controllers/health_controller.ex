@@ -25,6 +25,7 @@ defmodule BoardLiveWeb.HealthController do
       sports_streaming: snap.sports_streaming,
       sports_total: snap.sports_total,
       stale_frame_ms: snap.stale_frame_ms,
+      board: snap.board,
       archive_rows_this_run: archive_rows(),
       # So a reader can tell whether layer 4 is actually armed, without
       # guessing from the absence of alerts.

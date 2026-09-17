@@ -28,6 +28,16 @@ config :board_live, :start_archive, false
 # reassuring direction. snapshot/0 stays fully testable; only the pinger stops.
 config :board_live, :start_health_monitor, false
 
+# BoardLive.Performance.Watcher polls the real data/board.db every second;
+# tests start their own against a scratch database instead.
+config :board_live, :start_performance_watcher, false
+
+# The Performance tab's "Run check now" button starts a real Task Scheduler
+# job that opens a headed Chrome against the real PrizePicks account. Tests
+# that click it install a fake runner; this is the backstop for one that
+# forgets -- a task name that cannot exist, so schtasks fails harmlessly.
+config :board_live, :reconcile_task, "board_live test -- no such task"
+
 # Print only warnings and errors during test
 config :logger, level: :warning
 
