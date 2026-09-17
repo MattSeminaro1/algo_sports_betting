@@ -424,27 +424,41 @@ def test_the_newest_partition_is_chosen_by_DATE_not_mtime(tmp_path):
 
 # ------------------------------------------------- cadence, not one threshold
 
-def test_a_poll_is_not_judged_as_a_stream(events, tmp_path):
-    """nws writes one ~2s pass every 30 minutes, measured over 343 passes.
+@pytest.fixture()
+def poll_feed(monkeypatch):
+    """A DECLARED 30-minute poll venue.
+
+    These tests used the real nws venue until 2026-09-16, when the weather
+    logger that wrote it was removed. Same approach as `dormant` below: pin
+    the behaviour against a venue declared here, not a real feed.
+    """
+    monkeypatch.setitem(eventlog.VENUE_CADENCE, "poll_feed",
+                        {"driver": "poll", "every_s": 1800.0,
+                         "supervised": True})
+    return "poll_feed"
+
+
+def test_a_poll_is_not_judged_as_a_stream(events, tmp_path, poll_feed):
+    """A poll writes one short pass every 30 minutes.
 
     Twenty-five minutes of silence is that venue working exactly as designed.
     Under a stream's expectation it reads as dead.
     """
-    events("nws", event_age_h=25 / 60, mtime_age_h=25 / 60)
+    events(poll_feed, event_age_h=25 / 60, mtime_age_h=25 / 60)
     v = eventlog.venue_freshness(tmp_path)[0]
     assert v["driver"] == "poll"
     assert v["expected_every_s"] == 1800.0
     assert v["late"] is False
 
 
-def test_a_poll_that_missed_two_intervals_is_late(events, tmp_path):
-    events("nws", event_age_h=1.2, mtime_age_h=1.2)
+def test_a_poll_that_missed_two_intervals_is_late(events, tmp_path, poll_feed):
+    events(poll_feed, event_age_h=1.2, mtime_age_h=1.2)
     assert eventlog.venue_freshness(tmp_path)[0]["late"] is True
 
 
-def test_one_missed_pass_is_not_late(events, tmp_path):
+def test_one_missed_pass_is_not_late(events, tmp_path, poll_feed):
     """The scheduler retries on its own; alerting on a single miss is noise."""
-    events("nws", event_age_h=0.7, mtime_age_h=0.7)
+    events(poll_feed, event_age_h=0.7, mtime_age_h=0.7)
     assert eventlog.venue_freshness(tmp_path)[0]["late"] is False
 
 
@@ -582,14 +596,15 @@ def test_stream_series_are_sampled_per_venue(log, tmp_path, monkeypatch):
 
 def test_the_expected_interval_is_sampled_for_supervised_venues(log, tmp_path,
                                                                 monkeypatch,
-                                                                dormant):
+                                                                dormant,
+                                                                poll_feed):
     """So a panel can show age against what THAT venue is meant to do."""
-    log("nws", 0.01)
+    log(poll_feed, 0.01)
     log(dormant, 66.0)
     monkeypatch.setattr(eventlog, "EVENTS_DIR", tmp_path)
 
     out = metrics.sample_all()
-    assert out["stream_expect_h.nws"] == pytest.approx(0.5)
+    assert out[f"stream_expect_h.{poll_feed}"] == pytest.approx(0.5)
     # Absent, not zero: an unsupervised venue has no expectation, and a 0
     # would render as "expected every 0h", i.e. late always.
     assert f"stream_expect_h.{dormant}" not in out

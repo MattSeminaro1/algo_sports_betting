@@ -219,13 +219,11 @@ function render(d){
     <div class="qrow" style="margin-top:14px">
       <a class="qbtn go" href="${esc(d.dashboards_url||'#')}" target="_blank"
          rel="noopener">Trends in Grafana &rarr;</a>
-      <a class="qbtn" href="${esc(d.explore_url||'#')}" target="_blank"
-         rel="noopener">Explore in Datasette &rarr;</a>
     </div>`,
     `host ${esc(d.host||"?")}. This page is a SNAPSHOT; Grafana is the same `
     + `data over time, which is what shows a number that quietly stopped `
-    + `moving. Both are separate services published on this hostname at `
-    + `<code>/grafana</code> and <code>/explore</code>. Not running? `
+    + `moving. It is a separate service published on this hostname at `
+    + `<code>/grafana</code>. Not running? `
     + `<code>Start-ScheduledTask -TaskName 'algo - dashboards'</code>`);
 
   root.innerHTML = h;

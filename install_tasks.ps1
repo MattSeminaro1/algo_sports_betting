@@ -61,13 +61,6 @@ $Tasks = @(
   @{ Name = "algo - agent daemon"
      Args = "-m run.agent_daemon"
      Desc = "Runs instructions sent from the phone, commits and pushes" },
-  # Datasette over the archive. Replaced a hand-rolled /analytics page that did
-  # a worse job of the same thing. Binds to localhost -- Datasette ships no
-  # authentication, so reach it the way the rest of this box is reached:
-  #   tailscale serve --bg --https=8443 http://127.0.0.1:8790
-  @{ Name = "algo - explore"
-     Args = "-m run.explore"
-     Desc = "Datasette on 8790: browse, facet, query and export the archive" },
   # Grafana on 3000, reading board.db directly through
   # frser-sqlite-datasource. Portable build in .tools/ -- no admin, no Windows
   # service. Dashboards are provisioned from deploy/grafana/, so they live in

@@ -435,7 +435,7 @@
       "id": 10,
       "type": "row",
       "title": "COLLECTORS — each on its own cadence. LATENESS is the failure",
-      "description": "A collector writes NO row to `runs`, which is why it can never appear in the jobs table above -- it does not finish, so 'last run' is meaningless. What says it is alive is the age of what it WRITES. Judged against ITS OWN interval, because these are not the same kind of thing: nws and kalshi_weather are 30-minute POLLS driven by the 'Kalshi Weather Logger' scheduled task (343 passes, median gap 30.0 min), while parlayapi is a real WebSocket that nothing schedules and that has run once, by hand, ever. One threshold for all three called a healthy poll dead and would have called a dead socket healthy for an hour.",
+      "description": "A collector writes NO row to `runs`, which is why it can never appear in the jobs table above -- it does not finish, so 'last run' is meaningless. What says it is alive is the age of what it WRITES. Judged against ITS OWN interval, because these are not the same kind of thing: a poll is judged by its schedule, a WebSocket (board_live) by the silence a live collector should never reach, and an unsupervised venue (parlayapi) not at all. One threshold for every kind called a healthy poll dead and would have called a dead socket healthy for an hour.",
       "gridPos": {
         "h": 1,
         "w": 24,
@@ -449,7 +449,7 @@
       "id": 11,
       "type": "stat",
       "title": "Collectors late",
-      "description": "SUPERVISED venues past twice their own interval. Zero is healthy. Counts lateness rather than liveness because parlayapi is unsupervised and permanently quiet: against a 'live' count this panel would sit at 2-of-3 forever, and a panel that is never green is one you stop reading. An earlier version measured `quotes` and called it the stream heartbeat -- but quotes come from an on-demand odds fetch in the UI, not from any collector, so that panel read 17 hours stale while kalshi_weather and nws were writing every few seconds.",
+      "description": "SUPERVISED venues past twice their own interval. Zero is healthy. Counts lateness rather than liveness because parlayapi is unsupervised and permanently quiet: against a 'live' count this panel would sit at 2-of-3 forever, and a panel that is never green is one you stop reading. An earlier version measured `quotes` and called it the stream heartbeat -- but quotes come from an on-demand odds fetch in the UI, not from any collector, so that panel read 17 hours stale while other venues were writing every few seconds.",
       "gridPos": {
         "h": 4,
         "w": 6,

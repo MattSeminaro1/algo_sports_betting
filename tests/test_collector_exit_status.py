@@ -33,7 +33,6 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 ENTRY_POINTS = [
     ("prediction/parlay_ws.py", "_main"),
-    ("prediction/kalshi_ws.py", "_main"),
 ]
 
 

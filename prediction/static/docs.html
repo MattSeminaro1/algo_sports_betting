@@ -44,13 +44,12 @@
 
 <div class="card" id="what">
 <h2>What this is</h2>
-<p>Three capabilities, one shared brain. Every one reduces to the same question
+<p>Two capabilities, one shared brain. Every one reduces to the same question
 &mdash; <em>what is this actually worth, and what is the market charging?</em>
 &mdash; so the probability machinery is shared and only the venue differs.</p>
 <ol>
   <li><strong>PrizePicks pick'em batches</strong> &mdash; live and the focus of this UI.</li>
   <li><strong>Kalshi</strong> prediction markets &mdash; price client built.</li>
-  <li><strong>DKEx / sportsbook exchange</strong> &mdash; in progress.</li>
 </ol>
 <p>Capability 1's pipeline: <strong>scrape the PrizePicks board</strong> &rarr;
 <strong>match each line to sharp sportsbook props and devig</strong> &rarr;
@@ -133,7 +132,7 @@ healthy one in a run log. This panel reads the <code>quotes</code> table (the
 UI's own live-pricing feed, which only runs while a slip is on screen). It is
 <em>not</em> the archival collector &mdash; that one runs continuously into the
 event log and is checked by <code>run.doctor</code> instead.</p>
-<p>The page links to Datasette and Grafana using whatever hostname you reached
+<p>The page links to Grafana using whatever hostname you reached
 it on.</p>
 
 <h3>Ops</h3>
@@ -142,14 +141,6 @@ it on.</p>
 UI rather than over ntfy because a public topic cannot authenticate the
 sender, and free text with commit access needs a token behind it. Also restarts
 the agent daemon.</p>
-
-<h3>Explore &mdash; Datasette <span class="note">(separate app, port 8790)</span></h3>
-<p>Point-and-click over <code>board.db</code>: facet by tier, league or date,
-filter without SQL, permalink any query, export CSV/JSON. Every canned analysis
-from <code>run.query --examples</code> is there under <strong>Queries</strong>.
-<strong>Query the views, not the raw tables</strong> &mdash; <code>v_graded_legs</code>
-has the lookahead guard built in; a hand-written <code>board JOIN outcomes</code>
-silently includes lines priced during the game and inflates every number.</p>
 
 <h3>Grafana <span class="note">(separate app, port 3000)</span></h3>
 <p>The same data <em>over time</em>. Health is a snapshot; Grafana is the shape.
@@ -176,10 +167,9 @@ betting record, model quality.</p>
 <tr><td>17:10</td><td><strong>snapshot lines</strong></td><td>the book consensus, frozen. <strong>Must run pre-game</strong></td></tr>
 <tr><td>18:30</td><td>watchdog</td><td>alerts when the batch, settlement or account polling goes quiet</td></tr>
 </table></div>
-<p>Always-on services: the <strong>bridge</strong> (slip capture),
-<strong>UI</strong>, <strong>agent daemon</strong> (runs Ops instructions),
-<strong>stream collector</strong> (every quote into the event log),
-<strong>Datasette</strong>, <strong>Grafana</strong>.</p>
+<p>Always-on services: <strong>board_live</strong> (Elixir: slip capture,
+live matching, event log), <strong>UI</strong>, <strong>agent daemon</strong>
+(runs Ops instructions), <strong>Grafana</strong>.</p>
 <p><strong>The order is not stylistic.</strong> A board row scraped before
 <code>sync_games</code> stores with a null game and grades to nothing until a
 later scrape links it. <code>snapshot_lines</code> after first pitch stores
@@ -369,21 +359,18 @@ other way round.</p>
 <h2>Where things run</h2>
 <div class="wrap"><table>
 <tr><th>Port</th><th>Service</th><th>Task</th></tr>
-<tr><td>8788</td><td>slip-capture bridge</td><td>algo - bridge</td></tr>
+<tr><td>4000 / 8788</td><td>board_live (Elixir UI + slip-capture relay)</td><td>board_live_board_live service</td></tr>
 <tr><td>8789</td><td>this UI</td><td>algo - ui</td></tr>
-<tr><td>8790</td><td>Datasette</td><td>algo - explore</td></tr>
 <tr><td>3000</td><td>Grafana</td><td>algo - dashboards</td></tr>
 <tr><td>&mdash;</td><td>agent daemon (Ops)</td><td>algo - agent daemon</td></tr>
-<tr><td>&mdash;</td><td>stream collector</td><td>algo - stream</td></tr>
 </table></div>
 <p>All bound to loopback. From a phone, one hostname and one certificate via
 <code>tailscale serve</code>:</p>
 <span class="f">https://&lt;box&gt;.ts.net/           the UI
-https://&lt;box&gt;.ts.net/explore    Datasette
 https://&lt;box&gt;.ts.net/grafana    Grafana</span>
 <p>The UI runs with <code>--auth</code>: even on loopback a device must pair
-once with a token (open <code>/pair</code> on the box for the QR). Datasette and
-Grafana ship no auth of their own &mdash; the tailnet <em>is</em> the boundary.</p>
+once with a token (open <code>/pair</code> on the box for the QR). Grafana
+ships no auth of its own &mdash; the tailnet <em>is</em> the boundary.</p>
 <p><strong>No password exists anywhere in this project.</strong> The scraper
 reuses a Chrome profile you signed into once; the profile is the credential.
 Never put a PrizePicks password in a config file.</p>

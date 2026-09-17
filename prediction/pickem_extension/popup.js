@@ -8,8 +8,8 @@ function render(s) {
 
   if (!s) {
     state.textContent = "no capture yet";
-    hint.innerHTML = "Open a PrizePicks page with the bridge " +
-                     "running:<br><code>python -m prediction.pickem_bridge</code>";
+    hint.innerHTML = "Open a PrizePicks page with the board_live " +
+                     "service running (phx/board_live, port 8788)";
     return;
   }
 
@@ -20,8 +20,8 @@ function render(s) {
   }
 
   if (!s.connected) {
-    hint.innerHTML = "Start the bridge:<br>" +
-                     "<code>python -m prediction.pickem_bridge</code>";
+    hint.innerHTML = "Start the relay:<br>" +
+                     "<code>Start-Service board_live_board_live</code>";
   } else if (!s.sent) {
     // Connected but silent is the genuinely interesting failure: it means the
     // page delivers prices some way the hook does not cover.

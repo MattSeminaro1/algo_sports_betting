@@ -235,8 +235,7 @@ A line sitting still therefore never arrives — which is why a DraftKings line
 was visible in the app while absent from the stream.
 
 Each sport is seeded once from a REST pull (3 credits per book) and the stream
-keeps it current for free thereafter. This is the same shape `prediction/book.py`
-uses for Kalshi order books.
+keeps it current for free thereafter.
 
 ### Live quotes never silently fall back
 

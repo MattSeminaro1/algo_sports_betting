@@ -118,7 +118,7 @@ trusts, and the cookies ride along. Never put the password in a config file.
 .\.venv\Scripts\python -m run.doctor
 ```
 
-Thirteen checks. Expect `All checks passed` except scheduled tasks, which the
+Expect `All checks passed` except scheduled tasks, which the
 next step fixes. Anything marked **FAIL** must be fixed before continuing —
 each one prints its own fix line.
 
@@ -131,12 +131,18 @@ each one prints its own fix line.
 It verifies against Task Scheduler afterwards rather than trusting its own
 output — six tasks once printed "registered" without existing.
 
-Expect **10 of 10**. Then start the always-on services without logging out:
+Expect every task in `install_tasks.ps1` to verify. Then start the always-on services without logging out:
 
 ```powershell
-Start-ScheduledTask -TaskName 'algo - bridge'
 Start-ScheduledTask -TaskName 'algo - ui'
 Start-ScheduledTask -TaskName 'algo - agent daemon'
+```
+
+The Elixir app (phx/board_live: the UI plus the extension's capture relay
+on 8788) is a Windows service, installed separately:
+
+```powershell
+.\deploy\board_live_service.ps1   # elevated
 ```
 
 ### 9. Prove the pipeline end to end

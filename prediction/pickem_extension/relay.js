@@ -86,7 +86,7 @@
     sock.addEventListener("error", () => {
       if (!connected) {
         console.warn("[pickem-capture] cannot reach bridge at " + BRIDGE +
-                     " -- is `python -m prediction.pickem_bridge` running?");
+                     " -- is the board_live service (phx/board_live) running?");
       }
     });
   }

@@ -70,7 +70,7 @@ def check_python() -> Check:
 # goes through curl_cffi.requests, which impersonates a browser's TLS
 # fingerprint -- the plain library would be refused by the same bot protection
 # the scraper exists to get past.
-RUNTIME_MODULES = ["playwright", "curl_cffi", "websockets", "cryptography",
+RUNTIME_MODULES = ["playwright", "curl_cffi", "websockets",
                    "segno"]
 
 
@@ -194,7 +194,7 @@ def time_offset_hours() -> float:
 # ---------- secrets ----------
 
 REQUIRED_KEYS = ["parlay_api_key", "ntfy_topic"]
-OPTIONAL_KEYS = ["odds_api_key", "kalshi_key_id", "kalshi_private_key_path",
+OPTIONAL_KEYS = ["odds_api_key",
                  "ntfy_command_topic", "ntfy_command_secret", "ui_base_url"]
 
 
@@ -214,25 +214,6 @@ def check_config() -> Check:
               f"{len(cfg)} keys ({len(have_opt)} optional present)"
               if not missing else f"missing required: {', '.join(missing)}",
               "restore from the migration bundle")
-
-
-def check_private_key() -> Check:
-    """config names a .pem by path; it lives outside the tree and is the single
-    easiest thing to leave behind on a migration."""
-    p = ROOT / "config.local.json"
-    if not p.exists():
-        return Check("kalshi key", WARN, "no config to check", "")
-    try:
-        path = json.loads(p.read_text(encoding="utf-8")).get("kalshi_private_key_path")
-    except json.JSONDecodeError:
-        return Check("kalshi key", WARN, "config unreadable", "")
-    if not path:
-        return Check("kalshi key", OK, "not configured (fine -- Kalshi is optional)")
-    full = Path(path) if Path(path).is_absolute() else ROOT / path
-    return _c("kalshi key", full.exists(),
-              str(path) + ("" if full.exists() else "  <- NOT FOUND"),
-              "copy it from the migration bundle's secrets/ folder",
-              warn_only=True)
 
 
 # ---------- the scraper's one hard dependency ----------
@@ -655,7 +636,6 @@ SERVICES = {
                     "browser extension -- NOT entry_legs, see comment above; "
                     "also the live feed + archive (board_live service)"),
     "ui": (8789, "the pages"),
-    "datasette (explore)": (8790, "ad-hoc SQL over the archive"),
     "grafana (dashboards)": (3000, "the dashboards"),
 }
 
@@ -710,7 +690,6 @@ def check_services() -> Check:
 # this specific module, which is now permanently off).
 SUPERVISED_MODULES = {
     "prediction.pickem_ui": "algo - ui",
-    "run.explore": "algo - explore",
     "run.dashboards": "algo - dashboards",
 }
 
@@ -903,7 +882,7 @@ def check_git() -> Check:
 CHECKS = (check_python, check_packages, check_locked_versions,
           check_optional_packages,
           check_playwright_browser, check_disk, check_timezone,
-          check_config, check_private_key, check_chrome, check_browser_profile,
+          check_config, check_chrome, check_browser_profile,
           check_database, check_archive, check_payout_table,
           check_calibration_coverage, check_streams, check_metrics_writable,
           check_raw_snapshots, check_backup,

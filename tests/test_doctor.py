@@ -77,32 +77,6 @@ class TestConfig:
         assert secret not in r.detail and secret not in r.fix
 
 
-class TestPrivateKey:
-    def test_an_absent_key_path_is_fine(self, tmp_path, monkeypatch):
-        """Kalshi is optional; not configuring it is not a fault."""
-        monkeypatch.setattr(doctor, "ROOT", tmp_path)
-        (tmp_path / "config.local.json").write_text(
-            json.dumps({"parlay_api_key": "k"}), encoding="utf-8")
-        assert doctor.check_private_key().status == OK
-
-    def test_a_configured_but_missing_key_warns(self, tmp_path, monkeypatch):
-        """The single easiest thing to leave behind in a migration -- it lives
-        outside the tree and its absence surfaces much later as an unrelated
-        file-not-found."""
-        monkeypatch.setattr(doctor, "ROOT", tmp_path)
-        (tmp_path / "config.local.json").write_text(
-            json.dumps({"kalshi_private_key_path": "nope.pem"}), encoding="utf-8")
-        r = doctor.check_private_key()
-        assert r.status == WARN and "NOT FOUND" in r.detail
-
-    def test_a_present_key_passes(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(doctor, "ROOT", tmp_path)
-        (tmp_path / "k.pem").write_text("x", encoding="utf-8")
-        (tmp_path / "config.local.json").write_text(
-            json.dumps({"kalshi_private_key_path": "k.pem"}), encoding="utf-8")
-        assert doctor.check_private_key().status == OK
-
-
 class TestBrowserProfile:
     def test_a_missing_profile_fails(self, tmp_path, monkeypatch):
         """It is the credential. No password exists anywhere in this project:

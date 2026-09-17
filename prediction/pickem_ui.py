@@ -1019,21 +1019,6 @@ from shared.runlog import JOB_KIND  # noqa: E402,F401
 STREAM_QUIET_S = 900.0
 
 
-def explore_url() -> str:
-    """A Datasette link that actually opens from wherever the UI was opened.
-
-    The first version pointed at <tailnet-host>:8790, which could never work:
-    Datasette binds to localhost, and `tailscale serve` was proxying only / to
-    the UI. Nothing was listening on 8790 off-box.
-
-    It is now published as a PATH on the same tailnet hostname
-    (`run.explore --setup-tailscale`), so the correct link is the UI's own base
-    URL with /explore appended -- same host, same certificate, already
-    authenticated by Tailscale.
-    """
-    return _proxied("/explore/board/graded_legs", 8790)
-
-
 def dashboards_url() -> str:
     """Grafana, published at /grafana on the same hostname."""
     return _proxied("/grafana/d/algo-pipeline", 3000)
@@ -1152,7 +1137,6 @@ def _health() -> dict:
     res = {
         "generated_at": time.time(),
         "host": __import__("socket").gethostname(),
-        "explore_url": explore_url(),
         "dashboards_url": dashboards_url(),
         "jobs": jobs,
         "streams": streams,

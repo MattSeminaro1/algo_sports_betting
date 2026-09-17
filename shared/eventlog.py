@@ -223,15 +223,9 @@ def replay(root: Path | None = None, days: Iterable[str] | None = None,
 
 # How each venue is DRIVEN. Silence means a different thing for each, so a
 # single threshold cannot judge them -- which is the mistake this table exists
-# to stop me repeating. Measured, not assumed (343 passes per weather venue,
-# median 30.0 minutes apart, exactly the scheduled task's repeat interval):
-#
-#   nws / kalshi_weather   run_weather.cmd, one ~2s pass per invocation, driven
-#                          by the "Kalshi Weather Logger" scheduled task every
-#                          30 minutes. These are POLLS. Calling them streams is
-#                          the same error as calling `quotes` a stream: the
-#                          scheduler provides the cadence, and run_weather.cmd
-#                          says so in its own header.
+# to stop me repeating. (The nws / kalshi_weather POLL venues, driven by the
+# never-installed "Kalshi Weather Logger" task via run_weather.cmd, were
+# removed with that logger on 2026-09-16.)
 #
 #   parlayapi              prediction/parlay_ws.py, a real WebSocket, USED TO be
 #                          driven by the "algo - stream" task at logon
@@ -282,8 +276,6 @@ def replay(root: Path | None = None, days: Iterable[str] | None = None,
 # writing means the collector is down, not that the slate is thin. Kept on
 # the (now unsupervised) parlayapi entry in case it is ever driven again.
 VENUE_CADENCE: dict[str, dict] = {
-    "nws":            {"driver": "poll",   "every_s": 1800.0, "supervised": True},
-    "kalshi_weather": {"driver": "poll",   "every_s": 1800.0, "supervised": True},
     "parlayapi":      {"driver": "stream", "every_s": 3600.0, "supervised": False},
     "board_live":     {"driver": "stream", "every_s": 3600.0, "supervised": True},
 }

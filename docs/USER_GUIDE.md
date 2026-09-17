@@ -106,16 +106,6 @@ python -m run.query --events "SELECT venue, COUNT(*) FROM events GROUP BY 1"
 Separate from the database on purpose — it's gigabytes of ticks, not megabytes
 of state.
 
-### Browsing — Datasette
-
-```powershell
-python -m run.explore     # http://127.0.0.1:8790/board/graded_legs
-```
-
-Runs as a service (`algo - explore`). Point-and-click: facet by tier, league or
-date, filter without writing SQL, export CSV, and permalink any query. All the
-canned analyses above are there too, under **Queries**.
-
 ### Trends — Grafana
 
 ```powershell
@@ -126,24 +116,22 @@ Runs as a service (`algo - dashboards`). **`/health` shows you now; Grafana
 shows you the shape.** Archive growth, freshness sawtooths, job-duration drift,
 tier rates. This is where a number that quietly stopped moving becomes obvious.
 
-### Reaching both from your phone
+### Reaching it from your phone
 
-All three are published on one hostname, one certificate:
+Both are published on one hostname, one certificate:
 
 ```
 https://<your-box>.ts.net/           the UI
-https://<your-box>.ts.net/explore    Datasette
 https://<your-box>.ts.net/grafana    Grafana
 ```
 
-Set up once each:
+Set up once:
 
 ```powershell
-python -m run.explore --setup-tailscale
 python -m run.dashboards --setup-tailscale
 ```
 
-The **Health** page links to both, using whatever hostname you reached it on.
+The **Health** page links to Grafana, using whatever hostname you reached it on.
 
 ---
 
@@ -157,9 +145,6 @@ The **Health** page links to both, using whatever hostname you reached it on.
 | **Coverage** | PrizePicks leagues → ParlayAPI mapping |
 | **Health** | is it running, working, growing |
 | **Ops** | controls |
-
-Plus **Datasette** on port 8790 for exploring the archive — a separate app, not
-a page in this UI.
 
 ---
 

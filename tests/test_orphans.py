@@ -122,8 +122,7 @@ def test_only_continuous_modules_are_supervised():
     """A BATCH job is expected to have no process almost all the time, so its
     absence says nothing and would be a permanent false ghost."""
     for module in doctor.SUPERVISED_MODULES:
-        assert module in ("prediction.pickem_ui",
-                          "run.explore", "run.dashboards")
+        assert module in ("prediction.pickem_ui", "run.dashboards")
     assert "batch_pickem.daily" not in doctor.SUPERVISED_MODULES
     assert "run.sample_metrics" not in doctor.SUPERVISED_MODULES
 

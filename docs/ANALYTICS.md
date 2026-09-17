@@ -4,7 +4,7 @@ Three questions, three tools:
 
 | question | tool |
 |---|---|
-| *what does the data say?* | `run.query`, `run.measure`, `/analytics` |
+| *what does the data say?* | `run.query`, `run.measure` |
 | *is the machine working?* | `run.doctor`, `run.digest`, `/health` |
 | *should I act on something?* | `run.alerts` — **off**, and refusing to turn itself on |
 
@@ -76,36 +76,9 @@ The standing report: tier hit rates against their nulls, book calibration, the
 EV inversion. See [`PIPELINE.md`](PIPELINE.md) for what each tier is compared
 against and why demon gets no null.
 
-### Browsing — Datasette
-
-```powershell
-python -m run.explore          # http://127.0.0.1:8790/board/graded_legs
-```
-
-Also registered as `algo - explore`, so it comes up with the machine.
-
-There was a hand-rolled `/analytics` page here — a SQL box and some canned
-queries. Datasette does that and adds faceting, filters, permalinked queries,
-CSV and JSON export, schema browsing and a free API, from a project whose
-entire purpose is publishing a SQLite database. **Keeping the hand-rolled
-version would have meant maintaining a worse one**, so it was deleted (98 lines
-of endpoint plus a page).
-
-Config lives in [`deploy/datasette.yaml`](../deploy/datasette.yaml): every
-canned analysis, facets on the tables worth slicing, and a description on each
-table saying what it is — including the warning that `board` is a 36-hour cache
-and `graded_legs` is the history.
-
-Guards: `sql_time_limit_ms 8000`, `max_returned_rows 2000`. The database is
-opened normally rather than `--immutable`, because this one is written to
-continuously and immutable mode caches a snapshot that goes stale.
-
-**Datasette ships no authentication.** It binds to localhost; reach it from a
-phone the way the rest of this box is reached:
-
-```powershell
-tailscale serve --bg --https=8443 http://127.0.0.1:8790
-```
+Datasette (`run.explore`, `algo - explore`, port 8790) was removed
+2026-09-16: the only UI is phx/board_live. For ad-hoc SQL use `run.query`
+(SQLite and DuckDB over the event log).
 
 ### Trends — Grafana
 
