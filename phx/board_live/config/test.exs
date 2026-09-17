@@ -52,6 +52,11 @@ config :board_live, :buffer_stream_updates, false
 # reveal it. Same reasoning as :start_health_monitor above.
 config :board_live, :push_notifications, false
 
+# BoardLive.Recommendations.Pusher subscribes to the match topic and persists
+# its schedule to data/pusher_settings.json under the REAL repo root. Its
+# callbacks are plain functions, tested directly rather than by running it.
+config :board_live, :start_recommendation_pusher, false
+
 # Print only warnings and errors during test
 config :logger, level: :warning
 

@@ -53,6 +53,7 @@ defmodule BoardLiveWeb.DashboardLive do
      |> assign(:matched_sport_filter, "all")
      |> assign(:recommendations_sport_filter, "all")
      |> assign(:push_result, nil)
+     |> assign(:pusher, pusher_status())
      |> assign(:reconcile_request, nil)
      |> assign_performance()
      |> assign_history_placeholder()}
@@ -150,6 +151,18 @@ defmodule BoardLiveWeb.DashboardLive do
 
   def handle_event("set_purge_days", %{"days" => days}, socket) do
     {:noreply, assign(socket, :purge_days, days)}
+  end
+
+  def handle_event("set_push_interval", %{"minutes" => minutes}, socket) do
+    # "" is the Off option's value -- a select cannot carry nil.
+    parsed =
+      case Integer.parse(to_string(minutes)) do
+        {n, _} when n > 0 -> n
+        _ -> nil
+      end
+
+    BoardLive.Recommendations.Pusher.set_interval(parsed)
+    {:noreply, assign(socket, :pusher, pusher_status())}
   end
 
   # Sends the Recommendations shortlist to the phone. Kept with the other
@@ -438,6 +451,7 @@ defmodule BoardLiveWeb.DashboardLive do
       |> assign(:lake_stats, BoardLive.Lake.Monitor.stats())
       |> assign(:compactor_stats, BoardLive.Lake.Compactor.stats())
       |> assign(:relay_stats, BoardLive.Relay.Stats.stats())
+      |> assign(:pusher, pusher_status())
       |> assign(:control_poll, %{
         at_ms: now,
         seen: matcher_stats.seen,
@@ -463,6 +477,23 @@ defmodule BoardLiveWeb.DashboardLive do
   # throttle. Defaults to ON -- config/test.exs is the one place that turns it
   # off, so a new environment gets the fast path rather than inheriting a
   # test-only compromise.
+  # Degrades to a disabled-looking status rather than raising: the scheduler is
+  # gated off in the test env, and a Control tab that 500s because an optional
+  # child is not running would be a poor trade for a convenience feature.
+  defp pusher_status do
+    BoardLive.Recommendations.Pusher.status()
+  catch
+    :exit, _ ->
+      %{
+        interval_minutes: nil,
+        last_push_at: nil,
+        last_result: nil,
+        sent_count: 0,
+        suppressed_count: 0,
+        window: 0
+      }
+  end
+
   defp buffer_stream?, do: Application.get_env(:board_live, :buffer_stream_updates, true)
 
   defp now_ms, do: System.monotonic_time(:millisecond)
@@ -1049,6 +1080,34 @@ defmodule BoardLiveWeb.DashboardLive do
           it back up calls Supervisor.restart_child/2 -- the connection
           reopens fresh (session_frames and delay_ms both reset), not resumed.
         </p>
+
+        <div class="border rounded p-3 mb-4">
+          <div class="font-medium text-sm mb-1">Scheduled push to phone</div>
+          <p class="text-xs text-gray-500 mb-2">
+            Sends the same top-3 shortlist the Recommendations tab pushes, on a
+            timer, with no browser open -- it keeps its own match window rather
+            than reading a tab's. <strong>A run that would repeat the previous
+            shortlist sends nothing instead</strong>, so an unchanged board stays
+            quiet. The manual button still works and is unaffected.
+          </p>
+          <form phx-change="set_push_interval" class="flex items-center gap-3">
+            <select name="minutes" class="border rounded px-2 py-1 text-sm">
+              <option
+                :for={{label, value} <- BoardLive.Recommendations.Pusher.intervals()}
+                value={value}
+                selected={@pusher.interval_minutes == value}
+              >
+                {label}
+              </option>
+            </select>
+            <span class="text-xs text-gray-500">
+              {@pusher.window} matches held · {@pusher.sent_count} sent · {@pusher.suppressed_count} suppressed
+            </span>
+          </form>
+          <div :if={@pusher.last_result} class="text-xs text-gray-500 mt-1">
+            last: {@pusher.last_result}
+          </div>
+        </div>
 
         <div class="flex gap-6 mb-4">
           <div>

@@ -27,6 +27,7 @@ defmodule BoardLive.Application do
         lake_maintenance_children() ++
         relay_children() ++
         health_children() ++
+        pusher_children() ++
         performance_watcher_children() ++
         [
           # Start to serve requests, typically the last entry
@@ -92,6 +93,19 @@ defmodule BoardLive.Application do
   defp health_children do
     if Application.get_env(:board_live, :start_health_monitor, true) do
       [BoardLive.Health]
+    else
+      []
+    end
+  end
+
+  # Gated for two reasons, not one: it would subscribe to the match topic and
+  # accumulate during unrelated tests, and set_interval/1 writes a settings
+  # file into the REAL data/ directory (config/test.exs points :repo_root
+  # there). Its callbacks are plain functions and are tested directly, the same
+  # way BoardLive.ParlaySocket's are.
+  defp pusher_children do
+    if Application.get_env(:board_live, :start_recommendation_pusher, true) do
+      [BoardLive.Recommendations.Pusher]
     else
       []
     end
