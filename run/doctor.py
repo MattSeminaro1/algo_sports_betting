@@ -70,7 +70,7 @@ def check_python() -> Check:
 # goes through curl_cffi.requests, which impersonates a browser's TLS
 # fingerprint -- the plain library would be refused by the same bot protection
 # the scraper exists to get past.
-RUNTIME_MODULES = ["playwright", "curl_cffi", "websockets"]
+RUNTIME_MODULES = ["playwright", "curl_cffi"]
 
 
 def check_packages() -> Check:
@@ -687,7 +687,7 @@ def check_services() -> Check:
 # and check_streams_by_sport above (same reason: both existed to supervise
 # this specific module, which is now permanently off).
 # prediction.pickem_ui / "algo - ui" retired 2026-09-16: phx/board_live is
-# the only UI (its Ops section replaced the Python Ops page).
+# the only UI.
 SUPERVISED_MODULES = {
     "run.dashboards": "algo - dashboards",
 }

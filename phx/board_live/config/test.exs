@@ -38,13 +38,6 @@ config :board_live, :start_performance_watcher, false
 # forgets -- a task name that cannot exist, so schtasks fails harmlessly.
 config :board_live, :reconcile_task, "board_live test -- no such task"
 
-# The agent daemon RUNS whatever lands in the real data/board.db jobs table
-# -- unattended, committing and pushing. Tests must never reach it: point
-# the queue and its log at paths that cannot exist. Tests that exercise
-# BoardLive.Ops.Jobs set a scratch database explicitly.
-config :board_live, :jobs_db_path, "board_live test -- no such db/board.db"
-config :board_live, :agent_daemon_log_path, "board_live test -- no such log/agent_daemon.log"
-
 # Print only warnings and errors during test
 config :logger, level: :warning
 

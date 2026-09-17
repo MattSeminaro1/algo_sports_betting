@@ -163,7 +163,7 @@ Start-Sleep -Seconds 2
 #
 # This also guards something sharper than a port clash. The ParlayAPI key
 # allows ONE collector: a second session is refused outright and takes zero
-# rows (see prediction/parlay_ws.py, "ONE COLLECTOR PER KEY"). Two copies of
+# rows (one BoardLive.ParlaySocket per sport is the only collector). Two copies of
 # this app running does not mean double capture, it means capture stops.
 $held = @(4000, 8788 | Where-Object {
   Get-NetTCPConnection -LocalPort $_ -State Listen -ErrorAction SilentlyContinue
@@ -244,13 +244,6 @@ $envArgs = @(
 # box it is checking. Passed through only when set, so the app can tell the
 # difference between "healthy" and "nobody armed this" rather than silently
 # looking covered.
-# Optional too: tailnet logins allowed to queue agent-daemon instructions from
-# the Control tab (BoardLiveWeb.TailscaleIdentity). Unset = the form is
-# read-only for everyone, which is the safe failure.
-$opsLogins = [Environment]::GetEnvironmentVariable("OPS_ALLOWED_LOGINS", "User")
-if (-not $opsLogins) { $opsLogins = [Environment]::GetEnvironmentVariable("OPS_ALLOWED_LOGINS", "Machine") }
-if ($opsLogins) { $envArgs += "OPS_ALLOWED_LOGINS=$opsLogins" }
-
 $deadman = [Environment]::GetEnvironmentVariable("DEADMAN_URL", "User")
 if (-not $deadman) { $deadman = [Environment]::GetEnvironmentVariable("DEADMAN_URL", "Machine") }
 if ($deadman) {

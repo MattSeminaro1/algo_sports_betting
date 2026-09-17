@@ -148,7 +148,7 @@ def _dispersion(probs: list[float]) -> float | None:
     book" are different states, and collapsing them to 0.0 would award perfect
     agreement to a market nobody corroborated.
 
-    Max-min rather than the MAD used in shared/fairvalue.py: with 2-4 books a
+    Max-min rather than the MAD used in research/fairvalue.py: with 2-4 books a
     median absolute deviation is degenerate, and the whole point here is to
     catch the outlier, not to be robust to it.
     """

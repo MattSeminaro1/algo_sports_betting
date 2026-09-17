@@ -189,11 +189,6 @@ def push(title: str, body: str, topic: str | None = None,
         # Two button shapes. `command` fires a signed HTTP publish the daemon
         # acts on; `url` just opens a page on the phone.
         #
-        # A `url` button is how a TYPED instruction gets started at all: ntfy
-        # has no text-input action -- its buttons are view, http and broadcast
-        # -- so a notification can never itself carry a reply box. The nearest
-        # thing is a button that opens the Ops page, which does have one and is
-        # behind the pairing token.
         import base64
         cmd_topic = command_topic()
         parts = []

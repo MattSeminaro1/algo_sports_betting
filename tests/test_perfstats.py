@@ -11,7 +11,7 @@ import sqlite3
 
 import pytest
 
-from shared import perfstats
+from research import perfstats
 
 
 @pytest.fixture()

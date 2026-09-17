@@ -11,7 +11,7 @@ was visible in a log the whole time.
 A table makes those questions queryable, which is the difference between
 observability and archaeology.
 
-Not to be confused with shared/jobs.py, which is the agent daemon's WORK QUEUE
+Not to be confused with the agent daemon's old WORK QUEUE (shared/jobs.py, removed 2026-09-16)
 -- instructions waiting to be carried out. This is the record of what actually
 ran.
 

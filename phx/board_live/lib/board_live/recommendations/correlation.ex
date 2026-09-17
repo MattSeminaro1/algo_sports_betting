@@ -3,7 +3,7 @@ defmodule BoardLive.Correlation do
   "Possible parlays" for Recommendations: same-team pairs among currently
   matched props, priced with real PrizePicks Power payout math.
 
-  THIS IS NOT batch_pickem/correlation.py, and can't honestly claim to be.
+  THIS IS NOT research/correlation.py, and can't honestly claim to be.
   That module measures actual joint-hit rates from a full MLB season's game
   logs (align_by_date + Pearson correlation across
   MLBStats().dated_stat_series, MIN_SHARED_GAMES = 25) -- an empirical

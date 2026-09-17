@@ -15,7 +15,7 @@ the numbers move as the archive grows.
 
 import pytest
 
-from shared import fairvalue as F
+from research import fairvalue as F
 
 
 def dec(p, over=0.07):

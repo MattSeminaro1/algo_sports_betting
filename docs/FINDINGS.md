@@ -150,7 +150,7 @@ uses the coarse relationship lift and cannot reach for `Home Runs × RBIs = 3.57
 
 ## 5. The record so far means less than it looks
 
-`shared/perfstats.py :: verdict(), reconcile()`
+`research/perfstats.py :: verdict(), reconcile()`
 
 46 settled entries, **ROI +22.1%**, verdict:
 
@@ -166,7 +166,7 @@ while −26% is standard-only.
 the bank record and is the one to believe; the shortfall is missing scrape rows,
 not missing money — but every split is computed on that 58%.
 
-Behavioural facts (`shared/behavior.py`): 31 deposits totalling $925 across 34
+Behavioural facts (`research/behavior.py`): 31 deposits totalling $925 across 34
 days on 23 distinct days — near-daily funding, **not a persistent bankroll**, so
 a fractional-Kelly rule is not currently expressible. Stake is **flat** after a
 win vs a loss ($14.06 / $13.57). Median time to settle 4.5h.
@@ -232,5 +232,5 @@ Each is now guarded by a test, because each happened more than once.
   demon pays anything near the standard rate, §1's 72.3% becomes interesting.
   Currently unanswerable from captured data.
 - **Do not build the optimizer without pricing flex first.**
-  `tests/test_payout_reachability.py` fails the moment `batch_pickem.optimize`
+  `tests/test_payout_reachability.py` fails the moment `research.optimize`
   is imported, deliberately: twelve unverified numbers would become live prices.

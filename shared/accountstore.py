@@ -32,7 +32,7 @@ than after the page is built.
 
 Per-transaction history would need a cashier/transactions endpoint. It has not
 appeared in any captured traffic, because that page was never opened while the
-extension was running -- see the note in docs/storage_plan.md.
+extension was running -- see the note in docs/storage_plan.md (deleted 2026-09-16; see git history).
 """
 
 from __future__ import annotations

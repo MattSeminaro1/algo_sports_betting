@@ -40,9 +40,9 @@ CITED = [
     ("shared.correlations", "stability"),
     ("shared.correlations", "replicates"),
     ("shared.calibration", "coverage"),
-    ("shared.perfstats", "verdict"),
-    ("shared.perfstats", "reconcile"),
-    ("shared.fairvalue", "method_sensitivity"),
+    ("research.perfstats", "verdict"),
+    ("research.perfstats", "reconcile"),
+    ("research.fairvalue", "method_sensitivity"),
 ]
 
 

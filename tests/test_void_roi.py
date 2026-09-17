@@ -17,7 +17,8 @@ and these tests.
 
 import pytest
 
-from shared import accountstore, db, perfstats
+from research import perfstats
+from shared import accountstore, db
 
 
 def entry(eid, result, bet, won, **kw):

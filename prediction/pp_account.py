@@ -27,7 +27,7 @@ this module should grow into by accident.
 THE SLIP IS STILL NOT HERE
 --------------------------
 An unplaced slip never touches the network -- measured, 271 frames with a slip
-open and not one carried it (docs/live_ui.md). /v1/entries returns entries you
+open and not one carried it (docs/live_ui.md, deleted 2026-09-16; see git history). /v1/entries returns entries you
 have ALREADY PLACED. Nothing server-side can see a lineup you are still
 building; that remains the browser extension's job.
 """

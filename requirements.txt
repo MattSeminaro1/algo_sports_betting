@@ -1,6 +1,5 @@
 curl_cffi>=0.15
 playwright>=1.50
-websockets>=13.0  # ParlayAPI live feed (prediction/parlay_ws.py)
 tzdata>=2024.1  # IANA tz database (Windows ships without it) for --tonight
 pytest>=8.0  # run/agent_daemon gates every unattended commit on tests/
 duckdb>=1.0  # SQL over the gzipped event-log partitions IN PLACE -- no import,

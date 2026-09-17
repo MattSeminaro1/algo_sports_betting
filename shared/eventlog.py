@@ -227,7 +227,7 @@ def replay(root: Path | None = None, days: Iterable[str] | None = None,
 # never-installed "Kalshi Weather Logger" task via run_weather.cmd, were
 # removed with that logger on 2026-09-16.)
 #
-#   parlayapi              prediction/parlay_ws.py, a real WebSocket, USED TO be
+#   parlayapi              prediction/parlay_ws.py (deleted 2026-09-16), a real WebSocket, USED TO be
 #                          driven by the "algo - stream" task at logon
 #                          (run/stream.py). SUPERVISED 2026-09-07 through
 #                          2026-09-15: run/stream.py retired on the latter

@@ -143,7 +143,7 @@ One page, phx/board_live. `/?tab=<name>` opens a tab directly.
 | **Recommendations** | tonight's candidates and possible parlays |
 | **Performance** | profit, ROI, deposits, withdrawals, entries |
 | **Coverage** | which markets the live matcher knows, by league |
-| **Control** | per-sport streaming, the data lake, the extension relay, and **agent instructions** (queue work for the agent daemon) |
+| **Control** | per-sport streaming, the data lake, the extension relay |
 | **History** | the archived matched feed |
 | **Docs** | how it fits together |
 

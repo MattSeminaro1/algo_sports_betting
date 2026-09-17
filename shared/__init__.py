@@ -6,8 +6,8 @@ runs one way only:
     batch_pickem/  ->  shared/  <-  prediction/
 
 If something here needs a pick'em concept (a payout table, a PrizePicks tier),
-it belongs in batch_pickem/ instead. That rule is why ev.py stayed behind: it
-imports payouts.PayoutTable, so despite the generic name it is pick'em logic.
+it belongs in batch_pickem/ instead. (Analysis code that is not scheduled --
+perfstats, behavior, fairvalue -- lives in research/.)
 
 Contents:
   config.py    API keys (ParlayAPI, Odds API) + local config

@@ -24,7 +24,7 @@ from dataclasses import asdict, dataclass, field
 from itertools import combinations
 from pathlib import Path
 
-from batch_pickem.ev import EntryEV, best_entry_type
+from research.ev import EntryEV, best_entry_type
 from batch_pickem.payouts import DEFAULT_PAYOUTS, PayoutTable
 
 ROOT = Path(__file__).resolve().parent.parent

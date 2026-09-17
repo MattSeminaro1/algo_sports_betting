@@ -40,16 +40,6 @@ if repo_root = System.get_env("REPO_ROOT") do
   config :board_live, :repo_root, repo_root
 end
 
-# WHO MAY QUEUE AGENT-DAEMON WORK from the Control tab: comma-separated
-# tailnet logins, matched against the Tailscale-User-Login header that
-# `tailscale serve` sets. Unset = nobody, so the Ops form is read-only.
-# deploy/board_live_service.ps1 passes it through to the service.
-if logins = System.get_env("OPS_ALLOWED_LOGINS") do
-  config :board_live,
-         :ops_allowed_logins,
-         logins |> String.split(",") |> Enum.map(&String.trim/1) |> Enum.reject(&(&1 == ""))
-end
-
 if config_env() == :dev do
   # Reload browser tabs when matching files change.
   config :board_live, BoardLiveWeb.Endpoint,

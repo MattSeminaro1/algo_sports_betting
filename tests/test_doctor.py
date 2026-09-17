@@ -26,7 +26,7 @@ class TestPackages:
         assert "requests" not in doctor.RUNTIME_MODULES
 
     def test_it_requires_what_is_actually_imported(self):
-        for m in ("playwright", "curl_cffi", "websockets"):
+        for m in ("playwright", "curl_cffi"):
             assert m in doctor.RUNTIME_MODULES
 
     def test_the_current_install_passes(self):

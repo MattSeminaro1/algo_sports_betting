@@ -1,10 +1,23 @@
-# research/ — proposed backtesting & ML, not yet built
+# research/ — analysis code, and proposed backtesting & ML
 
-This folder exists so future backtesting/ML work has one home, separate from
-both the live system (`phx/board_live/`, Elixir) and the existing production
-Python job (`batch_pickem/`). It is currently **empty of real code on
-purpose** — a placeholder for work that's been proposed and explicitly
-deferred, not a partial implementation.
+This folder is the home for analysis and research, separate from both the
+live system (`phx/board_live/`, Elixir) and the production Python job
+(`batch_pickem/`). Nothing scheduled imports anything here.
+
+What is here now (moved in 2026-09-16 from `shared/` and `batch_pickem/`,
+because nothing scheduled used them):
+
+- `perfstats.py`, `behavior.py`, `fairvalue.py` -- the analysis behind
+  `docs/FINDINGS.md` (bootstrap ROI and verdicts, staking/deposit behaviour,
+  devig-method sensitivity). FINDINGS cites them; `tests/test_findings_doc.py`
+  keeps the citations honest.
+- `correlation.py` -- empirical same-team correlation from MLB game logs.
+- `optimize.py` + `ev.py` -- the stage-3 entry optimizer, deliberately
+  unwired: `tests/test_payout_reachability.py` fails if anything imports it,
+  because its flex payout table is unverified.
+
+Code here may import `shared/` and `batch_pickem/`; nothing there may import
+this. The backtesting/ML below is still only proposed.
 
 ## Why this isn't in `phx/board_live/`
 
@@ -33,7 +46,7 @@ Growing it further would blur "the thing that still runs in production" with
 "exploratory research that may or may not go anywhere," which is the opposite
 of the readability this reorganization is for.
 
-`batch_pickem/correlation.py` already does real, empirical same-team
+`research/correlation.py` already does real, empirical same-team
 correlation analysis (Pearson correlation + measured joint-probability lift
 against MLB Stats API game logs) — anything built here should treat that as
 the reference for what "real" (not independence-assumed) correlation
@@ -52,7 +65,7 @@ here would:
 1. Backtest `BoardLive.Archive`'s own accumulating output
    (`data/events/date=*/venue=board_live/matched.jsonl[.gz]`) against actual
    settled outcomes, once there's enough history to make that meaningful.
-2. Extend `batch_pickem/correlation.py`'s same-team lift methodology to the
+2. Extend `research/correlation.py`'s same-team lift methodology to the
    general (not just same-team) case `BoardLive.ParlayBuilder` builds
    parlays for, to replace its independence assumption with a measured one.
 3. Whatever model/feature work follows from (1) and (2) — this is
@@ -63,6 +76,7 @@ here would:
 ```
 research/
   README.md          -- this file
+  perfstats.py, behavior.py, fairvalue.py, correlation.py, optimize.py, ev.py
   backtesting/        -- placeholder for (1) above
 ```
 

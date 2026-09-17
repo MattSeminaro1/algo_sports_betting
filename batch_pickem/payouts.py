@@ -100,7 +100,7 @@ def void_ladder(n_legs: int, n_voided: int) -> float:
 # settled.
 #
 # The only consumer is PayoutTable.multipliers(n, "flex"), read by
-# batch_pickem.ev.best_entry_type, read by batch_pickem.optimize -- which
+# research.ev.best_entry_type, read by research.optimize -- which
 # nothing imports and no scheduled task runs. It is an unbuilt stage that
 # match.py's docstring calls "next stage".
 #

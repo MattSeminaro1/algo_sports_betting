@@ -276,7 +276,7 @@ class ParlayClient:
 def h2h_quotes(event: dict) -> tuple[str, str, dict[str, tuple[float, float]]]:
     """One /odds event -> (team_a, team_b, {book: (dec_a, dec_b)}).
 
-    Shaped for shared.fairvalue.consensus(). Books quoting only one side are
+    Shaped for research.fairvalue.consensus(). Books quoting only one side are
     dropped: a one-sided price cannot be devigged, only guessed at, and a guess
     in a consensus is worse than an absence.
     """

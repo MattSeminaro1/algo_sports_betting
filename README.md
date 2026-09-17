@@ -76,9 +76,9 @@ research/          <- placeholder for future backtesting/ML work (empty on
 ```
 
 The dependency runs one way only: `batch_pickem/ -> shared/ <- prediction/`.
-Nothing in `shared/` may import from either sibling. That rule is why `ev.py`
-stayed in `batch_pickem/` despite the generic name — it imports
-`payouts.PayoutTable`, so it is pick'em logic, not shared logic.
+Nothing in `shared/` may import from either sibling. Analysis code nothing
+scheduled runs (`perfstats`, `behavior`, `fairvalue`, `correlation`, and the
+unwired optimizer `optimize` + `ev`) lives in `research/`.
 
 ## Capability 1 pipeline
 
@@ -137,20 +137,20 @@ and stake — not orphaned "good legs." Modules:
 
 - `batch_pickem/payouts.py` — PrizePicks Power/Flex multiplier tables. **Verify these
   against your own account** (they vary by region/promo); they drive every EV.
-- `batch_pickem/ev.py` — entry EV via exact Poisson-binomial hit distribution, plus
+- `research/ev.py` — entry EV via exact Poisson-binomial hit distribution, plus
   fractional-Kelly stake sizing (numeric, handles Flex's multi-outcome payoff).
-- `batch_pickem/optimize.py` — searches legal leg combinations (distinct players,
+- `research/optimize.py` — searches legal leg combinations (distinct players,
   2+ teams), values each, ranks by EV, returns diversified slips or "NO PLAY".
 
 Each self-tests offline:
 ```powershell
 .\.venv\Scripts\python -m batch_pickem.payouts   # (no output = imports clean)
-.\.venv\Scripts\python -m batch_pickem.ev
+.\.venv\Scripts\python -m research.ev
 ```
 
 Run it (after a live matcher run has produced `data/matched_latest.jsonl`):
 ```powershell
-.\.venv\Scripts\python -m batch_pickem.optimize
+.\.venv\Scripts\python -m research.optimize
 ```
 Output: ranked entries with EV, win probability, and a **quarter-Kelly stake %
 of bankroll**, saved to `data/recommendations_latest.jsonl`. You place manually.
@@ -274,10 +274,7 @@ A tab opens directly with `/?tab=<name>` (`coverage`, `performance`,
 from `ui_base_url` in config.local.json).
 
 This is `serve` (tailnet only), not `funnel`: the certificate is public, the
-site is not. The tailnet is the boundary for viewing. Queueing work for the
-agent daemon from the Control tab (it commits and pushes unattended) is
-additionally limited to the tailnet logins in `OPS_ALLOWED_LOGINS`, checked
-against the `Tailscale-User-Login` header `tailscale serve` sets.
+site is not. The tailnet is the boundary; the app has no login of its own.
 
 The app runs as the Windows service `board_live_board_live`, installed by
 `deploy/board_live_service.ps1` (not `install_tasks.ps1`), so it comes up

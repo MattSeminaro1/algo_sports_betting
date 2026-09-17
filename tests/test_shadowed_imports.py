@@ -29,7 +29,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-PACKAGES = ("batch_pickem", "prediction", "run", "shared")
+PACKAGES = ("batch_pickem", "prediction", "research", "run", "shared")
 
 
 def _module_level_names(tree: ast.Module) -> set[str]:

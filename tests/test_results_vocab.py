@@ -21,7 +21,8 @@ all three impossible rather than merely fixed.
 
 import pytest
 
-from shared import accountstore, db, perfstats, results
+from research import perfstats
+from shared import accountstore, db, results
 
 
 # ------------------------------------------------ no imports, no side effects
@@ -62,7 +63,7 @@ def test_importing_perfstats_does_not_open_the_database(tmp_path):
         "import pathlib\n"
         "import shared.db as db\n"
         f"db.DB_PATH = pathlib.Path(r'{probe}')\n"
-        "import shared.perfstats\n"
+        "import research.perfstats\n"
         "print('CONNECTED' if getattr(db._local, 'con', None) else 'CLEAN')\n"
     )
     root = pathlib.Path(perfstats.__file__).resolve().parents[1]
