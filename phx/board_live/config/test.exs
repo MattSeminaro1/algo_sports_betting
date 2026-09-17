@@ -38,6 +38,13 @@ config :board_live, :start_performance_watcher, false
 # forgets -- a task name that cannot exist, so schtasks fails harmlessly.
 config :board_live, :reconcile_task, "board_live test -- no such task"
 
+# DashboardLive buffers stream updates and renders them 4x a second, so a
+# broadcast is NOT visible in the next render/1. That throttle exists because
+# 153 quotes/sec was 153 DOM patches/sec in the browser -- but a test asserting
+# "this tick appears" should not have to wait 250ms or race a timer. Off here;
+# the buffering path has its own explicit test that drives :flush_stream.
+config :board_live, :buffer_stream_updates, false
+
 # Print only warnings and errors during test
 config :logger, level: :warning
 

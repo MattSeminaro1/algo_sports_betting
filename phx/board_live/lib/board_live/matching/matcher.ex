@@ -34,10 +34,22 @@ defmodule BoardLive.Matcher do
   @all_tiers ~w(standard demon goblin)
   def all_tiers, do: @all_tiers
 
+  # WHAT MATCHES BY DEFAULT: standard only. Demon and goblin are still offered
+  # in the control panel and still match when explicitly selected -- they are
+  # simply off unless asked for.
+  #
+  # Note what this costs, because the numbers above make it easy to miss:
+  # standard is the MINORITY of the board (6,980 standard against 28,450 demon
+  # and 8,183 goblin). Defaulting to standard therefore drops roughly four
+  # fifths of the candidate rows, and the matched-row count falling sharply
+  # after this change is the filter working, not the feed breaking.
+  @default_tiers ~w(standard)
+  def default_tiers, do: @default_tiers
+
   def start_link(_opts) do
     GenServer.start_link(
       __MODULE__,
-      %{matched: 0, seen: 0, tier_filter: MapSet.new(@all_tiers), unmapped_markets: %{}},
+      %{matched: 0, seen: 0, tier_filter: MapSet.new(@default_tiers), unmapped_markets: %{}},
       name: __MODULE__
     )
   end
@@ -122,7 +134,10 @@ defmodule BoardLive.Matcher do
   # unchanged.
   def match(quote_, board_rows \\ nil, tier_filter \\ nil) do
     rows = board_rows || Board.rows_for(Names.name_key(quote_.player))
-    tiers = tier_filter || MapSet.new(@all_tiers)
+    # @default_tiers, not @all_tiers: a caller that passes no filter should get
+    # what the running system actually does, not a more permissive answer that
+    # only this function would ever give.
+    tiers = tier_filter || MapSet.new(@default_tiers)
 
     with stat_type when not is_nil(stat_type) <- MarketMap.to_stat_type(quote_.market),
          by_stat <- Enum.filter(rows, &(&1.stat_type == stat_type)),

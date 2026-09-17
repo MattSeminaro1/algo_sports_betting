@@ -69,9 +69,23 @@ defmodule BoardLive.MatcherTest do
   end
 
   describe "tier_filter (3rd arg)" do
-    test "defaults to every real tier when omitted -- existing 2-arg callers are unaffected" do
+    test "defaults to STANDARD ONLY when omitted -- demon and goblin are opt-in" do
+      # Changed 2026-09-16: the default was every tier. A caller that passes no
+      # filter now gets what the running Matcher actually does, rather than a
+      # more permissive answer only this function would ever give.
       demon_row = %{@standard_row | tier: "demon"}
-      assert Matcher.match(@quote_, [demon_row]) != nil
+      goblin_row = %{@standard_row | tier: "goblin"}
+
+      assert Matcher.match(@quote_, [demon_row]) == nil
+      assert Matcher.match(@quote_, [goblin_row]) == nil
+      assert Matcher.match(@quote_, [@standard_row]) != nil
+    end
+
+    test "demon and goblin still match when explicitly asked for" do
+      # Off by default is not the same as removed -- the control panel still
+      # offers them and they must work when selected.
+      demon_row = %{@standard_row | tier: "demon"}
+      assert Matcher.match(@quote_, [demon_row], MapSet.new(["demon"])) != nil
     end
 
     test "a tier not in the filter is excluded from candidates entirely" do
@@ -125,14 +139,16 @@ defmodule BoardLive.MatcherTest do
       assert Matcher.all_tiers() == ~w(standard demon goblin)
     end
 
-    test "tier_filter/0 defaults to every tier, and set_tier_filter/1 replaces it" do
-      assert Matcher.tier_filter() == ~w(demon goblin standard)
+    test "tier_filter/0 defaults to standard only, and set_tier_filter/1 replaces it" do
+      # Changed 2026-09-16: demon and goblin are opt-in. They are still in
+      # all_tiers/0 and still selectable -- just not on unless chosen.
+      assert Matcher.tier_filter() == ~w(standard)
       assert Matcher.set_tier_filter(["demon"]) == :ok
       assert Matcher.tier_filter() == ["demon"]
     after
-      # Global process state -- restore the default so other tests (and
-      # re-runs) don't inherit a narrowed filter from this one.
-      Matcher.set_tier_filter(Matcher.all_tiers())
+      # Global process state -- restore the DEFAULT (not every tier) so other
+      # tests and re-runs inherit what the system actually starts with.
+      Matcher.set_tier_filter(Matcher.default_tiers())
     end
   end
 end

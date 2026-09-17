@@ -25,7 +25,7 @@ import datetime
 
 from batch_pickem.payouts import IMPLIED_GOBLIN_PROB
 from batch_pickem.pushes import outcome
-from shared import identity, linestore, outcomestore, runlog
+from shared import db, identity, linestore, outcomestore, runlog
 
 STALE_JOB_H = 30.0
 
@@ -126,6 +126,43 @@ def build(days: float = 1.0) -> tuple[str, str]:
                  f"last {j['age_h']:.0f}h  p50 {(j['p50_s'] or 0):.1f}s")
     if not jobs:
         L.append("  nothing has run")
+
+    # --- how much of the board the live path reached yesterday ---
+    #
+    # REPORTED, NOT ALERTED, and that distinction is the whole point. The
+    # scrape upserts every row as source="scrape" at 17:00, so coverage is a
+    # sawtooth: ~0% right after the scrape, rebuilding through the evening as
+    # the extension and the websocket deltas re-touch rows. Any threshold on
+    # the LEVEL would fire daily at 17:01.
+    #
+    # It is also not a fault when it stays low -- the extension only captures
+    # while a PrizePicks tab is open, and not opening one is a choice, not a
+    # breakage. So this is a line in the morning digest rather than a push:
+    # the number, the leagues it reached, and what the cheapest improvement
+    # would have been.
+    try:
+        from shared import metrics
+
+        peak = max((v for _t, v in metrics.series("board_live_pct", hours=24.0)),
+                   default=None)
+        if peak is not None:
+            leagues = metrics.latest().get("board_live_leagues")
+            L.append("")
+            L.append(f"LIVE BOARD  peak {peak:.0f}% of rows re-touched in 24h"
+                     + (f", {leagues:.0f} league(s) reached" if leagues else ""))
+            # One /projections fetch converts a whole league at once, so the
+            # biggest single un-reached league is the cheapest real gain --
+            # naming it turns "coverage is low" into one click.
+            row = db.connect().execute(
+                "SELECT league, COUNT(*) - SUM(CASE WHEN source='live' THEN 1 ELSE 0 END) gap "
+                "FROM board GROUP BY league ORDER BY gap DESC LIMIT 1").fetchone()
+            total = db.connect().execute("SELECT COUNT(*) n FROM board").fetchone()["n"]
+            if row and row["gap"] and total:
+                L.append(f"            biggest gap: {row['league']} "
+                         f"({row['gap']:,} rows, +{100 * row['gap'] / total:.0f} pts "
+                         f"if you open that league once)")
+    except Exception:  # noqa: BLE001 -- a reporting line must never fail the digest
+        pass
 
     # --- is anything ready to alert on ---
     try:

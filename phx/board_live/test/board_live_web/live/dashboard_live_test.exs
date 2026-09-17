@@ -393,14 +393,24 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     assert html =~ "baseball_mlb"
   end
 
-  test "control tab shows a checkbox per real tier, all checked by default", %{conn: conn} do
+  test "control tab shows a checkbox per real tier, only the defaults checked", %{conn: conn} do
     {:ok, view, _html} = live(conn, "/")
     html = view |> element("button", "Control") |> render_click()
 
     assert html =~ "Tier filter"
 
-    for tier <- ~w(standard demon goblin) do
+    # Every real tier gets a checkbox, but only the DEFAULT set starts checked.
+    # Demon and goblin are offered and unticked -- available, not automatic.
+    for tier <- BoardLive.Matcher.all_tiers() do
+      assert has_element?(view, "input[type='checkbox'][phx-value-tier='#{tier}']")
+    end
+
+    for tier <- BoardLive.Matcher.default_tiers() do
       assert has_element?(view, "input[type='checkbox'][phx-value-tier='#{tier}'][checked]")
+    end
+
+    for tier <- BoardLive.Matcher.all_tiers() -- BoardLive.Matcher.default_tiers() do
+      refute has_element?(view, "input[type='checkbox'][phx-value-tier='#{tier}'][checked]")
     end
   end
 
@@ -457,7 +467,14 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     # singleton (async: true means other test files may be reading it
     # concurrently) -- restore the default regardless of how this test ends,
     # not just on its own happy path.
-    on_exit(fn -> BoardLive.Matcher.set_tier_filter(BoardLive.Matcher.all_tiers()) end)
+    on_exit(fn -> BoardLive.Matcher.set_tier_filter(BoardLive.Matcher.default_tiers()) end)
+
+    # Sets its OWN starting state rather than inheriting whatever the default
+    # happens to be. This test used to assume every tier was on, so changing
+    # the default to standard-only inverted its meaning: the demon click it
+    # called "unchecking" became a check. A toggle test should prove the
+    # round trip, not encode today's default.
+    BoardLive.Matcher.set_tier_filter(BoardLive.Matcher.all_tiers())
 
     {:ok, view, _html} = live(conn, "/")
     view |> element("button", "Control") |> render_click()
@@ -473,6 +490,19 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     # the same order, so compare as sets rather than lists.
     assert MapSet.new(BoardLive.Matcher.tier_filter()) ==
              MapSet.new(BoardLive.Matcher.all_tiers())
+  end
+
+  test "demon and goblin are off by default, and turning one on is one click", %{conn: conn} do
+    on_exit(fn -> BoardLive.Matcher.set_tier_filter(BoardLive.Matcher.default_tiers()) end)
+    BoardLive.Matcher.set_tier_filter(BoardLive.Matcher.default_tiers())
+
+    {:ok, view, _html} = live(conn, "/")
+    view |> element("button", "Control") |> render_click()
+
+    assert BoardLive.Matcher.tier_filter() == ~w(standard)
+
+    view |> element("input[phx-value-tier='demon']") |> render_click()
+    assert BoardLive.Matcher.tier_filter() == ~w(demon standard)
   end
 
   test "control tab's data lake section renders even with the lake GenServers not running",
@@ -691,6 +721,40 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     assert html =~ "BoardLive.Replay removed outright, 2026-09-15"
     assert html =~ "can&#39;t tell a"
     refute html =~ "BoardLive.Replay</text>"
+  end
+
+  # MOUNT MUST NOT SCAN THE ARCHIVE.
+  #
+  # assign_history/2 File.stream!s the day's matched.jsonl and JSON-decodes up
+  # to 500,000 lines to return 200. Running that at mount cost 2.4-2.7 seconds
+  # on EVERY page load, for a tab that is not even rendered until you click it
+  # -- and it got worse as the archive grew, which is why the dashboard felt
+  # slow exactly when streaming was working well.
+  test "mount does not load history rows, and opening the tab does", %{conn: conn} do
+    {:ok, view, _html} = live(conn, "/")
+
+    assert :sys.get_state(view.pid).socket.assigns.history_rows == []
+    refute :sys.get_state(view.pid).socket.assigns.history_loaded?
+
+    # The date picker still needs its options, so the cheap directory listing
+    # stays at mount -- only the row scan is deferred.
+    assert is_list(:sys.get_state(view.pid).socket.assigns.history_dates)
+
+    view |> element("button", "History") |> render_click()
+    assert :sys.get_state(view.pid).socket.assigns.history_loaded?
+  end
+
+  # Switching away and back must not re-scan: the cost this test exists to
+  # prevent is paid per scan, not per mount.
+  test "re-opening the History tab does not re-scan", %{conn: conn} do
+    {:ok, view, _html} = live(conn, "/")
+    view |> element("button", "History") |> render_click()
+    loaded = :sys.get_state(view.pid).socket.assigns.history_rows
+
+    view |> element("button", "Live") |> render_click()
+    view |> element("button", "History") |> render_click()
+
+    assert :sys.get_state(view.pid).socket.assigns.history_rows == loaded
   end
 
   test "Docs describe the Python UI's retirement and tab URLs, with no Ops box left",

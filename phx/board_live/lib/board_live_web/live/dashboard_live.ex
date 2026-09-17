@@ -11,6 +11,9 @@ defmodule BoardLiveWeb.DashboardLive do
   @max_rows 25
 
   @poll_interval_ms 1_000
+  # How often buffered stream messages are actually rendered. See the
+  # handle_info({:tick, ...}) clause for why this exists at all.
+  @flush_interval_ms 250
 
   @tabs ~w(live matched recommendations performance coverage control history docs)
 
@@ -22,6 +25,7 @@ defmodule BoardLiveWeb.DashboardLive do
       Phoenix.PubSub.subscribe(BoardLive.PubSub, BoardLive.Relay.Store.topic())
       Phoenix.PubSub.subscribe(BoardLive.PubSub, BoardLive.Performance.topic())
       Process.send_after(self(), :poll_control, @poll_interval_ms)
+      Process.send_after(self(), :flush_stream, @flush_interval_ms)
     end
 
     {:ok,
@@ -255,14 +259,88 @@ defmodule BoardLiveWeb.DashboardLive do
   defp blank_to_nil(s), do: s
 
   @impl true
+  # BUFFERED, NOT ASSIGNED. This is why the page stops fighting your clicks.
+  #
+  # These two used to assign on EVERY message. Measured 2026-09-16: 153
+  # quotes/sec off the live sockets, so the LiveView re-rendered and pushed a
+  # websocket diff 153 times a second and the browser applied 153 DOM patches a
+  # second. The server shrugged that off -- reductions sat under 1% of one core,
+  # max message queue 1, run queue 0 -- but the BROWSER's main thread is single
+  # threaded, and a click has to queue behind all of it. Hence "when it streams
+  # fast I can't click the other tabs".
+  #
+  # Returning the socket UNCHANGED is the whole trick: with no assign, change
+  # tracking finds nothing dirty, so no diff is computed and nothing is sent
+  # down the socket at all. The work moves to :flush_stream below, 4x a second.
+  #
+  # The buffer lives in the process dictionary rather than an assign precisely
+  # BECAUSE an assign would defeat the purpose -- assigning is the thing being
+  # avoided. It is process-local to this LiveView and dies with it.
   def handle_info({:tick, quote_}, socket) do
-    rows = [quote_ | socket.assigns.rows] |> Enum.take(@max_rows)
-    {:noreply, socket |> assign(:rows, rows) |> update(:tick_count, &(&1 + 1))}
+    if buffer_stream?() do
+      Process.put(:tick_buf, [quote_ | Process.get(:tick_buf, [])])
+      {:noreply, socket}
+    else
+      {:noreply,
+       socket
+       |> assign(:rows, Enum.take([quote_ | socket.assigns.rows], @max_rows))
+       |> update(:tick_count, &(&1 + 1))}
+    end
   end
 
   def handle_info({:matched, matched}, socket) do
-    matches = [matched | socket.assigns.matches] |> Enum.take(@max_rows)
-    {:noreply, socket |> assign(:matches, matches) |> update(:match_count, &(&1 + 1))}
+    if buffer_stream?() do
+      Process.put(:match_buf, [matched | Process.get(:match_buf, [])])
+      {:noreply, socket}
+    else
+      {:noreply,
+       socket
+       |> assign(:matches, Enum.take([matched | socket.assigns.matches], @max_rows))
+       |> update(:match_count, &(&1 + 1))}
+    end
+  end
+
+  # Gated the same way :start_parlay_stream and :start_archive are, and for the
+  # same reason: the test env wants the synchronous behaviour so a broadcast is
+  # observable in the very next render/1, while every real environment wants the
+  # throttle. Defaults to ON -- config/test.exs is the one place that turns it
+  # off, so a new environment gets the fast path rather than inheriting a
+  # test-only compromise.
+  defp buffer_stream?, do: Application.get_env(:board_live, :buffer_stream_updates, true)
+
+  # One render per @flush_interval_ms instead of one per message. 250ms is
+  # four updates a second: past the point a human can read a scrolling table,
+  # and ~38x fewer diffs than before.
+  #
+  # Counts come from the buffer length, so tick_count stays exact -- throttling
+  # the RENDER must not start throttling the arithmetic.
+  def handle_info(:flush_stream, socket) do
+    Process.send_after(self(), :flush_stream, @flush_interval_ms)
+
+    ticks = Process.get(:tick_buf, [])
+    matches = Process.get(:match_buf, [])
+    Process.put(:tick_buf, [])
+    Process.put(:match_buf, [])
+
+    socket =
+      if ticks == [] do
+        socket
+      else
+        socket
+        |> assign(:rows, Enum.take(ticks ++ socket.assigns.rows, @max_rows))
+        |> update(:tick_count, &(&1 + length(ticks)))
+      end
+
+    socket =
+      if matches == [] do
+        socket
+      else
+        socket
+        |> assign(:matches, Enum.take(matches ++ socket.assigns.matches, @max_rows))
+        |> update(:match_count, &(&1 + length(matches)))
+      end
+
+    {:noreply, socket}
   end
 
   # BoardLive.Relay.Store broadcasts this the moment a real deposit or
