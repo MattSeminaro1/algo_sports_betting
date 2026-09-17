@@ -22,3 +22,8 @@ __pycache__/
 # PowerShell redirection artefact: 2>$null inside a double-quoted string
 # creates a literal file called '$null'. Committed once already.
 $null
+
+# Erlang crash dumps. One got committed by a `git add -A` on 2026-09-16 --
+# 83,000 lines of VM state, from a `bin/board_live eval` run without the
+# service env. No secrets in it, but it has no business in history.
+erl_crash.dump
