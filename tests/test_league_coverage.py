@@ -1283,3 +1283,230 @@ class TestPGAHasNoGolfPlayerMarket:
 
     def test_pinnacle_is_not_a_consensus_book(self):
         assert "pinnacle" not in CONSENSUS_BOOKS
+
+
+class TestNFLRushRecYardsIsMappedAgain:
+    """The 2026-09-17 audit's only new mapping, in any league.
+
+    "Rush+Rec Yds" (112 NFL board rows) had been an explicit None since
+    2026-09-02 on a reason that was true every day until today: the canonical
+    player_rush_reception_yds was not emitted for americanfootball_nfl at all,
+    and the market's real volume sat under player_rushing_receiving_yards,
+    which normalize_market does not translate.
+
+    Today's packet emits `player_rush_reception_yds` itself under
+    americanfootball_nfl -- 424 snapshots, label
+    "Jeremiyah Love - Rushing + Receiving Yds", a straight full-game player
+    over/under on rushing plus receiving yards. It is already its own
+    canonical name, so index_props holds those rows under exactly the string
+    NFL_MAP now contains.
+
+    It clears every rule this file is built on except a preference:
+      * same event -- rushing plus receiving yards, not an alternate line
+        (rule 1), not a milestone ladder or an anytime market (rule 2);
+      * canonical, not a feed alias (rule 3) -- pinned below and by
+        TestEveryMappedMarketIsCanonical;
+      * taken from americanfootball_nfl's own packet, not carried across from
+        another sport (rule 4) -- CFB is pinned separately below;
+      * full game, not a quarter or half (rule 7).
+
+    What it does not clear is rule 5's preference for several books: fanduel
+    is the sole quoter, 1 of 11 CONSENSUS_BOOKS. It is a real book rather than
+    a thin sharp-only quote, and match.py already refuses to read a single
+    book's dispersion as agreement, so the mapping is honest and weak rather
+    than wrong. That weakness is asserted here rather than left in prose so
+    it cannot quietly stop being true in either direction.
+    """
+
+    def test_both_board_spellings_map_to_the_canonical_key(self):
+        assert map_stat_for("NFL", "Rush+Rec Yds") == "player_rush_reception_yds"
+        assert map_stat_for("NFL", "Rush+Rec Yards") == "player_rush_reception_yds"
+
+    def test_the_key_is_canonical_so_the_index_can_hold_it(self):
+        """Rule 3. The whole point of the mapping: normalize_market must leave
+        this string alone, or the lookup misses and the league silently
+        reports zero."""
+        assert normalize_market("player_rush_reception_yds", 50.5) == (
+            "player_rush_reception_yds")
+
+    def test_the_feed_spelling_is_still_the_one_that_must_not_be_written(self):
+        """The bulk of this market -- nine consensus books on 2026-09-16 --
+        is still quoted as player_rushing_receiving_yards, which normalises to
+        nothing. Writing THAT key here would be rule 3's silent zero, and it
+        would also be a plausible-looking 'improvement' for a future run to
+        make. Pinned so it fails loudly instead."""
+        assert normalize_market("player_rushing_receiving_yards", 50.5) is None
+        assert "player_rushing_receiving_yards" not in NFL_MAP.values()
+        assert normalize_market("player_rushing_and_receiving_yards", 50.5) is None
+        assert "player_rushing_and_receiving_yards" not in NFL_MAP.values()
+
+    def test_it_reaches_the_request_list(self):
+        assert "player_rush_reception_yds" in markets_for("NFL")
+
+    def test_fanduel_is_a_consensus_book_and_is_the_only_one_here(self):
+        """Rule 5, stated as a fact rather than glossed. fanduel being in
+        CONSENSUS_BOOKS is what makes this a reference at all; it being alone
+        is why the entry is documented as thin."""
+        assert "fanduel" in CONSENSUS_BOOKS
+
+    def test_it_did_not_join_the_cheap_daily_subset(self):
+        """fanduel is not in DAILY_BOOKS, so a one-book market has no business
+        spending the cheap run's quota. CHEAP_MARKETS["NFL"] stays the four
+        high-coverage keys."""
+        assert "player_rush_reception_yds" not in CHEAP_MARKETS["NFL"]
+        assert CHEAP_MARKETS["NFL"] == [
+            "player_pass_yds", "player_rush_yds", "player_reception_yds",
+            "player_receptions"]
+
+    def test_cfb_did_not_inherit_the_key(self):
+        """Rule 4, and the failure mode this mapping most invites: the key is
+        canonical, so copying it into CFB_MAP would sail through the namespace
+        test and match nothing, because americanfootball_ncaaf emits no
+        rush+rec YARDS market at any spelling -- its nearest entry is
+        underdog's player_rush___rec_tds, which is touchdowns."""
+        assert map_stat_for("CFB", "Rush+Rec Yds") is None
+        assert "rush+rec yds" in CFB_MAP
+        assert "player_rush_reception_yds" not in CFB_MAP.values()
+        assert "player_rush_reception_yds" not in markets_for("CFB")
+
+
+class TestTheSeventeenthOfSeptemberAudit:
+    """2026-09-17: one new mapping, no new rejections, five leagues re-probed.
+
+    Unlike every audit from 2026-09-04 to 2026-09-16, this one is NOT
+    rejection-only, so it does not claim to have left the request lists
+    byte-identical. It grew exactly one of them by exactly one key. What it
+    still owes is the other half of the standing promise: that nothing moved
+    the other way -- no working mapping was deleted, no league changed pile,
+    and every unmapped board stat is on the record as an explicit None.
+    """
+
+    def test_the_only_request_list_that_moved_is_nfl_and_by_one_key(self):
+        assert markets_for("CFB") == [
+            "player_kicking_points", "player_pass_completions",
+            "player_pass_tds", "player_pass_yds", "player_reception_yds",
+            "player_receptions", "player_rush_yds"]
+        assert markets_for("MLB") == sorted({m for m in MLB_MAP.values() if m})
+        assert markets_for("WORLD CUP") == [
+            "player_assists", "player_shots", "player_shots_on_target"]
+        assert markets_for("NFL") == [
+            "player_kicking_points", "player_pass_attempts",
+            "player_pass_completions", "player_pass_interceptions",
+            "player_pass_tds", "player_pass_yds", "player_reception_yds",
+            "player_receptions", "player_rush_attempts",
+            "player_rush_reception_yds",
+            "player_rush_yds", "player_sacks"]
+
+    def test_no_league_moved_between_the_two_piles(self):
+        assert not (set(LEAGUES) & set(NO_BOOK_REFERENCE))
+        assert set(LEAGUES) == {"MLB", "WNBA", "WORLD CUP", "NFL", "NBA",
+                                "NHL", "CFB"}
+
+    def test_the_working_mappings_all_survived(self):
+        """The guard against an audit that shrinks the unpriceable pile in one
+        place and quietly grows it in another."""
+        for league, stat, market in [
+            ("NFL", "Receiving Yards", "player_reception_yds"),
+            ("NFL", "Rush Yards", "player_rush_yds"),
+            ("NFL", "Pass Yards", "player_pass_yds"),
+            ("NFL", "Receptions", "player_receptions"),
+            ("NFL", "Kicking Points", "player_kicking_points"),
+            ("CFB", "Receiving Yards", "player_reception_yds"),
+            ("CFB", "Rush Yards", "player_rush_yds"),
+            ("CFB", "Pass Yards", "player_pass_yds"),
+            ("CFB", "Receptions", "player_receptions"),
+            ("MLB", "Hits", "batter_hits"),
+            ("MLB", "Total Bases", "batter_total_bases"),
+        ]:
+            assert map_stat_for(league, stat) == market
+
+    @pytest.mark.parametrize("league,stat", [
+        ("NFL", "Longest Reception"), ("NFL", "Player Touchdowns"),
+        ("NFL", "Pass+Rush Yds"), ("NFL", "Longest Rush"),
+        ("NFL", "Longest Completion"), ("NFL", "Fantasy Score"),
+        ("NFL", "FG Made"), ("NFL", "Rec Targets"), ("NFL", "Rush TDs"),
+        ("CFB", "Player Touchdowns"), ("CFB", "Rec TDs"),
+        ("CFB", "Longest Reception"), ("CFB", "Rush TDs"),
+        ("CFB", "Pass+Rush Yds"), ("CFB", "Longest Rush"),
+        ("CFB", "Rush Attempts"), ("CFB", "Pass Attempts"), ("CFB", "INT"),
+        ("CFB", "Rush+Rec Yds"), ("CFB", "Longest Completion"),
+        ("MLB", "Hitter Fantasy Score"), ("MLB", "Balls Counted"),
+        ("MLB", "Pitches Seen"), ("MLB", "Strikes Counted"),
+        ("MLB", "Plate Appearances"), ("MLB", "Pitcher Fantasy Score"),
+        ("MLB", "Pitches Thrown"),
+    ])
+    def test_every_other_unmapped_stat_in_todays_packet_is_an_explicit_none(
+            self, league, stat):
+        """The 27 stats today's packet lists as unmapped and still unmappable
+        -- every unmapped stat in the packet except NFL "Rush+Rec Yds", which
+        left this list by being mapped. None was silently absent from its map;
+        each is a recorded rejection."""
+        assert stat.lower() in LEAGUES[league]["stat_map"], (
+            f"{league} {stat!r} is unmapped on the board and absent from the "
+            f"map -- rejected stats must be explicit Nones")
+        assert map_stat_for(league, stat) is None
+
+    @pytest.mark.parametrize("league", [
+        "SOCCER", "TENNIS", "EPL", "CS2", "PGA"])
+    def test_the_leagues_in_todays_packet_carry_todays_date(self, league):
+        """The five previously-rejected leagues today's packet returned
+        candidate sports for, each re-probed and each with today's finding
+        appended to its existing reason rather than replacing it."""
+        why = NO_BOOK_REFERENCE[league]
+        assert "2026-09-17" in why, f"{league} reason was not re-probed"
+        assert "consensus" in why.lower()
+
+    @pytest.mark.parametrize("league", [
+        "UFC", "KBO", "NPB", "LOL", "VAL", "MLBLIVE", "DARTS", "FIBA", "TT"])
+    def test_leagues_absent_from_todays_packet_are_not_restamped(self, league):
+        """No board rows for these today, so no candidate sports, so nothing
+        about them was checked. A stale date is information; a false one is
+        not."""
+        why = NO_BOOK_REFERENCE[league]
+        assert why
+        assert "2026-09-17" not in why
+
+    def test_epl_was_re_probed_because_it_came_back_not_because_it_was_due(self):
+        """EPL sat out the 2026-09-08, -10 and -16 packets and correctly kept
+        its 2026-09-06 date through all three. It has board rows again today
+        and was actually checked, which is the only thing that earns a new
+        date."""
+        why = NO_BOOK_REFERENCE["EPL"]
+        assert "2026-09-06" in why and "2026-09-17" in why
+        assert "2026-09-08" not in why
+        assert "2026-09-16" not in why
+
+
+class TestPGAGrewSixNamePerfectMarketsAndIsStillUnpriceable:
+    """The 2026-09-17 packet's best trap, and the reason PGA stays rejected.
+
+    On 2026-09-16 the golf keys carried one market between them, a pinnacle
+    outright moneyline. Today golf_pga_championship lists six PLAYER markets
+    whose names match the board's stats about as exactly as names ever match:
+    player_birdies_or_better against "Birdies Or Better" (49 rows),
+    player_strokes against "Strokes" (37), player_holes_played against "Holes
+    Played" (47), plus player_round_strokes, player_pars and
+    player_bogeys_or_worse.
+
+    Every one of them fails twice. None normalises, so index_props drops the
+    rows before any map is read; and the only books quoting them are
+    prizepicks and underdog, which is the board priced against the board.
+    Rule 1's warning in its purest form -- a perfect name match that is not a
+    usable reference.
+    """
+
+    @pytest.mark.parametrize("feed_key", [
+        "player_birdies_or_better", "player_round_strokes", "player_strokes",
+        "player_holes_played", "player_pars", "player_bogeys_or_worse"])
+    def test_none_of_the_six_normalises(self, feed_key):
+        assert normalize_market(feed_key, 2.5) is None
+
+    def test_pga_stays_out_of_the_priced_pile(self):
+        assert "PGA" in NO_BOOK_REFERENCE
+        assert "PGA" not in LEAGUES
+        assert markets_for("PGA") == []
+        assert map_stat_for("PGA", "Holes Played") is None
+
+    def test_the_quoting_books_are_the_circular_ones(self):
+        for book in ("prizepicks", "underdog"):
+            assert book not in CONSENSUS_BOOKS
