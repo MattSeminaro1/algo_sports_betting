@@ -160,6 +160,22 @@ defmodule BoardLive.Matcher do
         pp_line: row.line_score,
         pp_tier: row.tier,
         pp_is_discounted: row.is_discounted,
+        # FLASH SALES REPLACE THE LINE, they do not annotate it -- a real row
+        # carried 57.5 discounted to 34.5. pp_line above is already the
+        # bettable number (BoardLive.Board.effective_line/1); this records what
+        # it was discounted FROM, which is what makes the discount measurable
+        # later rather than merely flagged.
+        pp_flash: Map.get(row, :flash?, false),
+        pp_base_line: Map.get(row, :base_line_score),
+        # SECONDS UNTIL FIRST PITCH/KICKOFF, negative once underway.
+        #
+        # Written into every archived match so the data lake can answer "how do
+        # lines move as game time approaches" on its own. Without it that
+        # question needs a join to the games table -- which only covers MLB --
+        # so for NFL, CFB and everything else it was simply unanswerable.
+        # Stamped at match time, which is the moment the quote was true.
+        secs_to_game: secs_to_game(Map.get(row, :start_time)),
+        pp_start_time: Map.get(row, :start_time),
         line_match: row.line_score == quote_.line,
         fair_prob_over: Float.round(p_over, 4),
         fair_prob_under: Float.round(p_under, 4),
@@ -170,6 +186,20 @@ defmodule BoardLive.Matcher do
       _ -> nil
     end
   end
+
+  # nil rather than a guess when the timestamp is missing or unparseable: a
+  # wrong countdown would quietly corrupt exactly the backtest this exists to
+  # enable, and "unknown" is a usable answer where "0" is not.
+  defp secs_to_game(nil), do: nil
+
+  defp secs_to_game(iso) when is_binary(iso) do
+    case DateTime.from_iso8601(iso) do
+      {:ok, start, _offset} -> DateTime.diff(start, DateTime.utc_now(), :second)
+      _ -> nil
+    end
+  end
+
+  defp secs_to_game(_), do: nil
 
   @doc false
   # WHAT THE PRIZEPICKS LINE ITSELF IMPLIES -- the half this used to throw away.

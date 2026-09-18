@@ -209,4 +209,33 @@ defmodule BoardLive.MatcherTest do
       assert m.line_edge == 0.0
     end
   end
+
+  describe "time to game, for the backtest" do
+    # WRITTEN INTO EVERY ARCHIVED MATCH so the data lake can answer "how do
+    # lines move as game time approaches" on its own. Without it that question
+    # needs a join to the games table, which only covers MLB -- so for NFL, CFB
+    # and everything else it was unanswerable.
+    test "counts down to kickoff" do
+      start = DateTime.utc_now() |> DateTime.add(3600, :second) |> DateTime.to_iso8601()
+      m = Matcher.match(@quote_, [Map.put(@standard_row, :start_time, start)])
+
+      assert m.secs_to_game > 3500 and m.secs_to_game <= 3600
+    end
+
+    test "goes negative once the game is underway" do
+      start = DateTime.utc_now() |> DateTime.add(-1800, :second) |> DateTime.to_iso8601()
+      m = Matcher.match(@quote_, [Map.put(@standard_row, :start_time, start)])
+
+      assert m.secs_to_game < 0, "a started game should read as negative, not zero"
+    end
+
+    # nil rather than a guess: a wrong countdown would quietly corrupt the very
+    # backtest this exists to enable, and "unknown" is usable where "0" is not.
+    test "unknown rather than zero when the timestamp is missing or junk" do
+      assert Matcher.match(@quote_, [@standard_row]).secs_to_game == nil
+
+      junk = Map.put(@standard_row, :start_time, "not a timestamp")
+      assert Matcher.match(@quote_, [junk]).secs_to_game == nil
+    end
+  end
 end

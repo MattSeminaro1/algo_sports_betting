@@ -194,4 +194,60 @@ defmodule BoardLive.BoardTest do
       assert map_size(BoardLive.Board.index_db_rows([no_status])) == 1
     end
   end
+
+  describe "flash sales and time to game" do
+    defp flash_row(attrs) do
+      Map.merge(
+        %{player: "A Player", stat: "Hits", line: 57.5, team: "AAA",
+          league: "MLB", tier: "standard", status: "pre_game"},
+        attrs
+      )
+    end
+
+    # A FLASH SALE REPLACES THE LINE, it does not annotate it. A real row on
+    # 2026-09-17 carried line=57.5 with flash_line=34.5 for DJ Moore Receiving
+    # Yards -- 40% softer, and the single biggest discount PrizePicks offers.
+    # Only the boolean is_discounted used to survive into the index, so the
+    # matcher paired book quotes against 57.5, a number nobody could bet.
+    test "the indexed line is the flash line, not the one it was cut from" do
+      [row] =
+        flash_row(%{flash_line: 34.5})
+        |> List.wrap()
+        |> BoardLive.Board.index_db_rows()
+        |> Map.values()
+        |> hd()
+        |> List.wrap()
+
+      assert row.line_score == 34.5, "matching would use a line you cannot bet"
+      assert row.base_line_score == 57.5, "the pre-discount line is worth keeping"
+      assert row.flash?
+      assert row.is_discounted
+    end
+
+    test "a normal row keeps its own line and is not marked flash" do
+      [row] =
+        flash_row(%{})
+        |> List.wrap()
+        |> BoardLive.Board.index_db_rows()
+        |> Map.values()
+        |> hd()
+        |> List.wrap()
+
+      assert row.line_score == 57.5
+      assert row.base_line_score == 57.5
+      refute row.flash?
+    end
+
+    test "start_time is carried through for the countdown" do
+      [row] =
+        flash_row(%{start_time: "2026-09-17T20:15:00.000-04:00"})
+        |> List.wrap()
+        |> BoardLive.Board.index_db_rows()
+        |> Map.values()
+        |> hd()
+        |> List.wrap()
+
+      assert row.start_time == "2026-09-17T20:15:00.000-04:00"
+    end
+  end
 end

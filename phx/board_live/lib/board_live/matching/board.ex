@@ -48,7 +48,7 @@ defmodule BoardLive.Board do
 
   @reload_interval_ms 5 * 60 * 1000
 
-  @db_columns ~w(player team league stat line tier is_promo flash_line status)a
+  @db_columns ~w(player team league stat line tier is_promo flash_line status start_time)a
 
   # WHAT YOU CAN ACTUALLY BET ON RIGHT NOW.
   #
@@ -191,7 +191,7 @@ defmodule BoardLive.Board do
   defp load_from_db do
     db_path()
     |> Sqlite.query(
-      "SELECT player, team, league, stat, line, tier, is_promo, flash_line, status FROM board",
+      "SELECT player, team, league, stat, line, tier, is_promo, flash_line, status, start_time FROM board",
       [],
       @db_columns
     )
@@ -290,7 +290,6 @@ defmodule BoardLive.Board do
       player_team: Map.get(row, :team),
       league: Map.get(row, :league),
       stat_type: row.stat,
-      line_score: row.line * 1.0,
       tier: Map.get(row, :tier) || "standard",
       # parse.py's own definition on the scrape side: a flash sale line
       # counts as a discount even when the raw is_promo flag doesn't --
@@ -298,7 +297,31 @@ defmodule BoardLive.Board do
       # so this reconstructs the same boolean board_latest.jsonl already
       # computes as is_discounted, rather than treating is_promo alone as
       # equivalent and quietly under-counting flash-only discounts.
-      is_discounted: Map.get(row, :is_promo) == 1 or not is_nil(Map.get(row, :flash_line))
+      is_discounted: Map.get(row, :is_promo) == 1 or not is_nil(Map.get(row, :flash_line)),
+      # THE LINE YOU WOULD ACTUALLY BET. A flash sale replaces the number, it
+      # does not annotate it: a real row on 2026-09-17 carried line=57.5 with
+      # flash_line=34.5 for DJ Moore Receiving Yards -- 40% softer. Until now
+      # only the boolean `is_discounted` survived here, so the matcher paired
+      # book quotes against 57.5 and the whole displaced-line analysis missed
+      # the single biggest discount PrizePicks offers.
+      #
+      # Both are kept: line_score stays the effective (bettable) number so
+      # every consumer is right by default, and base_line_score preserves what
+      # it was discounted FROM, which is the interesting part for backtesting.
+      line_score: effective_line(row),
+      base_line_score: row.line * 1.0,
+      flash?: not is_nil(Map.get(row, :flash_line)),
+      # ISO-8601 with an offset, straight from PrizePicks (e.g.
+      # "2026-09-17T20:15:00.000-04:00"). Kept as the string here and turned
+      # into a countdown at match time -- see BoardLive.Matcher.
+      start_time: Map.get(row, :start_time)
     }
+  end
+
+  defp effective_line(row) do
+    case Map.get(row, :flash_line) do
+      f when is_number(f) -> f * 1.0
+      _ -> row.line * 1.0
+    end
   end
 end

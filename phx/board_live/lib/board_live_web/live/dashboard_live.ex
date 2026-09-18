@@ -713,6 +713,7 @@ defmodule BoardLiveWeb.DashboardLive do
               <th class="py-1 pr-3">Fair Prob</th>
               <th class="py-1 pr-3">Edge</th>
               <th class="py-1 pr-3">PP line</th>
+              <th class="py-1 pr-3">To game</th>
             </tr>
           </thead>
           <tbody>
@@ -722,7 +723,12 @@ defmodule BoardLiveWeb.DashboardLive do
               <td class="py-1 pr-3">{r.market}</td>
               <td class="py-1 pr-3 capitalize">{r.tier}</td>
               <td class="py-1 pr-3 font-medium">{r.side}</td>
-              <td class="py-1 pr-3">{r.pp_line}</td>
+              <td class="py-1 pr-3">
+                {r.pp_line}
+                <span :if={r.flash} class="text-orange-600 text-xs font-semibold">
+                  FLASH from {r.base_line}
+                </span>
+              </td>
               <td class="py-1 pr-3">{r.book_line}</td>
               <td class="py-1 pr-3 text-xs">{Enum.join(r.books, ", ")}</td>
               <td class="py-1 pr-3 font-mono">
@@ -735,6 +741,7 @@ defmodule BoardLiveWeb.DashboardLive do
                 </span>
                 <span :if={r.line_edge == 0.0} class="text-gray-400">exact</span>
               </td>
+              <td class="py-1 pr-3 font-mono text-xs">{format_countdown(r.secs_to_game)}</td>
             </tr>
           </tbody>
         </table>
@@ -1495,6 +1502,14 @@ defmodule BoardLiveWeb.DashboardLive do
   # window is listed.
   # Pre-put_pp_view matches (already in the archive, and fixtures built before
   # the field existed) must still render rather than KeyError.
+  # "2h14m", "18m", "LIVE" -- a countdown is read at a glance, an ISO
+  # timestamp is not, and how close a line is to kickoff changes what it means.
+  defp format_countdown(nil), do: "-"
+  defp format_countdown(s) when s < 0, do: "LIVE"
+  defp format_countdown(s) when s < 3600, do: "#{div(s, 60)}m"
+  defp format_countdown(s) when s < 86_400, do: "#{div(s, 3600)}h#{rem(div(s, 60), 60)}m"
+  defp format_countdown(s), do: "#{div(s, 86_400)}d"
+
   defp fallback_side(m) do
     if m.fair_prob_over >= m.fair_prob_under, do: "Over", else: "Under"
   end
@@ -1530,6 +1545,9 @@ defmodule BoardLiveWeb.DashboardLive do
         book_line: Map.get(newest, :book_line),
         line_match: Map.get(newest, :line_match, true),
         line_edge: line_edge,
+        flash: Map.get(newest, :pp_flash, false),
+        base_line: Map.get(newest, :pp_base_line),
+        secs_to_game: Map.get(newest, :secs_to_game),
         books:
           group
           |> Enum.map(&Map.get(&1, :book))
