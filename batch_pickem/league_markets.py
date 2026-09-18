@@ -175,6 +175,26 @@ WNBA_MAP: dict[str, str | None] = {
     "turnovers": "player_turnovers",
     "fantasy score": None,
     "free throws made": "player_frees_made",
+    # --- added 2026-09-18: two stats new to the WNBA board, both rejected ---
+    # Points (Combo) (36 rows) -- two players' points added together, the same
+    # shape as MLB's "Pitcher Strikeouts (Combo)" and LOL's "MAPS 1-3 Kills
+    # (Combo)", and rejected the same way. match_board() joins one board row to
+    # ONE player, so a multi-player composite has nothing to join to before the
+    # market question is even asked; and no book quotes one anyway. "Combo"
+    # appears nowhere in basketball_wnba's listing, and that listing reaches
+    # down to 8-snapshot markets, so it is effectively complete rather than
+    # truncated by volume -- absent here means absent, not unlisted.
+    # FG Attempted (33 rows) -- `player_fg_attempted`, 36 snapshots,
+    # PRIZEPICKS AND NOBODY ELSE, which is the board priced against the board;
+    # it does not normalise either, so index_props drops it before any map is
+    # read. Its three neighbours are the same in both respects
+    # (player_3_pt_attempted 26 snapshots, player_free_throws_attempted 11,
+    # player_two_pointers_attempted 9, all prizepicks). The only attempt-shaped
+    # market on real books is `player_first_fg_scorer` (betrivers and parx, 120
+    # snapshots), and a FIRST-scorer market is one-sided under rule 2 and a
+    # different event besides -- who shoots first, not how many a player takes.
+    "points (combo)": None,
+    "fg attempted": None,
 }
 
 # Soccer (World Cup / any soccer league The Odds API covers).
@@ -280,6 +300,24 @@ SOCCER_MAP: dict[str, str | None] = {
 # in shared/feeds/parlayapi.py turn on ~15,000 snapshots of two-sided
 # consensus-book data, which is more than any mapping written here has ever been
 # worth. TOP OF THE OPERATOR LIST, ahead of the pass-TD split below.
+#
+# PARTLY OVERTAKEN 2026-09-18, and the correction lands on the first row of
+# that table rather than on the finding. The NFL feed now ALSO sends the
+# canonical `player_rush_attempts` itself ("Rush Attempts", 2,040 snapshots),
+# so that mapping is no longer invisible: it reaches bovada -- 1 of 11
+# CONSENSUS_BOOKS -- with pinnacle, prizepicks and underdog alongside it and
+# unusable. Two of three, not three of three. The other two rows are unchanged
+# and still reach nothing at all: player_passing_attempts (8 consensus books,
+# 2,967 snapshots) and player_interceptions (9 books, 2,806), neither
+# normalising and neither with a canonical twin anywhere in today's listing.
+#
+# The alias is worth exactly what it was, and for rush attempts it is now worth
+# something more specific: player_rushing_attempts is still there at 4,859
+# snapshots on NINE consensus books, so the alias is the difference between one
+# book and ten on a stat that is already mapped and already counted. The
+# 2026-09-08 figures in the table above are left as they were -- they are that
+# day's evidence, and restating them with today's would erase the comparison
+# this paragraph exists to make.
 NFL_MAP: dict[str, str | None] = {
     "pass yards": "player_pass_yds",
     "rush yards": "player_rush_yds",
@@ -388,6 +426,25 @@ NFL_MAP: dict[str, str | None] = {
     # match on `player_` and price a receiver against a game total. Nothing in
     # NFL_MAP may point at player_points; the tests pin that.
     #
+    # THE LABEL MOVED 2026-09-18 and the rejection survives it, which is worth
+    # the ink because the reason underneath it is now a different reason -- the
+    # exact failure mode this file keeps catching, where a rejection stays
+    # correct while the sentence explaining it quietly stops being true.
+    # americanfootball_nfl's player_points is bovada's "Fantasy Points" today
+    # (2,604 snapshots, bovada and underdog). "Total Points Range" has moved to
+    # pinnacle's `player_game_props` (2,231 snapshots), which does not normalise
+    # and therefore cannot be named from this file at all. So the NFL trap has
+    # turned into the MLB and CFB one: a genuine player fantasy-points market
+    # rather than a game total wearing a player_ prefix.
+    #
+    # It stays unmapped on the grounds this file applies to fantasy everywhere.
+    # Rule 1: fantasy score is a scoring formula, not an event -- bovada's
+    # weights are not PrizePicks' weights, so the same afternoon settles
+    # differently on each and a name match says nothing about whether the two
+    # resolve together. Rule 5: one consensus book at 2,604 snapshots is thin.
+    # "Fantasy Score" (273 rows) stays None, nothing in NFL_MAP may point at
+    # player_points, and the tests still pin both.
+    #
     # Everything else on the NFL board was re-checked and the reasons above
     # still hold: interceptions (5 books) and rushing/passing attempts (5-6
     # books) are genuine two-sided markets that normalise to nothing, and
@@ -451,6 +508,32 @@ NFL_MAP: dict[str, str | None] = {
     "completions in first 10 pass attempts": None,
     "rush yards per carry": None,
     "rush yards in first 5 attempts": None,
+    # --- 2026-09-18: three stats new to the NFL board, all rejected ---
+    # Anytime TDs (451 rows) is the same rule 2 rejection as CFB's, recorded in
+    # full in CFB_MAP and the same in every respect here: americanfootball_nfl
+    # quotes player_anytime_touchdown_scorer (18,689 snapshots on SIX consensus
+    # books), player_anytime_td (14,502, bovada and fanduel) and
+    # player_anytime_touchdowns (12,264, fliff and sleeper). Enormous volume,
+    # real books, and every one of them ONE-SIDED -- "will he score", a yes/no
+    # on a single event, with nothing on the other side to devig against the
+    # board's over/under count. None of the three normalises either. The
+    # first-half and first-quarter variants (player_anytime_td_1st_half /
+    # _1st_quarter, bovada) fail rule 7 on top of that.
+    #
+    # Punts (26 rows) and Yards on First Reception (83) are rejected on
+    # absence, and the absence is worth stating precisely rather than as "no
+    # market exists". The packet lists the top 80 markets per sport key by
+    # volume, and for americanfootball_nfl that cut lands at 720 snapshots.
+    # Neither a punt market nor a first-reception market appears anywhere in
+    # those 80 -- not thin, not one-sided, not there -- so if either exists at
+    # all it sits below 720 snapshots, thinner than every market this file has
+    # already rejected as too thin to devig. Yards on First Reception would
+    # also fail rule 7 if it appeared: a book quotes the full game, and the
+    # yardage on one particular catch is a slice of it, the same objection as
+    # Rush Yards in First 5 Attempts directly above.
+    "anytime tds": None,
+    "punts": None,
+    "yards on first reception": None,
 }
 
 # College football.
@@ -552,6 +635,16 @@ CFB_MAP: dict[str, str | None] = {
     # circular, so 0 of 11 consensus books, at 11 snapshots. The CFB board also
     # posted no Rush Attempts rows at all today, so a mapping would price
     # nothing against nothing. Stays None on rule 5, not on reachability.
+    #
+    # RE-CHECKED 2026-09-18: half of that has gone out of date and the verdict
+    # has not. The board HAS posted Rush Attempts rows today -- 124 of them --
+    # so "would price nothing against nothing" no longer applies and should not
+    # be read as though it did. What still applies is the books.
+    # americanfootball_ncaaf's canonical player_rush_attempts is up to 778
+    # snapshots, and the two quoting it are still prizepicks and underdog, both
+    # pick'em products _usable() drops as circular. 0 of 11 consensus books, so
+    # mapping it would price 124 board rows against the board itself. Stays
+    # None on rule 5, exactly as before, for a reason that is still true.
     # (player_passing_attempts is unchanged and still in the old group: bet365
     # and hardrock quote it, 10 snapshots, and it does not normalise.)
     "longest reception": None,
@@ -563,6 +656,31 @@ CFB_MAP: dict[str, str | None] = {
     # a future reader sees they were considered and rejected, not overlooked:
     # touchdown and FG props are quoted as anytime/milestone markets only.
     "player touchdowns": None,
+    # ADDED 2026-09-18, and it is the largest unmapped stat in the whole packet:
+    # 2,059 CFB board rows, 27% of the CFB board, behind one stat that had no
+    # entry here at all. `.get()` already returned None, so this changes no
+    # behaviour; it changes the record, and this one was worth the record
+    # because by BOOK COUNT it is the strongest market in the NCAAF listing
+    # that nothing maps to, and it is still unusable.
+    #
+    # americanfootball_ncaaf quotes anytime touchdowns three ways:
+    #   player_anytime_touchdown_scorer  "62 Anytime Touchdown Scorer"  8,296
+    #     snapshots on SIX consensus books (bet365, caesars, draftkings,
+    #     fanatics, fanduel, hardrock) -- exactly the profile rule 5 says to
+    #     prefer, on a market rule 2 refuses.
+    #   player_anytime_touchdowns   "anytime_touchdowns"   51,372 snapshots,
+    #     sleeper only, circular.
+    #   player_anytime_tds          "Anytime TDs"          1,194, prizepicks
+    #     itself, the purest circularity available.
+    # None of the three normalises, so index_props drops them all before any
+    # map is read -- but that is the reachability objection, and the one that
+    # would survive an alias is the shape. "Will he score?" is a yes/no on one
+    # event with no other side to devig; the board's Anytime TDs line is priced
+    # over and under. Its neighbours in the listing are the same shape for the
+    # same reason -- first and last scorer, to score 2+ and 3+, and the
+    # receiving/rushing/passing yardage milestone ladders, all one-sided and
+    # all on 4-6 consensus books. Volume and book count are not the test.
+    "anytime tds": None,
     # Refined 2026-09-03. "anytime/milestone only" was true of Player
     # Touchdowns (anytime/first/last/2+/3+ across 5-6 books) but not quite of
     # these two: betr does quote a straight "Receiving TD" / "Rushing TD" /
@@ -835,6 +953,76 @@ NHL_MAP: dict[str, str | None] = {
 #     get today's re-probe appended. VAL's reason was undated and last
 #     touched before this file tracked consensus counts, so it now has one.
 # ---------------------------------------------------------------------------
+#
+# ---------------------------------------------------------------------------
+# 2026-09-18 coverage audit. Board 45,681 rows, 20,324 mapped (44.5%). Eight
+# leagues in the packet: SOCCER, CFB, NFL, EPL, MLB, CS2, TENNIS and WNBA.
+# ZERO new mappings, SIX new rejections, and three reasons corrected that had
+# stopped being true.
+#
+# Method unchanged and run from the market side, because that direction
+# terminates: for every market in every candidate sport key, take the canonical
+# key from `normalises_to` (never from `use_this_key`, which falls back to the
+# FEED key when a market does not normalise), re-check it against the live
+# normalize_market, then intersect the bookmaker list with CONSENSUS_BOOKS.
+# Re-checking the packet against the live function is not ceremony: it is the
+# only way to notice an alias landing, and today it found one disagreement --
+# baseball_mlb's player_strikeouts, which the packet reports as
+# non-normalising because it is scored without a line, while normalize_market
+# splits it by line into batter_ and pitcher_strikeouts. Both already mapped.
+#
+# The result in the configured leagues, for the seventh consecutive audit:
+# every reachable canonical key quoted by at least one consensus book is
+# already mapped. MLB 17 of 17, WNBA 8 of 8, CFB 5 of 5, NFL 9 of 9. The only
+# unmapped reachable key in any of them is NFL player_points, the standing
+# trap, and today it changed disguise again -- see NFL_MAP.
+#
+# The six new rejections, all stats the board has started posting and none of
+# which had an entry in its map:
+#   * CFB Anytime TDs (2,059 rows, 27% of the CFB board and the largest
+#     unmapped stat in the packet) and NFL Anytime TDs (451). Rule 2, and the
+#     clearest case of it yet: player_anytime_touchdown_scorer is on SIX
+#     consensus books in both sports at 8,296 and 18,689 snapshots. It is a
+#     yes/no on one event with no other side to devig, while the board line is
+#     an over/under count. Book count is not the test.
+#   * NFL Punts (26) and Yards on First Reception (83) -- absent from the 80
+#     markets the packet lists for americanfootball_nfl, a listing truncated by
+#     volume at 720 snapshots, so anything that exists is thinner than every
+#     market already rejected here as too thin. First Reception is a rule 7
+#     slice of the game besides.
+#   * WNBA Points (Combo) (36) -- two players summed, and match_board joins one
+#     row to one player; no book quotes it either.
+#   * WNBA FG Attempted (33) -- prizepicks alone at 36 snapshots, and it does
+#     not normalise.
+#
+# The three corrections, each of the same class this file keeps finding -- a
+# rejection that is still right for a reason that has stopped being true:
+#   * NFL player_points is bovada's "Fantasy Points" today, not the banded
+#     "Total Points Range" game total the 2026-09-03 note describes; that label
+#     has moved to pinnacle's non-normalising player_game_props. Still
+#     unmapped, now on the fantasy grounds rather than the wrong-event ones.
+#   * player_rush_attempts is no longer one of the three NFL mappings that
+#     reach nothing. The feed now sends the canonical spelling as well (2,040
+#     snapshots, bovada), so that stat reaches one consensus book instead of
+#     none. Two of three remain blocked on an alias; see above NFL_MAP.
+#   * CFB "rush attempts" was rejected partly because the board posted no such
+#     rows. It posts 124 today. The books are still prizepicks and underdog, so
+#     the verdict holds on rule 5 alone, which is what the note now says.
+#
+# What would still move coverage is not in this file, and it has not changed:
+# the biggest blocked markets are non-normalising feed keys on 8-9 consensus
+# books -- player_longest_reception (8 books, 14,007 snapshots, against 901
+# NFL Longest Reception rows), player_interceptions (9), player_rushing_
+# attempts (9), player_longest_completion (8), player_passing_attempts (8),
+# player_longest_rush (7) and NCAAF player_passing_tds (5). Each needs one
+# alias in shared/feeds/parlayapi.py. Writing any of them here would be the
+# silent zero this module's docstring exists to describe.
+#
+# SOCCER, EPL, TENNIS and CS2 were in today's packet and hold at 0 of 11
+# consensus books, each with today's re-probe appended to its existing reason
+# rather than replacing it. UFC, KBO, NPB, LOL, VAL, FIBA, DARTS, MLBLIVE, TT
+# and PGA were NOT in today's packet and are not restamped.
+# ---------------------------------------------------------------------------
 
 # Keys are PrizePicks board league names. Leagues configured here activate
 # automatically the moment (a) the board has rows for them and (b) The Odds
@@ -889,6 +1077,12 @@ LEAGUES: dict[str, dict] = {
 # the board's stats, and every one of them is prizepicks/underdog and
 # non-normalising, so the league stays here. UFC, KBO, NPB, LOL, VAL, FIBA,
 # DARTS, MLBLIVE and TT were not in today's packet and are NOT restamped.
+#
+# 2026-09-18 applies it to four: SOCCER, EPL, TENNIS and CS2, each with today's
+# re-probe appended rather than substituted, and all four still at 0 of 11
+# consensus books. PGA joins the not-restamped list this time -- it had board
+# rows on 2026-09-17 and none today, so it keeps yesterday's date, which is the
+# same rule that kept EPL's 2026-09-06 date through three packets.
 NO_BOOK_REFERENCE: dict[str, str] = {
     # Re-probed 2026-09-04 across all six tennis keys; verdict unchanged and
     # the evidence is now sharper on two points the old reason glossed.
@@ -974,7 +1168,22 @@ NO_BOOK_REFERENCE: dict[str, str] = {
               "totals and set handicaps, pinnacle-heavy and with no player "
               "to join to; table_tennis's player_points is still bovada's "
               "Odd/Even parity market, rejected on shape rather than book; "
-              "0 of 11 consensus books on any tennis player market",
+              "0 of 11 consensus books on any tennis player market"
+              "; re-probed 2026-09-18 and unchanged for the sixth "
+              "consecutive packet -- tennis/tennis_other's player menu "
+              "(games_won 1,328 snapshots, games_played 1,161, breakpts_won "
+              "715, 1st_set_games_won 420, sets_won 317, double_faults 227, "
+              "aces 213) is sleeper, underdog and prizepicks only and not one "
+              "entry normalises; the single canonical key under any tennis "
+              "sport key is underdog's player_points, and today its label is "
+              "'Breakpoints Won' (322 snapshots) -- a near-perfect name match "
+              "for the board's 39 Break Points Won rows, sitting on a pick'em "
+              "product, which is rule 1 and rule 5 in one row; tennis's "
+              "moneyline, spreads and totals are on 4 consensus books but are "
+              "match-level with no player to join to, and table_tennis's "
+              "player_points is still bovada's Odd/Even parity market, "
+              "rejected on shape; 0 of 11 consensus books on any tennis "
+              "player market",
     # Re-probed 2026-09-02: the old reason ("soccer_epl returns nothing") is out
     # of date -- soccer_epl now lists 256 markets including two-sided goals,
     # assists and shots on target. It is still unusable, for a different reason:
@@ -1021,7 +1230,16 @@ NO_BOOK_REFERENCE: dict[str, str] = {
            "esports_lol) still add only underdog Maps 1+2 props including the "
            "player_shots_on_goal headshots collision described in the CS2 "
            "entry, and esports_dota_2_epl_masters remains a name collision on "
-           "'EPL' rather than football",
+           "'EPL' rather than football"
+           "; re-probed 2026-09-18 and unchanged -- soccer_epl's four "
+           "normalising markets (shots on target 1,712 snapshots, shots 928, "
+           "goals 822, assists 765) are novig and sleeper only, while the "
+           "SAME sport key's moneyline sits on 7 consensus books, which is "
+           "this league's whole problem in one line: real books are present "
+           "and none of them quotes a player prop; 0 of 11 consensus for the "
+           "second consecutive packet, and the esports keys in the candidate "
+           "list still contribute only underdog Maps 1+2+3 composites and the "
+           "player_shots_on_goal headshots collision",
     # Re-probed 2026-09-04 across all six candidate keys. soccer_other is the
     # closest this league has ever come: five normalising markets, and
     # player_goals alone has 7,987 snapshots against 958 board rows. It fails on
@@ -1093,7 +1311,19 @@ NO_BOOK_REFERENCE: dict[str, str] = {
               "packet; soccer_usa_mls's 115 markets put 28 books behind "
               "moneyline and none behind a player; Tackles (1,475 rows) and "
               "Goal + Assist (990, a two-stat composite no book quotes as one "
-              "market) still have no candidate market of any shape",
+              "market) still have no candidate market of any shape"
+              "; re-probed 2026-09-18 and unchanged for the seventh "
+              "consecutive packet -- soccer_other's five normalising markets "
+              "(goals 8,253 snapshots, shots on target 7,937, assists 7,119, "
+              "the shots_on_goal 'Shots Attempted' collision 2,853 and shots "
+              "791) are novig, prizepicks and underdog only, and soccer_epl's "
+              "four are novig and sleeper only, so 0 of 11 consensus books; "
+              "Tackles (875 rows) has only prizepicks' player_tackles at 278 "
+              "snapshots and Fouls (560) only novig's and prizepicks' "
+              "player_fouls at 1,262, neither of which normalises; Goal + "
+              "Assist (938) is still the two-stat composite no book quotes as "
+              "one market, and Passes Attempted (58) and Outfield Fantasy "
+              "Score (38) are prizepicks-only at 47 and 31 snapshots",
     # Re-confirmed 2026-09-04 and the shape has not moved: baseball_kbo's five
     # markets are spreads / totals / moneyline / alternate_spreads /
     # alternate_totals from betmgm and pinnacle. All five are game-level, so
@@ -1177,7 +1407,16 @@ NO_BOOK_REFERENCE: dict[str, str] = {
            "1+2', underdog only at 53 snapshots; 0 of 11 consensus books, and "
            "all four board stats are per-map anyway, which is the period-prop "
            "guard before the book question is even reached; the five "
-           "tournament keys carry 0-3 pinnacle game lines each",
+           "tournament keys carry 0-3 pinnacle game lines each"
+           "; re-probed 2026-09-18 and unchanged -- esports_cs2's per-map "
+           "kills and headshots (map 1 at 9,030 and 6,975 snapshots, maps 1-2 "
+           "at 6,910 and 4,955, map 3) are sleeper, underdog or prizepicks "
+           "and none of them normalises, and the player_shots_on_goal "
+           "collision is underdog's 'Headshots on Map 1' at 2,018 snapshots, "
+           "a single pick'em product wearing the NHL key; 0 of 11 consensus "
+           "books, and all four board stats are per-map anyway, which is the "
+           "period-prop guard reached before the book question; the five "
+           "tournament keys are pinnacle-only game lines",
     # RENAMED from "LoL" 2026-09-10. base_league() upper-cases the board name
     # before any lookup reaches this file (run/stream.py hit the identical bug
     # on 2026-09-07 and fixed it the same way -- see its comment on
