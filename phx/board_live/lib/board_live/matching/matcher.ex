@@ -165,10 +165,61 @@ defmodule BoardLive.Matcher do
         fair_prob_under: Float.round(p_under, 4),
         at: DateTime.utc_now()
       }
+      |> put_pp_view(row.line_score, quote_.line, p_over, p_under)
     else
       _ -> nil
     end
   end
+
+  @doc false
+  # WHAT THE PRIZEPICKS LINE ITSELF IMPLIES -- the half this used to throw away.
+  #
+  # Enum.min_by above pairs a quote with the CLOSEST PrizePicks line, and 45.5%
+  # of real matches are not the same number (measured 2026-09-17 over 249,559
+  # matches: 28% differ by 1.0, and the tail reaches 180 yards). Until now the
+  # match carried the book's probability and nothing said which line it
+  # belonged to, so the UI showed "Over, 58%" against a PrizePicks line the 58%
+  # was never about.
+  #
+  # A displaced line is not noise, though. It is the most useful thing on the
+  # board, and it can be priced WITHOUT a distribution model, because
+  # P(X > line) is monotonically decreasing in `line`:
+  #
+  #   PP line BELOW the book's  -> over is EASIER  -> P(over pp) >= p_over
+  #   PP line ABOVE the book's  -> under is EASIER -> P(under pp) >= p_under
+  #
+  # So `pp_prob_floor` is a genuine lower bound, not an estimate: books say 52%
+  # to clear 40, PrizePicks offers 20, therefore clearing 20 is AT LEAST 52%
+  # and realistically far more. No assumption about the shape of anything.
+  #
+  # What this deliberately does NOT do is turn that bound into a point
+  # estimate. That needs a distribution and a per-market spread, and a number
+  # like "91%" invented from an assumption would read exactly like the
+  # measured ones next to it. batch_pickem/distribution.py already fits real
+  # models from game logs; the right way to add a point estimate later is to
+  # calibrate against graded outcomes in the archive, not to guess here.
+  def put_pp_view(match, pp_line, book_line, p_over, p_under)
+      when is_number(pp_line) and is_number(book_line) do
+    {side, floor, displacement} =
+      cond do
+        pp_line < book_line -> {"Over", p_over, book_line - pp_line}
+        pp_line > book_line -> {"Under", p_under, pp_line - book_line}
+        p_over >= p_under -> {"Over", p_over, 0.0}
+        true -> {"Under", p_under, 0.0}
+      end
+
+    match
+    |> Map.put(:pp_side, side)
+    |> Map.put(:pp_prob_floor, Float.round(floor, 4))
+    # Relative, because raw units do not compare across markets: 1.0 of a hits
+    # line is enormous and 1.0 of a passing-yards line is nothing.
+    |> Map.put(:line_edge, relative(displacement, book_line))
+  end
+
+  def put_pp_view(match, _pp, _book, _o, _u), do: match
+
+  defp relative(_displacement, book_line) when book_line in [0, 0.0], do: 0.0
+  defp relative(displacement, book_line), do: Float.round(displacement / abs(book_line), 4)
 
   # devig_two_way/2 assumes real odds on both sides; a quote that slipped
   # through with a zero or otherwise invalid price shouldn't crash the

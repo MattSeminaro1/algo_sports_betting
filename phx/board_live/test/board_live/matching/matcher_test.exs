@@ -151,4 +151,62 @@ defmodule BoardLive.MatcherTest do
       Matcher.set_tier_filter(Matcher.default_tiers())
     end
   end
+
+  describe "the PrizePicks line's own view" do
+    # THE BUG THIS EXISTS FOR. Enum.min_by pairs a quote with the CLOSEST
+    # PrizePicks line, and 45.5% of real matches are at a different number
+    # (measured 2026-09-17 over 249,559 matches; the tail reached 180 yards --
+    # a book quoting 300.5 Pass Yards paired with a PrizePicks line of 120.5).
+    # The match carried the BOOK's probability and nothing said so, so the UI
+    # showed "Over, 58%" against a line the 58% was never about.
+    test "a softer PrizePicks line favours Over, with the book's prob as a FLOOR" do
+      row = %{@standard_row | line_score: 20.0}
+      # Book: 40 is a near coinflip. PrizePicks offers 20.
+      q = %{@quote_ | line: 40.0, over_american: -105, under_american: -115}
+
+      m = Matcher.match(q, [row])
+
+      assert m.pp_side == "Over"
+      # Guaranteed by monotonicity: clearing 20 is at least as likely as 40.
+      assert m.pp_prob_floor == m.fair_prob_over
+      assert m.line_edge > 0, "a softer line should register as an opportunity"
+      refute m.line_match
+    end
+
+    test "a harder PrizePicks line favours Under, by the same argument" do
+      row = %{@standard_row | line_score: 60.0}
+      q = %{@quote_ | line: 40.0, over_american: -105, under_american: -115}
+
+      m = Matcher.match(q, [row])
+
+      assert m.pp_side == "Under"
+      assert m.pp_prob_floor == m.fair_prob_under
+      assert m.line_edge > 0
+    end
+
+    test "an exact line match keeps the higher-probability side and no displacement" do
+      q = %{@quote_ | line: @standard_row.line_score}
+      m = Matcher.match(q, [@standard_row])
+
+      assert m.line_match
+      assert m.line_edge == 0.0
+      expected = if m.fair_prob_over >= m.fair_prob_under, do: "Over", else: "Under"
+      assert m.pp_side == expected
+    end
+
+    # Relative, because raw units do not compare across markets: 1.0 off a hits
+    # line is enormous and 1.0 off a passing-yards line is nothing.
+    test "displacement is relative to the book line, not absolute" do
+      near = Matcher.match(%{@quote_ | line: 40.0}, [%{@standard_row | line_score: 39.0}])
+      far = Matcher.match(%{@quote_ | line: 4.0}, [%{@standard_row | line_score: 3.0}])
+
+      assert far.line_edge > near.line_edge,
+             "1.0 off a line of 4 must rank above 1.0 off a line of 40"
+    end
+
+    test "a zero book line cannot divide by zero" do
+      m = Matcher.match(%{@quote_ | line: 0.0}, [%{@standard_row | line_score: 2.0}])
+      assert m.line_edge == 0.0
+    end
+  end
 end

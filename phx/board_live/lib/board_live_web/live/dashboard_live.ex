@@ -669,7 +669,16 @@ defmodule BoardLiveWeb.DashboardLive do
       </div>
       <div :if={@tab == "recommendations"}>
         <p class="text-xs text-gray-500 mb-2">
-          Ranked by edge = |fair probability - 0.50| -- how far the devigged
+          <strong>Side is the PrizePicks line's direction, not the book's.</strong>
+          The books quote one number and PrizePicks offers another 45% of the
+          time, so a row is ranked by how much SOFTER the PrizePicks line is:
+          books saying 52% to clear 40 while PrizePicks offers 20 means
+          clearing 20 is <em>at least</em> 52% -- guaranteed, because a lower
+          line is always easier. That is why those rows show &ge; and why
+          Fair Prob is a floor, not an estimate. Turning the floor into a point
+          estimate needs a distribution model calibrated against graded
+          outcomes, which is deliberately not done yet.
+          Edge = |fair probability - 0.50| -- how far the devigged
           book price is from a coinflip. This is NOT PrizePicks-specific EV:
           it doesn't account for payout-tier multipliers (batch_pickem's
           price_tiers.py models those with a playing-time-adjusted
@@ -703,6 +712,7 @@ defmodule BoardLiveWeb.DashboardLive do
               <th class="py-1 pr-3">Book(s)</th>
               <th class="py-1 pr-3">Fair Prob</th>
               <th class="py-1 pr-3">Edge</th>
+              <th class="py-1 pr-3">PP line</th>
             </tr>
           </thead>
           <tbody>
@@ -715,8 +725,16 @@ defmodule BoardLiveWeb.DashboardLive do
               <td class="py-1 pr-3">{r.pp_line}</td>
               <td class="py-1 pr-3">{r.book_line}</td>
               <td class="py-1 pr-3 text-xs">{Enum.join(r.books, ", ")}</td>
-              <td class="py-1 pr-3 font-mono">{r.prob}</td>
+              <td class="py-1 pr-3 font-mono">
+                <span :if={!r.line_match} class="text-gray-400">&ge;</span>{r.prob}
+              </td>
               <td class="py-1 pr-3 font-mono text-green-600">+{r.edge}</td>
+              <td class="py-1 pr-3 font-mono">
+                <span :if={r.line_edge > 0} class="text-blue-600">
+                  {Float.round(r.line_edge * 100, 1)}% softer
+                </span>
+                <span :if={r.line_edge == 0.0} class="text-gray-400">exact</span>
+              </td>
             </tr>
           </tbody>
         </table>
@@ -1475,6 +1493,14 @@ defmodule BoardLiveWeb.DashboardLive do
   # not a book consensus like batch_pickem/match.py's _consensus_at_line),
   # but every distinct book seen for that leg across the whole @matches
   # window is listed.
+  # Pre-put_pp_view matches (already in the archive, and fixtures built before
+  # the field existed) must still render rather than KeyError.
+  defp fallback_side(m) do
+    if m.fair_prob_over >= m.fair_prob_under, do: "Over", else: "Under"
+  end
+
+  defp fallback_prob(m), do: max(m.fair_prob_over, m.fair_prob_under)
+
   def top_recommendations(matches, n \\ 10) do
     matches
     |> Enum.group_by(&{&1.player, &1.market})
@@ -1483,10 +1509,14 @@ defmodule BoardLiveWeb.DashboardLive do
       # new match, and Enum.group_by preserves relative order within a group.
       newest = hd(group)
 
-      {side, prob} =
-        if newest.fair_prob_over >= newest.fair_prob_under,
-          do: {"Over", newest.fair_prob_over},
-          else: {"Under", newest.fair_prob_under}
+      # THE PRIZEPICKS LINE'S OWN VIEW, not the book's. This used to take the
+      # higher of fair_prob_over/under -- which answers a question about the
+      # BOOK's line, and 45.5% of matches sit at a different number. See
+      # BoardLive.Matcher.put_pp_view/5 for why a displaced line can be priced
+      # as a lower bound without assuming any distribution.
+      side = Map.get(newest, :pp_side) || fallback_side(newest)
+      prob = Map.get(newest, :pp_prob_floor) || fallback_prob(newest)
+      line_edge = Map.get(newest, :line_edge) || 0.0
 
       %{
         player: newest.player,
@@ -1498,6 +1528,8 @@ defmodule BoardLiveWeb.DashboardLive do
         tier: newest.pp_tier,
         pp_line: newest.pp_line,
         book_line: Map.get(newest, :book_line),
+        line_match: Map.get(newest, :line_match, true),
+        line_edge: line_edge,
         books:
           group
           |> Enum.map(&Map.get(&1, :book))
@@ -1509,7 +1541,14 @@ defmodule BoardLiveWeb.DashboardLive do
         edge: Float.round(prob - 0.5, 4)
       }
     end)
-    |> Enum.sort_by(& &1.edge, :desc)
+    # RANKED BY THE SOFTER LINE FIRST, and this is the whole point of the
+    # change. Sorting by `edge` alone buries the best opportunities: books at
+    # 40 saying 52% while PrizePicks offers 20 yields edge = 0.02, which looks
+    # negligible and is in fact close to a lock. `line_edge` is how much softer
+    # the PrizePicks line is, relative to the book's, so it ranks that row
+    # where it belongs. `edge` (the guaranteed floor above a coinflip) breaks
+    # ties among equally-displaced lines.
+    |> Enum.sort_by(&{&1.line_edge, &1.edge}, :desc)
     |> Enum.take(n)
   end
 
