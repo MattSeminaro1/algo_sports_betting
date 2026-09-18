@@ -48,7 +48,26 @@ defmodule BoardLive.Board do
 
   @reload_interval_ms 5 * 60 * 1000
 
-  @db_columns ~w(player team league stat line tier is_promo flash_line)a
+  @db_columns ~w(player team league stat line tier is_promo flash_line status)a
+
+  # WHAT YOU CAN ACTUALLY BET ON RIGHT NOW.
+  #
+  # The board is an archive as much as a menu: shared/boardstore.py keeps rows
+  # for 36 hours, so a scrape at 17:00 leaves this table holding last night's
+  # games alongside tonight's. Measured 2026-09-17 on the real board: of 45,681
+  # rows, 15,378 were `finished` -- the game was over -- plus 2,289 `suspended`
+  # and 2,088 `removed`. 44% of the board was unbettable.
+  #
+  # Nothing filtered it. This module did not even SELECT the status column, so
+  # BoardLive.Matcher happily matched live book quotes against finished games
+  # and the Recommendations tab ranked them next to real ones. A row saying
+  # what WAS offered was being used to answer what CAN be bet.
+  #
+  # in_progress is kept deliberately: PrizePicks offers live lines and the
+  # ParlayAPI quotes are live too, so that pairing is legitimate. Only the
+  # three states you genuinely cannot enter are dropped.
+  @bettable_statuses ~w(pre_game in_progress)
+  def bettable_statuses, do: @bettable_statuses
 
   def start_link(_opts), do: GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
 
@@ -172,7 +191,7 @@ defmodule BoardLive.Board do
   defp load_from_db do
     db_path()
     |> Sqlite.query(
-      "SELECT player, team, league, stat, line, tier, is_promo, flash_line FROM board",
+      "SELECT player, team, league, stat, line, tier, is_promo, flash_line, status FROM board",
       [],
       @db_columns
     )
@@ -255,8 +274,15 @@ defmodule BoardLive.Board do
   # already applies to the JSONL side's bracket access.
   defp valid_db_row?(row) do
     is_binary(Map.get(row, :player)) and is_binary(Map.get(row, :stat)) and
-      is_number(Map.get(row, :line))
+      is_number(Map.get(row, :line)) and bettable?(Map.get(row, :status))
   end
+
+  # A MISSING status is KEPT, not dropped. The jsonl fallback and older rows
+  # may not carry one, and silently emptying the board because a column was
+  # absent would be a far worse failure than including a stale row -- the
+  # matcher would simply stop matching and every check would still read green.
+  defp bettable?(nil), do: true
+  defp bettable?(status), do: status in @bettable_statuses
 
   defp db_row_summary(row) do
     %{

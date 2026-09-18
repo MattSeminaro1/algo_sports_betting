@@ -45,7 +45,11 @@ defmodule BoardLive.Recommendations.Shortlist do
   defp best_single(matches) do
     matches
     |> Correlation.best_leg_per_player()
-    |> Enum.max_by(& &1.edge, fn -> nil end)
+    # Ranked the same way the Recommendations tab ranks, so the phone and the
+    # screen never disagree about what the best play is. Before this the tab
+    # led with the softest line while the push led with the biggest book edge,
+    # which are different rows.
+    |> Enum.max_by(&{Map.get(&1, :line_edge, 0.0), &1.edge}, fn -> nil end)
   end
 
   defp best_per_size([]), do: []
@@ -85,6 +89,8 @@ defmodule BoardLive.Recommendations.Shortlist do
          [
            "",
            "EV assumes independent legs (not a measured joint rate).",
+           ">= means the PrizePicks line is softer than the book's, so the",
+           "true probability is at least that and likely higher.",
            "Lines move -- re-check before entering."
          ])
       |> Enum.join("\n")
@@ -98,9 +104,17 @@ defmodule BoardLive.Recommendations.Shortlist do
   defp single_line(nil), do: nil
 
   defp single_line(l) do
+    # ">= 52%", not "52% fair", whenever the PrizePicks line differs from the
+    # book's. The number IS a floor there (see Matcher.put_pp_view/5), and a
+    # push has no surrounding page to explain that -- "52% fair" on a lock
+    # screen reads as a measurement of the line being offered.
+    soft = Map.get(l, :line_edge, 0.0)
+    prob = if soft > 0, do: ">=#{pct(l.prob)}", else: "#{pct(l.prob)} fair"
+    softer = if soft > 0, do: "  (PP line #{pct(soft)} softer)", else: ""
+
     [
       "SINGLE  #{l.player} (#{l.team})",
-      "  #{l.side} #{l.pp_line} #{l.market} -- #{pct(l.prob)} fair"
+      "  #{l.side} #{l.pp_line} #{l.market} -- #{prob}#{softer}"
     ]
   end
 

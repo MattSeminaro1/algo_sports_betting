@@ -54,14 +54,31 @@ defmodule BoardLive.Correlation do
     |> Enum.filter(&(Map.get(&1, :player_team) not in [nil, ""]))
     |> Enum.map(&to_leg/1)
     |> Enum.group_by(& &1.player)
-    |> Enum.map(fn {_player, legs} -> Enum.max_by(legs, & &1.edge) end)
+    # Same rule the Recommendations tab ranks by: the softer PrizePicks line
+    # wins, and edge only breaks ties. Ranking on edge alone picked the leg
+    # whose BOOK price was furthest from a coinflip, which is a different
+    # question from which leg is the better bet at PrizePicks' number.
+    |> Enum.map(fn {_player, legs} ->
+      Enum.max_by(legs, &{Map.get(&1, :line_edge, 0.0), &1.edge})
+    end)
   end
 
+  # THE PRIZEPICKS LINE'S SIDE, not the book's -- the same correction made in
+  # BoardLive.Matcher.put_pp_view/5, and it matters more here than anywhere.
+  #
+  # This feeds candidate_pairs/2, ParlayBuilder.possible_parlays/2 AND the
+  # phone shortlist, so the old version put the book's-line answer into three
+  # user-facing places at once. In the parlay builder it was worse than
+  # cosmetic: joint probability is the PRODUCT of these, so an error on each
+  # leg compounds across the entry.
+  #
+  # `prob` is a FLOOR whenever the lines differ (see put_pp_view for why
+  # monotonicity guarantees it), which makes every EV computed downstream
+  # conservative rather than optimistic. That is the right direction for a
+  # number someone might bet on.
   defp to_leg(m) do
-    {side, prob} =
-      if m.fair_prob_over >= m.fair_prob_under,
-        do: {"Over", m.fair_prob_over},
-        else: {"Under", m.fair_prob_under}
+    side = Map.get(m, :pp_side) || legacy_side(m)
+    prob = Map.get(m, :pp_prob_floor) || legacy_prob(m)
 
     %{
       player: m.player,
@@ -71,9 +88,21 @@ defmodule BoardLive.Correlation do
       pp_line: m.pp_line,
       side: side,
       prob: prob,
-      edge: prob - 0.5
+      edge: prob - 0.5,
+      # How much softer the PrizePicks line is than the book's. Carried
+      # through so rankings can prefer a displaced line over an exact one --
+      # a 2% edge on a line 40% softer beats a 5% edge on the same number.
+      line_edge: Map.get(m, :line_edge) || 0.0
     }
   end
+
+  # Matches predating put_pp_view/5 -- anything already in the archive, and
+  # fixtures built before the field existed -- must still produce a leg.
+  defp legacy_side(m) do
+    if m.fair_prob_over >= m.fair_prob_under, do: "Over", else: "Under"
+  end
+
+  defp legacy_prob(m), do: max(m.fair_prob_over, m.fair_prob_under)
 
   defp pairs(team, sport, legs) do
     multiplier = Payouts.power_multiplier(2)

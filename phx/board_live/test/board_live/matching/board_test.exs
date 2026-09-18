@@ -155,4 +155,43 @@ defmodule BoardLive.BoardTest do
       assert Board.prefer(%{}, %{}) == %{}
     end
   end
+
+  describe "only what you can actually bet on" do
+    # THE BOARD IS AN ARCHIVE AS MUCH AS A MENU. shared/boardstore.py keeps
+    # rows for 36 hours, so a 17:00 scrape leaves last night's games sitting
+    # beside tonight's. Measured 2026-09-17 on the real board: of 45,681 rows,
+    # 15,378 were `finished` -- the game was over -- plus 2,289 suspended and
+    # 2,088 removed. 44% unbettable, and nothing filtered it; this module did
+    # not even SELECT the status column, so live quotes were matched against
+    # finished games and ranked next to real opportunities.
+    defp row(status) do
+      %{player: "A Player", stat: "Hits", line: 1.5, team: "AAA",
+        league: "MLB", tier: "standard", status: status}
+    end
+
+    test "finished, suspended and removed rows never reach the index" do
+      for status <- ~w(finished suspended removed) do
+        assert BoardLive.Board.index_db_rows([row(status)]) == %{},
+               "a #{status} row was indexed as bettable"
+      end
+    end
+
+    test "pre_game and in_progress are kept" do
+      # in_progress deliberately: PrizePicks offers live lines and the
+      # ParlayAPI quotes are live too, so that pairing is legitimate.
+      for status <- ~w(pre_game in_progress) do
+        assert map_size(BoardLive.Board.index_db_rows([row(status)])) == 1,
+               "a #{status} row was dropped"
+      end
+    end
+
+    # A MISSING status must be KEPT. The jsonl fallback and older rows may not
+    # carry one, and silently emptying the board because a column was absent
+    # would be far worse than including a stale row: the matcher would stop
+    # matching and every health check would still read green.
+    test "a row with no status is kept rather than silently dropped" do
+      no_status = Map.delete(row("pre_game"), :status)
+      assert map_size(BoardLive.Board.index_db_rows([no_status])) == 1
+    end
+  end
 end
