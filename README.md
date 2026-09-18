@@ -29,56 +29,116 @@ python -m run.digest      # the morning summary
 
 ## Layout
 
+**Two languages, one data lake.** Python owns everything that runs on a
+schedule and everything that decides what a bet is worth. Elixir owns
+everything that has to be live: the websocket feeds, in-memory matching, and
+the only UI. Neither calls the other. They meet at two files on disk, and that
+is the entire contract between them:
+
+| File | Written by | Read by |
+|---|---|---|
+| `data/board.db` | Python (scrape, account batch) **and** Elixir (Relay) | both |
+| `data/events/date=*/venue=*/` | Elixir (`BoardLive.Archive`) | Python (freshness checks, queries) |
+
+That split is historical but has held up: the scrape needs a headed Chrome and
+a residential IP, and the settlement/grading maths is years of Python. The
+live half needs thousands of messages a second and supervised sockets, which
+is what the BEAM is for.
+
 ```
-shared/            <- USED BY EVERYTHING. Never imports the other two.
-  config.py          API keys (ParlayAPI, Odds API)
+shared/            <- USED BY EVERYTHING PYTHON. Never imports its siblings.
+  config.py          API keys (ParlayAPI, Odds API), config.local.json
+  db.py              one SQLite file (data/board.db), one connection per thread
   devig.py           American odds <-> probability, vig removal
   names.py           player-name normalization + fuzzy matching
-  quotes.py          BookLine: one book's two-sided quote at one point
-  feeds/             live price sources (parlayapi.py, oddsapi.py)
-  db.py              one SQLite file (data/board.db), one connection per thread
   identity.py        stable ids for teams/games/players -- REFUSES to guess
   boardstore.py      the PrizePicks board, carrying identity ids
   linestore.py       closing book lines, frozen at first pitch
   outcomestore.py    what actually happened: the VALUE, never a verdict
-  eventlog.py        append-only tick history (gzipped by run.compact_events)
+  eventlog.py        the data lake's reader: partitions, freshness, replay
+  metrics.py         hourly time series (archive growth, board coverage)
+  notify.py          ntfy push, with signed one-tap command buttons
+  alertstate.py      alert dedup: cooldown, escalation, "it's over" messages
+  runlog.py          every job run, so a job that stops is visible
+  accountstore.py    balances, entries, transactions (the Performance data)
 
 run/               <- the jobs. See docs/PIPELINE.md for the ORDER.
   sync_games.py      MLB schedule -> games (the only creator of a game)
   snapshot_lines.py  retains the book consensus BEFORE first pitch
   settle_outcomes.py final box scores -> outcomes
-  measure.py         hit rates, book calibration, EV inversion
-  backfill.py        rebuilds all of it from data/raw
-  watchdog.py        notices when any of the above goes quiet
+  watchdog.py        daily: notices when any of the above goes quiet
+  pulse.py           every 5 min: is the live feed actually producing?
+  digest.py          the morning push: what the archive learned
+  doctor.py          is this install capable of running at all?
+  sample_metrics.py  hourly sampler feeding Grafana
+  compact_events.py  gzips finished event-log partitions
+  backup.py          verified copy of raw payloads, event log, database
+  agent_daemon.py    acts on the signed buttons the alerts carry
+  coverage_audit.py  studies ParlayAPI markets against the board, maps what it can
 
 batch_pickem/      <- CAPABILITY 1: PrizePicks pick'em batches
   daily.py           the 5PM report (entry point: python -m batch_pickem.daily)
+  scrape.py          headed-Chrome board scraper (DataDome needs a real window)
   match.py           joins PrizePicks board <-> book props, devigs
-  payouts.py         flat multiplier tables  ** verify against your app **
-  corr_*.py          correlation engine (the main edge source)
-  scrape.py          headed-Chrome board scraper
+  payouts.py         multiplier tables, measured off real placed entries
+  settle_board.py    grades placed legs against Kalshi settlement
 
-prediction/        <- CAPABILITY 2 + 3: prediction markets
+prediction/        <- CAPABILITY 2 + 3: prediction markets, and the extension
   kalshi.py          Kalshi price client (public API, bots allowed)
+  pp_account.py      the account batch: balances, entries, ledger
   pickem_extension/  Chrome extension: captures the live PrizePicks board
                      into BoardLive.Relay (ws://127.0.0.1:8788)
 
-phx/board_live/    <- Elixir/Phoenix LiveView: live streaming, in-memory
-                      matching, control panel, and the data lake's own
-                      compaction/monitor/purge (BoardLive.Lake.*). See its
-                      Docs tab (in the running app) for the full status and
-                      what deliberately stays Python. `mix test` from
-                      phx/board_live/ runs its suite.
+phx/board_live/    <- the live half, and the only UI (Elixir/Phoenix LiveView)
+  streaming/         ParlaySocket: one supervised websocket per sport
+  matching/          Board (in-memory index), Matcher, Devig, MarketMap
+  relay/             receives the Chrome extension's frames; writes board.db
+  lake/              Archive (writes the data lake), Compactor, Monitor, Purge
+  recommendations/   Correlation, ParlayBuilder, Shortlist (the phone push)
+  analytics/         the Performance tab: money in, money out, reconciliation
+  health.ex          /api/health -- per-socket frame ages, board age
+  notify.ex          ntfy push from Elixir (the shortlist)
 
-research/          <- placeholder for future backtesting/ML work (empty on
-                      purpose -- see research/README.md). Not batch_pickem/,
-                      not phx/board_live/: see that README for why.
+research/          <- analysis nothing scheduled runs: perfstats, behavior,
+                      fairvalue, correlation, the unwired optimizer. Kept out
+                      of batch_pickem/ so the scheduled path stays small.
+
+tests/             <- the Python suite (pytest). The Elixir suite is separate:
+                      `mix test` from phx/board_live/.
 ```
 
-The dependency runs one way only: `batch_pickem/ -> shared/ <- prediction/`.
-Nothing in `shared/` may import from either sibling. Analysis code nothing
-scheduled runs (`perfstats`, `behavior`, `fairvalue`, `correlation`, and the
-unwired optimizer `optimize` + `ev`) lives in `research/`.
+The Python dependency runs one way only: `batch_pickem/ -> shared/ <- prediction/`.
+Nothing in `shared/` may import from either sibling.
+
+## How it actually runs
+
+Nothing here is started by hand. Two mechanisms, and the difference matters:
+
+* **`phx/board_live` is a Windows service** (`deploy/board_live_service.ps1`,
+  elevated), registered through **erlsrv** -- Erlang's own service wrapper --
+  from a `MIX_ENV=prod` release. It starts at boot with nobody logged in.
+  This is the one piece that does not need a desktop session, because it
+  drives no browser.
+* **Everything Python is a scheduled task** (`install_tasks.ps1`), running
+  `-LogonType Interactive` on purpose: the scrape drives a headed Chrome to
+  clear DataDome, and a headless-looking visit poisons the browser profile.
+  The trade is that those start at LOGON, not at boot.
+
+**Four layers watch the live feed, each blind to the next:**
+
+1. `BoardLive.Supervisor` restarts a crashed child -- but dies with its VM.
+2. The Windows service restarts a dead VM -- but cannot see one that is alive
+   and producing nothing.
+3. `run/pulse.py` polls `/api/health` every 5 minutes and catches exactly
+   that -- but runs on this box, so it dies with it.
+4. `BoardLive.Health` pings an external dead man's switch every 60s, which
+   alerts when the pings **stop**. The only signal that survives losing power.
+
+Layer 4 is off until `DEADMAN_URL` is set in the User environment and the
+service is reinstalled; `/api/health` reports `deadman_configured` so an
+unarmed switch cannot be mistaken for a quiet one. The running app's **Docs
+tab** carries the full reasoning for all four, and is the canonical place for
+it -- it is kept in step with the code by a test.
 
 ## Capability 1 pipeline
 
