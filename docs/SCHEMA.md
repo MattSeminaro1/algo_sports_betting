@@ -275,6 +275,63 @@ their gap, the devigged probability and which book quoted it. Pass `--book` to
 isolate one: several books quote the same player and disagree at any instant,
 so a pooled series mixes "the market moved" with "a different book answered".
 
+---
+
+## When are the lines most accurate, and how much is a gap worth?
+
+Three questions that are really one: **how do the book and PrizePicks lines move
+as the game approaches, what actually happened, and therefore when should a bet
+go in?**
+
+No SQL answers this, and the reason is worth understanding. The movement lives
+in the event archive (one JSONL row per match, each stamped with
+`secs_to_game` — the countdown at the instant that quote was true). The result
+lives in `graded_legs`, in SQLite. Those are two different stores, and until
+2026-09-19 there was **no key joining them**: the archive carried player names
+and market strings but not a single id, so connecting movement to outcome meant
+a fuzzy string match — exactly what the identity layer exists to prevent.
+
+Every archived row now carries `projection_id`, `player_id` and `stat_key`.
+`projection_id` is PrizePicks' own key and is present on 100% of `graded_legs`,
+so the join is exact and one-hop:
+
+```bash
+python -m run.timing_edge                # accuracy by time to game
+python -m run.timing_edge --gaps         # does a bigger gap actually pay?
+python -m run.timing_edge --days 14 --csv
+```
+
+Each row is one time-to-game bucket (`24h+` down to `in-game`):
+
+| Column | What it tells you |
+|---|---|
+| `gap` | Mean \|PrizePicks − book\| at that distance. **How far apart the two markets are** |
+| `moved%` | How often the PrizePicks line changed from the previous observation — line movement, as distinct from the gap |
+| `legs` | Graded legs behind the result columns. **Read this first** |
+| `pred` / `actual` | The book's devigged P(over) vs what happened |
+| `calib` | `actual − pred`. Near zero means the book was honest at that distance; consistently non-zero is where an edge lives |
+| `pp side` | How often the side this app recommends actually hit — the number you bet on |
+
+**Two caveats that decide how to read it today:**
+
+1. **Only rows archived from 2026-09-19 onward carry keys.** Older rows still
+   show movement (`gap`, `moved%`) but can never reach a result, so the result
+   columns stay empty while the backlog fills. The footer prints the exact
+   counts rather than hiding the shortfall.
+2. **`graded_legs` is MLB-only**, because grading runs through `games`, and
+   `games` is MLB-only (see above). Football movement is recorded but not yet
+   scored, and a leg grades the morning after its game.
+
+**The movement columns already work.** The first read showed the gap widest the
+night before (~1.4 at `24h+`), tightening through the middle of the day
+(~0.6–0.7 in the 3–24h window), then **widening again inside the last hour**
+(~0.9) before collapsing in-game. A gap that reopens near kickoff is PrizePicks
+declining to follow a late market move — which is the shape a real edge has.
+Treat it as a hypothesis until the `pp side` column has legs behind it.
+
+For one player rather than the whole board, use `python -m run.line_history`
+(below).
+
 **Is the machine healthy?**
 
 ```sql

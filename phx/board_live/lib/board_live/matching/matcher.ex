@@ -176,6 +176,17 @@ defmodule BoardLive.Matcher do
         # Stamped at match time, which is the moment the quote was true.
         secs_to_game: secs_to_game(Map.get(row, :start_time)),
         pp_start_time: Map.get(row, :start_time),
+        # WHAT MAKES THE ARCHIVE ANSWERABLE. Every row already recorded how the
+        # lines moved; these are what let that be joined to what HAPPENED.
+        #
+        # projection_id is PrizePicks' own key and appears on 100% of
+        # graded_legs, so `archive -> result` is one exact join rather than a
+        # fuzzy match on player name and market string. player_id and stat_key
+        # reach outcomes and players the same way. All three were already in
+        # board.db; nothing here had been carrying them forward.
+        projection_id: Map.get(row, :projection_id),
+        player_id: Map.get(row, :player_id),
+        stat_key: Map.get(row, :stat_key),
         line_match: row.line_score == quote_.line,
         fair_prob_over: Float.round(p_over, 4),
         fair_prob_under: Float.round(p_under, 4),

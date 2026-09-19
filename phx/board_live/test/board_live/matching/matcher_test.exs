@@ -238,4 +238,37 @@ defmodule BoardLive.MatcherTest do
       assert Matcher.match(@quote_, [junk]).secs_to_game == nil
     end
   end
+
+  describe "join keys, so the archive can reach the result" do
+    # WITHOUT THESE THE ARCHIVE ANSWERS HALF A QUESTION. Every match recorded
+    # how the lines moved and carried no way to reach what HAPPENED -- joining
+    # movement to a result meant matching on player name and market string,
+    # the fuzzy comparison shared/identity.py exists to make unnecessary.
+    #
+    # projection_id is PrizePicks' own key and is on 100% of graded_legs, so
+    # this turns that into one exact join.
+    test "a match carries projection_id, player_id and stat_key" do
+      row =
+        @standard_row
+        |> Map.put(:projection_id, "14690451")
+        |> Map.put(:player_id, "mlb:test_player")
+        |> Map.put(:stat_key, "hits")
+
+      m = Matcher.match(@quote_, [row])
+
+      assert m.projection_id == "14690451"
+      assert m.player_id == "mlb:test_player"
+      assert m.stat_key == "hits"
+    end
+
+    # nil rather than absent: a board row predating identity resolution still
+    # produces a usable match, it simply cannot be joined to a result. Dropping
+    # the match entirely would lose the line movement too.
+    test "a row without ids still matches, with the keys nil" do
+      m = Matcher.match(@quote_, [@standard_row])
+
+      assert m.projection_id == nil
+      assert m.pp_line == @standard_row.line_score, "the match itself still works"
+    end
+  end
 end

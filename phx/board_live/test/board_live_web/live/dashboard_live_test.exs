@@ -675,6 +675,16 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     # so the correction cannot be lost and the myth re-formed.
     assert html =~ "_FRESHNESS_STEMS"
     assert html =~ "matched.jsonl"
+    # THE ARCHIVE IS ONLY ANSWERABLE IF IT CARRIES ITS KEYS. Without
+    # projection_id a row records how a line moved but can never reach what
+    # happened, which is the whole point of keeping it. Guarded because the
+    # keys are invisible in the UI -- nothing would notice them going missing.
+    assert html =~ "projection_id"
+    assert html =~ "run.timing_edge"
+    # The tier paragraph claimed flash lines were "not read yet" for four days
+    # after BoardLive.Board started preferring them over `line`.
+    assert html =~ "flash_line"
+    refute html =~ "flash_sale_line_score"
     # THE FOUR LAYERS, each blind to the next. The whole design rests on this
     # being understood; losing the explanation invites "OTP already handles
     # restarts" and a repeat of 2026-09-15.

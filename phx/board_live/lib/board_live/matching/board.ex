@@ -48,7 +48,7 @@ defmodule BoardLive.Board do
 
   @reload_interval_ms 5 * 60 * 1000
 
-  @db_columns ~w(player team league stat line tier is_promo flash_line status start_time)a
+  @db_columns ~w(player team league stat stat_key line tier is_promo flash_line status start_time projection_id player_id)a
 
   # WHAT YOU CAN ACTUALLY BET ON RIGHT NOW.
   #
@@ -191,7 +191,7 @@ defmodule BoardLive.Board do
   defp load_from_db do
     db_path()
     |> Sqlite.query(
-      "SELECT player, team, league, stat, line, tier, is_promo, flash_line, status, start_time FROM board",
+      "SELECT player, team, league, stat, stat_key, line, tier, is_promo, flash_line, status, start_time, projection_id, player_id FROM board",
       [],
       @db_columns
     )
@@ -314,7 +314,24 @@ defmodule BoardLive.Board do
       # ISO-8601 with an offset, straight from PrizePicks (e.g.
       # "2026-09-17T20:15:00.000-04:00"). Kept as the string here and turned
       # into a countdown at match time -- see BoardLive.Matcher.
-      start_time: Map.get(row, :start_time)
+      start_time: Map.get(row, :start_time),
+      # THE JOIN KEYS, and without them the archive answers half a question.
+      #
+      # Every archived match records how the lines MOVED, but carried no way to
+      # reach what actually HAPPENED: no projection_id, no player_id, no
+      # stat_key. Joining line movement to a result therefore meant matching on
+      # player NAME and market string -- exactly the fuzzy comparison
+      # shared/identity.py exists to make unnecessary, and the one that
+      # silently disagrees with itself over accents and suffixes.
+      #
+      # projection_id is PrizePicks' own primary key and is populated on 100%
+      # of graded_legs, so archive -> result is a single exact join. player_id
+      # is on 98.9% of board rows (Python's resolver fills it during the
+      # scrape) and reaches outcomes/players. Both were sitting in board.db
+      # already; this module simply never SELECTed them.
+      projection_id: Map.get(row, :projection_id),
+      player_id: Map.get(row, :player_id),
+      stat_key: Map.get(row, :stat_key)
     }
   end
 

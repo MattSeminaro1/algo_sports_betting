@@ -772,7 +772,9 @@ defmodule BoardLiveWeb.DocsPanel do
       <p>
         The tier filter (Standard/Demon/Goblin -- the three tiers actually
         observed on the board; "flash" isn't a <code>tier</code> value in the data, it's
-        a separate flash_sale_line_score field this doesn't read yet) narrows
+        the separate <code>flash_line</code> column, which BoardLive.Board now reads and
+        prefers over <code>line</code> -- a flash sale REPLACES the number you would
+        bet rather than annotating it) narrows
         BoardLive.Matcher, not the stream: unchecking a tier means a quote for
         that tier is simply never matched (and so never reaches Matched Props,
         Recommendations, or the archive), while every sport keeps streaming
@@ -790,6 +792,19 @@ defmodule BoardLiveWeb.DocsPanel do
         rather than a new format to learn. A plain File.write per match,
         still, rather than a buffered handle -- extend that when a real
         consumer needs the extra throughput, not speculatively.
+      </p>
+      <p>
+        <strong>Each archived match carries its join keys.</strong>
+        Alongside the lines and <code>secs_to_game</code>, every row records
+        <code>projection_id</code>, <code>player_id</code> and <code>stat_key</code>,
+        carried through from board.db. That is what makes the archive answerable
+        rather than merely descriptive: <code>projection_id</code> is PrizePicks'
+        own key and appears on 100% of <code>graded_legs</code>, so "how did this
+        line move, and did it hit" is one exact join instead of a fuzzy match on
+        player name and market string -- the comparison shared/identity.py exists
+        to make unnecessary. <code>python -m run.timing_edge</code> is the reader:
+        line movement bucketed by time to game, scored against the result.
+        Rows archived before 2026-09-19 carry no keys and cannot reach a result.
       </p>
       <p>
         <strong>The directory convention was not enough, and the gap cost
