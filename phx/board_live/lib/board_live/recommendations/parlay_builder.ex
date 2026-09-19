@@ -35,9 +35,11 @@ defmodule BoardLive.ParlayBuilder do
     top_k = Keyword.get(opts, :top_k, @default_top_k)
     limit_per_size = Keyword.get(opts, :limit_per_size, @default_limit_per_size)
 
+    # `:legs` lets a caller supply an already-reduced pool -- used by the
+    # shortlist's greedy selection, which removes the players an entry used
+    # and asks again, so each round must start from what is actually left.
     legs =
-      matches
-      |> Correlation.best_leg_per_player()
+      (Keyword.get(opts, :legs) || Correlation.best_leg_per_player(matches))
       |> Enum.sort_by(& &1.edge, :desc)
       |> Enum.take(top_k)
 

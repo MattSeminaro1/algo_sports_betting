@@ -36,17 +36,27 @@ defmodule BoardLive.Recommendations.ShortlistEvidenceTest do
     )
   end
 
-  defp msg(shortlist), do: Shortlist.to_message(shortlist) |> elem(1)
+  # Builds the new shortlist shape around a single supplementary leg, which is
+  # where the per-leg evidence (books, tier, flash, lineup) is rendered.
+  defp msg(shortlist) do
+    shortlist
+    |> Map.put_new(:plays, [])
+    |> Map.put_new(:positive_count, 0)
+    |> Shortlist.to_message()
+    |> elem(1)
+  end
+
+  defp with_play(parlay), do: msg(%{plays: [parlay], positive_count: 1, single: nil})
 
   test "the evidence behind a single is on the notification" do
-    body = msg(%{single: leg(), parlays: []})
+    body = msg(%{single: leg()})
 
     assert body =~ "HIGH"
     assert body =~ "5 books"
   end
 
   test "a lone quote says so, rather than reading as a measurement" do
-    body = msg(%{single: leg(%{n_books: 1, confidence: "LOW"}), parlays: []})
+    body = msg(%{single: leg(%{n_books: 1, confidence: "LOW"})})
 
     assert body =~ "LOW"
     assert body =~ "1 book"
@@ -57,26 +67,26 @@ defmodule BoardLive.Recommendations.ShortlistEvidenceTest do
   # a different market entirely. Naming what was dropped is what makes the
   # rejection auditable rather than a silent disappearance.
   test "a rejected outlier book is named" do
-    body = msg(%{single: leg(%{rejected_books: ["underdog"]}), parlays: []})
+    body = msg(%{single: leg(%{rejected_books: ["underdog"]})})
 
     assert body =~ "ignored underdog"
     assert body =~ "off consensus"
   end
 
   test "a non-standard tier is labelled, standard is not" do
-    assert msg(%{single: leg(%{tier: "goblin"}), parlays: []}) =~ "goblin"
-    refute msg(%{single: leg(%{tier: "standard"}), parlays: []}) =~ "standard,"
+    assert msg(%{single: leg(%{tier: "goblin"})}) =~ "goblin"
+    refute msg(%{single: leg(%{tier: "standard"})}) =~ "standard,"
   end
 
   test "a flash line is flagged, because it is single-use" do
-    assert msg(%{single: leg(%{flash?: true}), parlays: []}) =~ "FLASH"
-    refute msg(%{single: leg(), parlays: []}) =~ "FLASH"
+    assert msg(%{single: leg(%{flash?: true})}) =~ "FLASH"
+    refute msg(%{single: leg()}) =~ "FLASH"
   end
 
   # :unknown is every non-MLB league. It must print nothing at all -- not a
   # warning, which would read as doubt about a player nobody doubted.
   test "an unknown lineup status says nothing about the lineup" do
-    refute msg(%{single: leg(%{lineup: :unknown}), parlays: []}) =~ "LINEUP"
+    refute msg(%{single: leg(%{lineup: :unknown})}) =~ "LINEUP"
   end
 
   test "a parlay carries breakeven, the payout to verify, and its weakest leg" do
@@ -92,11 +102,14 @@ defmodule BoardLive.Recommendations.ShortlistEvidenceTest do
       concentrated_players: []
     }
 
-    body = msg(%{single: nil, parlays: [parlay]})
+    body = with_play(parlay)
 
-    assert body =~ "break even"
-    assert body =~ "verify app pays"
-    assert body =~ "MED confidence"
+    # batch_pickem's own header shape: rank, confidence, EV, size, and the
+    # multiplier the app must actually be paying.
+    assert body =~ "#1"
+    assert body =~ "[MED]"
+    assert body =~ "need"
+    assert body =~ "2-leg"
   end
 
   # Two legs on one player are not independent, so the joint printed beside
@@ -114,7 +127,7 @@ defmodule BoardLive.Recommendations.ShortlistEvidenceTest do
       concentrated_players: ["Aaron Judge"]
     }
 
-    body = msg(%{single: nil, parlays: [parlay]})
+    body = with_play(parlay)
 
     assert body =~ "same player twice"
     assert body =~ "Aaron Judge"
@@ -174,7 +187,7 @@ defmodule BoardLive.Recommendations.ShortlistEvidenceTest do
   end
 
   test "an empty board still produces a sendable message" do
-    {title, body} = Shortlist.to_message(%{single: nil, parlays: []})
+    {title, body} = Shortlist.to_message(%{plays: [], positive_count: 0, single: nil})
 
     assert title =~ "No plays"
     assert body != ""

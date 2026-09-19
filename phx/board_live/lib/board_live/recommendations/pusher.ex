@@ -209,11 +209,11 @@ defmodule BoardLive.Recommendations.Pusher do
   # quote, so fingerprinting the EV would make every run look like news and
   # defeat the whole suppression rule. What matters is whether the advice
   # changed: same players, sides and lines means the same advice.
-  defp fingerprint(%{single: nil, parlays: []}), do: nil
+  defp fingerprint(%{plays: [], single: nil}), do: nil
 
-  defp fingerprint(%{single: single, parlays: parlays}) do
+  defp fingerprint(%{plays: plays} = shortlist) do
     legs =
-      [single | Enum.flat_map(parlays, & &1.legs)]
+      [Map.get(shortlist, :single) | Enum.flat_map(plays, & &1.legs)]
       |> Enum.reject(&is_nil/1)
       |> Enum.map(&"#{&1.player}|#{&1.side}|#{&1.pp_line}|#{&1.market}")
 

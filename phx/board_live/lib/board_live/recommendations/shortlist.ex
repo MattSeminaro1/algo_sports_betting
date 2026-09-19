@@ -1,12 +1,21 @@
 defmodule BoardLive.Recommendations.Shortlist do
   @moduledoc """
-  The three plays worth sending to a phone: the best single leg, the best
-  2-leg Power parlay and the best 3-leg.
+  The entries worth sending to a phone: a RANKED list, best first, sharing no
+  players.
 
-  One per size on purpose. The Recommendations tab shows five per size because
-  you are sitting in front of it and can compare; a push is read on a lock
-  screen, and a list you have to scroll is a list you act on badly. Three rungs
-  of risk, best of each, and the numbers needed to sanity-check them.
+  SHAPED LIKE batch_pickem/daily.py's push, because the two should not answer
+  the same board differently. That one sends `_selected_plays(5)` -- five
+  entries by risk-adjusted EV, deduped so no player appears twice, topped up
+  with the best below-breakeven entries when fewer than MIN_TOP_PLAYS clear,
+  each labelled. This did something else entirely: one per SIZE, so exactly
+  three items however good or bad they were, a 2-leg and a 3-leg even when
+  four better 4-leg entries existed.
+
+  WHY NO SHARED PLAYERS, and it is not tidiness. Two entries containing the
+  same leg are not independent bets: when that leg misses they both lose, so
+  stacking them multiplies exposure while looking like diversification.
+  PrizePicks also allows a player in only one entry, so the second is not
+  placeable anyway. A flash/discount leg is likewise usable once.
 
   BUILT FROM WHAT THE TAB ALREADY SHOWS -- BoardLive.ParlayBuilder for the
   parlays and BoardLive.Correlation.best_leg_per_player/1 for the singles, not
@@ -23,7 +32,18 @@ defmodule BoardLive.Recommendations.Shortlist do
 
   alias BoardLive.{Consensus, Correlation, ParlayBuilder}
 
-  @sizes [2, 3]
+  # 2..6, matching what the tab offers. It was [2, 3], which silently capped
+  # the push at entry sizes the board frequently beats.
+  @sizes 2..6
+
+  # batch_pickem/daily.py: _selected_plays(n=5) and MIN_TOP_PLAYS = 3.
+  @top_n 5
+  @min_top_plays 3
+
+  # Enough candidates per size that dropping overlaps still leaves a full
+  # list. At the previous 5 per size, de-duplicating by player routinely
+  # emptied the tail.
+  @candidates_per_size 25
 
   # NOTHING IS BETTER THAN A LOSING BET.
   #
@@ -41,18 +61,93 @@ defmodule BoardLive.Recommendations.Shortlist do
   @min_parlay_ev 0.0
 
   @doc """
-  `%{single: leg | nil, parlays: [parlay], generated_at: DateTime}`.
+  `%{plays: [play], positive_count: n, single: leg | nil, generated_at: DateTime}`.
 
-  Empty lists rather than an error when the board is thin: "nothing worth
-  sending" is a real answer and the caller says so, rather than pushing an
-  empty notification.
+  `plays` is ranked best-first and shares no players. `positive_count` says
+  how many of them are actually +EV, which is what separates "four real
+  plays" from "nothing good, here is the least bad" -- the caller needs both
+  numbers to write an honest title.
+
+  An empty list rather than an error when the board is thin: "nothing worth
+  sending" is a real answer.
   """
-  def build(matches) when is_list(matches) do
+  def build(matches, n \\ @top_n) when is_list(matches) do
+    ranked = ranked_plays(matches, max(n, @min_top_plays))
+    positive = Enum.filter(ranked, &(&1.ev > @min_parlay_ev))
+
+    plays =
+      if length(positive) >= @min_top_plays do
+        Enum.take(positive, n)
+      else
+        # TOP UP RATHER THAN SEND NOTHING -- the batch's rule. An empty push
+        # is indistinguishable from a broken one, and "here is the best
+        # available, all of it under breakeven" is a genuinely different and
+        # more useful message. Every topped-up entry is labelled wherever it
+        # is rendered.
+        positive ++ Enum.take(ranked -- positive, @min_top_plays - length(positive))
+      end
+
     %{
+      plays: plays,
+      positive_count: length(positive),
       single: best_single(matches),
-      parlays: best_per_size(matches),
       generated_at: DateTime.utc_now()
     }
+  end
+
+  @doc false
+  # Every entry to offer, best risk-adjusted first, sharing no player and no
+  # flash leg.
+  #
+  # GREEDY, NOT FILTERED, and the difference is the whole list. Building every
+  # parlay once and then discarding overlaps produced ONE entry: ParlayBuilder
+  # combines only its top @default_top_k legs, so every candidate is drawn
+  # from the same dozen players, and a 6-leg winner consumes half of them.
+  # Removing the used players and asking again gives each round a fresh pool
+  # to work with.
+  #
+  # Cheap despite the loop: each round is a fresh combination over ~12 legs,
+  # and there are at most @top_n rounds.
+  def ranked_plays(matches, n \\ @top_n) do
+    legs = matches |> Correlation.best_leg_per_player() |> playable()
+    take_rounds(legs, n, [])
+  end
+
+  defp take_rounds(_legs, 0, acc), do: Enum.reverse(acc)
+
+  defp take_rounds(legs, n, acc) do
+    best =
+      [legs: legs, sizes: @sizes, limit_per_size: @candidates_per_size]
+      |> then(&ParlayBuilder.possible_parlays([], &1))
+      |> Enum.max_by(&(&1.ranked_ev || &1.ev), fn -> nil end)
+
+    case best do
+      nil ->
+        Enum.reverse(acc)
+
+      play ->
+        used = MapSet.new(play.legs, & &1.player)
+        remaining = Enum.reject(legs, &MapSet.member?(used, &1.player))
+        take_rounds(remaining, n - 1, [play | acc])
+    end
+  end
+
+  @doc false
+  def dedupe_by_player(plays) do
+    {kept, _players, _flash} =
+      Enum.reduce(plays, {[], MapSet.new(), MapSet.new()}, fn play, {kept, players, flash} ->
+        names = MapSet.new(play.legs, & &1.player)
+        flashes = play.legs |> Enum.filter(&Map.get(&1, :flash?)) |> MapSet.new(& &1.player)
+
+        cond do
+          not MapSet.disjoint?(names, players) -> {kept, players, flash}
+          not MapSet.disjoint?(flashes, flash) -> {kept, players, flash}
+          true ->
+            {[play | kept], MapSet.union(players, names), MapSet.union(flash, flashes)}
+        end
+      end)
+
+    Enum.reverse(kept)
   end
 
   defp best_single([]), do: nil
@@ -110,36 +205,13 @@ defmodule BoardLive.Recommendations.Shortlist do
     Enum.reject(legs, &(Map.get(&1, :lineup) == :unconfirmed))
   end
 
-  defp best_per_size([]), do: []
-
-  defp best_per_size(matches) do
-    matches
-    |> ParlayBuilder.possible_parlays(sizes: @sizes)
-    |> Enum.filter(&(&1.size in @sizes))
-    # One scratched leg voids the whole entry, so a parlay is dropped if ANY
-    # of its legs is a known scratch -- the same reason the single is.
-    |> Enum.reject(&Enum.any?(&1.legs, fn l -> Map.get(l, :lineup) == :unconfirmed end))
-    # Same ordering as the single: the floor decides who is ELIGIBLE, then
-    # trust-adjusted EV decides who wins. Maxing first would let a parlay with
-    # the best ranked_ev but negative raw EV knock out a positive-EV one and
-    # then be dropped itself, leaving that size empty for no reason.
-    #
-    # The floor is on RAW ev, not the trust-adjusted one: de-rating decides
-    # what ranks above what, but whether a bet is +EV at all is a fact about
-    # the bet, not about how sure we are of it.
-    |> Enum.filter(&((&1.ev || -1.0) > @min_parlay_ev))
-    |> Enum.group_by(& &1.size)
-    |> Enum.map(fn {_size, ps} -> Enum.max_by(ps, &(&1.ranked_ev || &1.ev)) end)
-    |> Enum.sort_by(& &1.size)
-  end
-
   @doc """
   The shortlist as (title, body) for a notification.
 
   Plain text and narrow: this is read on a lock screen, so every line has to
   survive being truncated and still mean something.
   """
-  def to_message(%{single: nil, parlays: []}) do
+  def to_message(%{plays: [], single: nil}) do
     {"No plays worth sending",
      "Nothing on the board currently clears a coinflip after devigging.
 " <>
@@ -148,11 +220,20 @@ defmodule BoardLive.Recommendations.Shortlist do
        "available play is routinely a losing one."}
   end
 
-  def to_message(%{single: single, parlays: parlays}) do
-    lines =
-      [single_line(single) | Enum.map(parlays, &parlay_lines/1)]
-      |> List.flatten()
-      |> Enum.reject(&is_nil/1)
+  def to_message(%{plays: plays} = shortlist) do
+    positive = Map.get(shortlist, :positive_count, length(plays))
+
+    header =
+      if positive == 0 and plays != [],
+        do: ["!! NOTHING IS +EV RIGHT NOW -- best available only, all under breakeven.", ""],
+        else: []
+
+    blocks =
+      plays
+      |> Enum.with_index(1)
+      |> Enum.flat_map(&play_block/1)
+
+    single = single_line(Map.get(shortlist, :single))
 
     # THE CAVEAT TRAVELS WITH THE NUMBERS. Every EV here multiplies each leg's
     # own devigged probability, so it assumes the legs are independent and is
@@ -160,7 +241,9 @@ defmodule BoardLive.Recommendations.Shortlist do
     # push there is no surrounding page to carry it, and an EV with no caveat
     # reads as a promise.
     body =
-      (lines ++
+      (header ++
+         blocks ++
+         (if single, do: ["" | single], else: []) ++
          [
            "",
            "EV assumes independent legs (not a measured joint rate).",
@@ -168,13 +251,74 @@ defmodule BoardLive.Recommendations.Shortlist do
            "true probability is at least that and likely higher.",
            "Lines move -- re-check before entering."
          ])
-      |> Enum.join("\n")
+      |> List.flatten()
+      |> Enum.join("
+")
 
-    {title(single, parlays), body}
+    {title(plays, positive), body}
   end
 
-  defp title(nil, [best | _]), do: "Best play: #{pct(best.ev)} EV #{best.size}-leg"
-  defp title(single, _), do: "Best play: #{single.player} #{single.side} #{single.pp_line}"
+  # ONE ENTRY, in batch_pickem/daily.py's own shape: rank, confidence, EV, the
+  # size, the multiplier to verify, when it locks, then the legs.
+  defp play_block({p, i}) do
+    under = if (p.ev || 0.0) > @min_parlay_ev, do: "", else: "  [UNDER BREAKEVEN]"
+
+    head =
+      "##{i}  [#{Map.get(p, :confidence, "LOW")}]  #{pct(p.ev)} EV  |  " <>
+        "#{p.size}-leg  |  need #{mult(p.multiplier)}+#{lock_tag(p)}#{under}"
+
+    legs =
+      Enum.map(p.legs, fn l ->
+        "  - #{l.player} #{l.side} #{l.pp_line} #{l.market}" <>
+          "#{flash_tag(l)}#{leg_evidence(l)}"
+      end)
+
+    conc =
+      case Map.get(p, :concentrated_players, []) do
+        [] -> []
+        names -> ["  [!] same player twice: #{Enum.join(names, ", ")}"]
+      end
+
+    [head] ++ legs ++ conc ++ [""]
+  end
+
+  # HOW LONG YOU HAVE. A play you read after the line locks is not a play, and
+  # a push is read at an unpredictable delay -- batch_pickem prints the same
+  # tag for the same reason.
+  defp lock_tag(p) do
+    case p.legs |> Enum.map(&Map.get(&1, :secs_to_game)) |> Enum.reject(&is_nil/1) do
+      [] ->
+        ""
+
+      secs ->
+        m = div(Enum.min(secs), 60)
+
+        cond do
+          m <= 0 -> "   [!! STARTED]"
+          m <= 15 -> "   [!! LOCKS IN #{m}m -- verify the line is still live]"
+          m < 180 -> "   [locks in #{m}m]"
+          true -> "   [locks in #{div(m, 60)}h#{String.pad_leading(to_string(rem(m, 60)), 2, "0")}m]"
+        end
+    end
+  end
+
+  defp leg_evidence(l) do
+    n = Map.get(l, :n_books, 1)
+    books = if n == 1, do: "1 book", else: "#{n} books"
+    "  (#{Map.get(l, :confidence, "LOW")}, #{books}#{tier_tag(l)}#{lineup_tag(l)})"
+  end
+
+  # THE TITLE IS THE PART MOST PUSHES ARE JUDGED BY -- often the only part
+  # read. batch_pickem leads with the COUNT of +EV plays and the best EV, so
+  # a glance distinguishes "four real plays" from "nothing, here is the least
+  # bad". Naming one player looked the same either way.
+  defp title([], _), do: "No plays worth sending"
+
+  defp title([best | _] = plays, 0),
+    do: "No +EV right now (#{length(plays)} shown, best #{pct(best.ev)})"
+
+  defp title([best | _], positive),
+    do: "#{positive} +EV play(s), best #{pct(best.ev)} on a #{best.size}-leg"
 
   defp single_line(nil), do: nil
 
@@ -188,8 +332,12 @@ defmodule BoardLive.Recommendations.Shortlist do
     softer = if soft > 0, do: "  (PP line #{pct(soft)} softer)", else: ""
 
     [
-      "SINGLE  #{l.player} (#{l.team})#{flash_tag(l)}",
-      "  #{l.side} #{l.pp_line} #{l.market} -- #{prob}#{softer}",
+      # NOT an entry: PrizePicks needs two picks minimum, so this is the best
+      # single LEG to build around, not something placeable on its own. Kept
+      # because it is the most useful thing on a board too thin to make a
+      # good entry from.
+      "BEST SINGLE LEG (not placeable alone)",
+      "  #{l.player} (#{l.team})#{flash_tag(l)} #{l.side} #{l.pp_line} #{l.market} -- #{prob}#{softer}",
       "  #{evidence(l)}"
     ]
   end
@@ -234,36 +382,6 @@ defmodule BoardLive.Recommendations.Shortlist do
       nil -> ""
       "standard" -> ""
       tier -> ", #{tier}"
-    end
-  end
-
-  defp parlay_lines(p) do
-    legs =
-      p.legs
-      |> Enum.map(&"    #{&1.player} #{&1.side} #{&1.pp_line} #{&1.market}")
-
-    [
-      "",
-      "#{p.size}-LEG  #{mult(p.multiplier)} -- #{pct(p.ev)} EV, " <>
-        "#{pct(p.joint_prob_independent)} joint",
-      # BREAKEVEN IS THE CHECKABLE NUMBER. The multiplier shown in the app at
-      # entry time is not always the one priced here (see shared/payoutaudit),
-      # so the actionable instruction is "verify the app pays at least this",
-      # which is exactly how the batch report words it.
-      "  need #{pct(p.breakeven_prob)} per-leg to break even" <>
-        " -- verify app pays >= #{mult(p.multiplier)}",
-      "  #{Map.get(p, :confidence, "LOW")} confidence (weakest leg)" <>
-        concentration(p)
-    ] ++ legs
-  end
-
-  # Two legs on one player are not independent, so the joint above overstates
-  # the entry. Named rather than silently dropped: it can still be the right
-  # bet, but not at the EV printed next to it.
-  defp concentration(p) do
-    case Map.get(p, :concentrated_players, []) do
-      [] -> ""
-      players -> "  [!] same player twice: #{Enum.join(players, ", ")}"
     end
   end
 
