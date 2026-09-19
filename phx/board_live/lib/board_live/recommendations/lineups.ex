@@ -49,8 +49,8 @@ defmodule BoardLive.Lineups do
   answers `:unknown`, which is the honest degradation -- it says nothing
   rather than asserting a scratch.
   """
-  def status(player, league) do
-    GenServer.call(__MODULE__, {:status, player, league})
+  def status(player, league, team \\ nil) do
+    GenServer.call(__MODULE__, {:status, player, league, team})
   catch
     :exit, _ -> :unknown
   end
@@ -70,7 +70,7 @@ defmodule BoardLive.Lineups do
   end
 
   @impl true
-  def init(_), do: {:ok, %{by_key: %{}, date: nil}, {:continue, :load}}
+  def init(_), do: {:ok, %{by_key: %{}, date: nil, batting_orders: MapSet.new()}, {:continue, :load}}
 
   @impl true
   def handle_continue(:load, _state) do
@@ -90,13 +90,13 @@ defmodule BoardLive.Lineups do
   end
 
   @impl true
-  def handle_call({:status, player, league}, _from, state) do
-    {:reply, do_status(state, player, league), state}
+  def handle_call({:status, player, league, team}, _from, state) do
+    {:reply, do_status(state, player, league, team), state}
   end
 
   def handle_call({:detail, player, league}, _from, state) do
     reply =
-      if do_status(state, player, league) == :confirmed,
+      if do_status(state, player, league, nil) == :confirmed,
         do: Map.get(state.by_key, key(player)),
         else: nil
 
@@ -107,14 +107,28 @@ defmodule BoardLive.Lineups do
     {:reply, %{rows: map_size(state.by_key), date: state.date}, state}
   end
 
-  defp do_status(state, player, league) do
+  defp do_status(state, player, league, team) do
     cond do
       # No feed for this league at all. Not a scratch -- an unknowable.
       not covered?(league) -> :unknown
       # MLB, but nothing posted yet today. Also not a scratch.
       map_size(state.by_key) == 0 -> :unknown
       Map.has_key?(state.by_key, key(player)) -> :confirmed
-      true -> :unconfirmed
+      # ABSENT, BUT IS HIS TEAM EVEN POSTED YET?
+      #
+      # Teams post at different times, and a PROBABLE PITCHER is announced
+      # long before the batting order. Found live: the Yankees had exactly
+      # one row -- their starter -- so every Yankees hitter read as a
+      # confirmed scratch when in truth nothing was known about them, and
+      # would have been dropped from the push outright.
+      #
+      # A team is only able to produce a scratch once its HITTERS are up.
+      # Without a team we cannot ask, so we do not guess: :unknown keeps the
+      # leg and lets the numbers decide, which is the safe direction for a
+      # signal that removes plays.
+      is_nil(team) -> :unknown
+      MapSet.member?(state.batting_orders, team) -> :unconfirmed
+      true -> :unknown
     end
   end
 
@@ -163,15 +177,26 @@ defmodule BoardLive.Lineups do
          }}
       end)
 
+    # Which teams have a real BATTING ORDER up, as distinct from just an
+    # announced starter. Only these can produce a meaningful "not in the
+    # lineup" answer -- see do_status/4.
+    batting_orders =
+      rows
+      |> Enum.filter(&(&1.role == "hitter" and &1.team not in [nil, ""]))
+      |> MapSet.new(& &1.team)
+
     if map_size(by_key) > 0 do
-      Logger.info("BoardLive.Lineups: #{map_size(by_key)} confirmed for #{today}")
+      Logger.info(
+        "BoardLive.Lineups: #{map_size(by_key)} confirmed for #{today}, " <>
+          "#{MapSet.size(batting_orders)} batting orders posted"
+      )
     end
 
-    %{by_key: by_key, date: today}
+    %{by_key: by_key, date: today, batting_orders: batting_orders}
   rescue
     e ->
       Logger.warning("BoardLive.Lineups: load failed (#{Exception.message(e)})")
-      %{by_key: %{}, date: nil}
+      %{by_key: %{}, date: nil, batting_orders: MapSet.new()}
   end
 
   defp age_minutes(ts) when is_number(ts) do

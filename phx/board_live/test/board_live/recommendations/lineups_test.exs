@@ -66,4 +66,25 @@ defmodule BoardLive.LineupsTest do
     s = Lineups.stats()
     assert is_integer(s.rows)
   end
+
+  # A PROBABLE PITCHER IS ANNOUNCED LONG BEFORE THE BATTING ORDER, and teams
+  # post at different times. Found live: the Yankees had exactly ONE row for
+  # the day -- their starter -- so every Yankees hitter was absent from a
+  # table that did contain rows, read as a confirmed scratch, and would have
+  # been dropped from the push while nothing was actually known about them.
+  #
+  # Only a team whose HITTERS are posted can produce a real "not in the
+  # lineup" answer.
+  test "an absent player on a team with no batting order posted is :unknown" do
+    # A team that certainly has no posted order in the test database.
+    refute Lineups.status("Nobody At All", "MLB", "ZZZ") == :unconfirmed,
+           "a scratch was asserted for a team that has posted nothing"
+  end
+
+  # Without a team we cannot ask the question, so we must not guess. :unknown
+  # keeps the leg; :unconfirmed would remove it on no evidence.
+  test "an absent player with no team given is :unknown, never a scratch" do
+    refute Lineups.status("Nobody At All", "MLB", nil) == :unconfirmed
+    refute Lineups.status("Nobody At All", "MLB") == :unconfirmed
+  end
 end

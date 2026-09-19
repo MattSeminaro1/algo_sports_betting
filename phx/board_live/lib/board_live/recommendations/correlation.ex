@@ -118,7 +118,7 @@ defmodule BoardLive.Correlation do
       # non-MLB league, which has no lineup feed here) is deliberately not
       # :unconfirmed, or every football prop would read as benched. See
       # BoardLive.Lineups.
-      lineup: Lineups.status(m.player, Map.get(m, :league))
+      lineup: Lineups.status(m.player, Map.get(m, :league), Map.get(m, :player_team))
     }
   end
 
