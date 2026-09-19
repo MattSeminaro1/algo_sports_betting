@@ -147,7 +147,7 @@ score legs → optimize full entries (correlation-aware).
 
 Current status:
 - Stage 1 (scraper) — **working**
-- Stage 2 (sportsbook matcher + devig) — **working, offline-validated; needs an Odds API key to run live**
+- Stage 2 (sportsbook matcher + devig) — **live on ParlayAPI**
 - Stage 3 (entry optimizer) — **working, offline-validated**
 - Stage 4 (demon/goblin distribution model) — **model + playing-time adjustment
   built and validated (bias eliminated). Prices the whole board accurately, but
@@ -157,12 +157,14 @@ Current status:
 ## Stage 2: sportsbook matcher
 
 Attaches each PrizePicks line a **no-vig consensus probability** from sharp
-sportsbooks (via The Odds API) — the sharp signal the entry optimizer turns
-into EV. Modules:
+sportsbooks — the sharp signal the entry optimizer turns into EV. Modules:
 
 - `shared/devig.py` — American-odds math + vig removal (multiplicative / additive / power)
-- `shared/feeds/oddsapi.py` — The Odds API v4 client (per-event player props; surfaces quota)
-- `batch_pickem/mlb_markets.py` — PrizePicks stat → Odds API market map (unmapped stats skipped)
+- `shared/feeds/parlayapi.py` — **the live source.** Player props across books,
+  and the same feed `phx/board_live` streams over a websocket
+- `shared/feeds/oddsapi.py` — The Odds API v4 client. **Fallback only**, reached
+  solely via `--odds-api`, kept for the day ParlayAPI is down
+- `batch_pickem/mlb_markets.py` — PrizePicks stat → book market map (unmapped stats skipped)
 - `shared/names.py` — player-name normalization + fuzzy match across sources
 - `batch_pickem/match.py` — joins board ↔ book props, devigs at the matched line
 
@@ -172,12 +174,15 @@ Each module self-tests offline:
 .\.venv\Scripts\python -m shared.names
 ```
 
-### Going live (needs an Odds API key)
+### Running the matcher
 
-1. Get a free key at https://the-odds-api.com/ (free tier = 500 requests/month).
-2. Copy `config.local.example.json` → `config.local.json` and paste your key
-   (or set the `ODDS_API_KEY` env var). `config.local.json` is gitignored.
-3. Run the matcher (first scrape the board so `data/board_latest.jsonl` exists):
+The live source is **ParlayAPI**, on a business plan with **1,000,000 credits a
+month** — roughly 24 per full run, so the budget is not a constraint on how
+often anything runs. Earlier versions of this file treated a 1,000/month free
+tier as a hard ceiling and told you to ration runs; ignore that, it is gone.
+
+`config.local.json` (gitignored) holds `parlay_api_key`. To run the matcher --
+first scrape the board so `data/board_latest.jsonl` exists:
    ```powershell
    .\.venv\Scripts\python -m batch_pickem.scrape --leagues MLB
    .\.venv\Scripts\python -m batch_pickem.match

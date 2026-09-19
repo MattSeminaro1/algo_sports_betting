@@ -47,6 +47,13 @@ SETTLE_MAX_H = 36.0
 # The board is rewritten by the 5PM batch. Past this it has missed a run.
 BOARD_MAX_H = 26.0
 # Below this many ParlayAPI credits a full run cannot be completed.
+#
+# This is NOT a budget guard. The plan carries 1,000,000 credits a month
+# against ~24 per run, so exhausting it through normal use is not a thing that
+# happens. It stays because "can the NEXT run finish" is a different question
+# from "is there budget left": a key that has been revoked, downgraded or
+# rate-limited reports a near-zero balance, and this is the check that notices
+# before a run produces a partial board and exits 0.
 CREDITS_FLOOR = 60
 # The account batch runs daily; 30h allows a late run without paging.
 ACCOUNT_MAX_H = 30.0

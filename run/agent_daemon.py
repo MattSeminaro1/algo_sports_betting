@@ -60,9 +60,10 @@ TARGETS = {
         "cmd": [str(ROOT / "run_daily.cmd")],
         "label": "daily scan",
         "timeout": 45 * 60,
-        # ~24 ParlayAPI credits against 1000/month. Said out loud in the reply
-        # so a habit of tapping Re-run does not quietly drain the quota.
-        "cost": "~24 ParlayAPI credits",
+        # ~24 ParlayAPI credits against 1,000,000/month. Still stated in the
+        # reply -- knowing what a button spends is worth keeping even when the
+        # number is small -- but this is no longer a quota to ration.
+        "cost": "~24 ParlayAPI credits (of 1M/month)",
     },
     "settle": {
         "cmd": [str(ROOT / ".venv" / "Scripts" / "python.exe"), "-u",

@@ -7,16 +7,20 @@ REM invocation so this scrapes the board AND re-prices against the books every
 REM single time, whatever ran earlier today.
 REM
 REM batch_pickem.daily self-limits to one match per calendar day, which exists
-REM to ration a nearly-dry Odds API quota. That policy is deliberately
+REM to ration a nearly-dry API quota. That policy is deliberately
 REM OVERRIDDEN here: reusing a morning match for an evening slate prices
 REM tonight's games off hours-old book lines, and a stale price that looks
 REM current is worse than no report. --force-match defeats it.
 REM
-REM Cost of that choice: ~24 credits per run against 1000/month free, so a
-REM once-daily schedule uses roughly 720 a month. Running this by hand several
-REM times a day WILL exhaust the month. That is the intended trade -- freshness
-REM over frugality -- but it is a real ceiling, so check the credit line in the
-REM report header if runs start failing.
+REM Cost of that choice: ~24 credits per run against 1,000,000 a month on the
+REM ParlayAPI business plan. Running this by hand several times a day is
+REM completely fine -- roughly 40,000 runs would be needed to exhaust a month.
+REM
+REM This comment used to warn that a few manual runs WOULD exhaust the month,
+REM which was true of the old 1000/month free tier and has not been true since
+REM the plan changed. It is called out rather than deleted because that warning
+REM had been discouraging exactly the thing you should do freely: re-run when
+REM the lines have moved.
 REM
 REM Source is ParlayAPI (~9 credits per league per match).
 REM --odds-api falls back to the old The Odds API path if the feed is down.
