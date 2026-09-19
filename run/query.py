@@ -26,11 +26,12 @@ from __future__ import annotations
 
 import argparse
 import csv
+import glob
 import json
 import sqlite3
 import sys
 
-from shared import db, views
+from shared import db, eventlog, views
 
 # Canned analyses. Each one is a question worth asking that is easy to get
 # subtly wrong by hand.
@@ -150,7 +151,20 @@ EXAMPLES: dict[str, tuple[str, str]] = {
 # The event log is Hive-partitioned gzipped JSONL, which SQLite cannot read at
 # all. DuckDB reads it in place -- no import, no server, no daemon -- and is
 # the only reason `--events` exists. Optional: absent, everything else works.
-EVENTS_GLOB = "data/events/date=*/venue=*/events.jsonl*"
+#
+# ONE VIEW PER BASENAME, not one view over both. This globbed only
+# `events.jsonl` for weeks, so `--events` silently could not see
+# phx/board_live's archive at all -- the busiest writer in the repo -- and
+# failed with "No files found" once run/stream.py retired and events.jsonl
+# stopped being written. The same basename assumption had already cost four
+# days in shared/eventlog.py's freshness checks.
+#
+# They stay SEPARATE views because they are different records, not two halves
+# of one: an events row wraps a tick in a `payload` struct, a matched row is a
+# flat PrizePicks-vs-book comparison. Unioned, every column of each would be
+# NULL on the other's rows, and `SELECT * FROM events` would describe nothing.
+EVENT_GLOBS = {stem: f"data/events/date=*/venue=*/{stem}.jsonl*"
+               for stem in eventlog.ARCHIVE_STEMS}
 
 
 def _attach_board(con) -> bool:
@@ -224,14 +238,31 @@ def query_events(sql: str, limit: int | None = 200):
 
     root = EVENTS_DIR.parent.parent
     con = duckdb.connect()
-    con.execute(f"""
-        CREATE VIEW events AS
-        SELECT * FROM read_json_auto('{(root / EVENTS_GLOB).as_posix()}',
-                                     union_by_name=true,
-                                     filename=true,
-                                     hive_partitioning=true)
-    """)
-    if _attach_board(con):
+
+    # A stem with no files on disk gets NO view, rather than a view that
+    # raises "No files found" the moment anything touches it. Creating it
+    # anyway is how `--events` came to fail outright for a query that never
+    # mentioned the missing archive.
+    built = []
+    for stem, pattern in EVENT_GLOBS.items():
+        matches = glob.glob(str(root / pattern))
+        if not matches:
+            continue
+        con.execute(f"""
+            CREATE VIEW {stem} AS
+            SELECT * FROM read_json_auto('{(root / pattern).as_posix()}',
+                                         union_by_name=true,
+                                         filename=true,
+                                         hive_partitioning=true)
+        """)
+        built.append(stem)
+
+    if not built:
+        raise RuntimeError(
+            f"no event archive found under {EVENTS_DIR} -- looked for "
+            + ", ".join(f"{s}.jsonl" for s in EVENT_GLOBS))
+
+    if "events" in built and _attach_board(con):
         try:
             _load_market_maps(con)
             con.execute("""

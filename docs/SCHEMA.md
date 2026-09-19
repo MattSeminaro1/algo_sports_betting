@@ -27,7 +27,24 @@ Read-only connection**, which makes DBeaver refuse writes for you.
 
 **The tick history is NOT in here.** `data/events/date=*/venue=*/*.jsonl(.gz)`
 holds hundreds of megabytes of raw quote and match history, which SQLite cannot
-read. Query it with `python -m run.query --events`, which goes through DuckDB.
+read — so DBeaver cannot see it and neither can any view in this file.
+
+Query it with **`python -m run.query --events "<sql>"`**, which reads the
+partitions in place through DuckDB. Two views, because there are two archives
+written by two different producers:
+
+| View | Written by | One row is |
+|---|---|---|
+| `matched` | `phx/board_live` (Elixir) | a PrizePicks line matched to a book quote — **this is the live one** |
+| `events` | `run/ingest` | a raw feed tick, wrapped in a `payload` struct |
+
+They are deliberately separate rather than unioned: their columns have almost
+nothing in common, so `SELECT *` over a union would be mostly NULL either way.
+`events` has had no new rows since `run/stream.py` retired on 2026-09-15.
+
+Two DuckDB quirks worth knowing before your first query: **`at` is a reserved
+word**, so write `"at"`; and it is already typed as a `TIMESTAMP`, so use
+`date_trunc('hour', "at")` rather than string slicing.
 
 ---
 
@@ -260,8 +277,56 @@ WHERE flash_line IS NOT NULL
 ORDER BY pct_softer DESC;
 ```
 
-**How did one player's line move before the game?** SQLite cannot answer this
--- the movement lives in the event archive, not in `board.db`:
+**How did one player's line move before the game — in SQL?** Not SQLite: the
+movement lives in the event archive. Through DuckDB, showing only the moments
+something actually changed (the same quote re-arrives every few seconds):
+
+```bash
+python -m run.query --events "
+WITH s AS (
+  SELECT pp_start_time, secs_to_game, pp_line, book_line, pp_side, book,
+         LAG(pp_line)   OVER w AS prev_pp,
+         LAG(book_line) OVER w AS prev_book
+  FROM matched
+  WHERE player = 'Cam Edwards' AND market = 'Rush Yards'
+    AND pp_start_time IS NOT NULL          -- see the warning below
+  WINDOW w AS (PARTITION BY pp_start_time, book ORDER BY secs_to_game DESC)
+)
+SELECT pp_start_time,
+       ROUND(secs_to_game/3600.0, 2) AS hrs_to_game,
+       pp_line, book_line, ROUND(pp_line - book_line, 2) AS gap, pp_side, book
+FROM s
+WHERE prev_pp IS NULL OR pp_line <> prev_pp OR book_line <> prev_book
+ORDER BY pp_start_time DESC, secs_to_game DESC"
+```
+
+`PARTITION BY pp_start_time, book` is the whole safety of this query.
+Without `pp_start_time` it compares tonight's line to last week's game;
+without `book`, to a different bookmaker's opinion at the same instant.
+
+⚠ **`pp_start_time` and `secs_to_game` only exist from 2026-09-18.** Older
+rows have both NULL, so they cannot be placed in a game or on a countdown —
+and left unfiltered they pool in. The query above drops them explicitly; a
+real example of what that prevents is Cam Edwards' 90.5 Rush Yards line from
+2026-09-12 sorting in beside tonight's 49.5.
+
+**When did the stream stop?** Every silent stretch in the archive, longest
+first:
+
+```bash
+python -m run.query --events "
+WITH h AS (SELECT date_trunc('hour', \"at\") AS hr FROM matched GROUP BY 1),
+     g AS (SELECT hr, LAG(hr) OVER (ORDER BY hr) AS prev FROM h)
+SELECT prev AS last_seen, hr AS resumed, datediff('hour', prev, hr) - 1 AS hours_silent
+FROM g WHERE datediff('hour', prev, hr) > 1
+ORDER BY hours_silent DESC"
+```
+
+This counts hours in which *nothing at all* was matched across every sport,
+which is the honest definition of an outage here — a single sport going quiet
+overnight is normal, all of them going quiet is not.
+
+**Or without SQL**, per player, which also splits games for you:
 
 ```bash
 python -m run.line_history --list                        # what is chartable

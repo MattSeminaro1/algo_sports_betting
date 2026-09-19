@@ -311,7 +311,16 @@ LATE_FACTOR = 2.0
 # Reading "has anything arrived lately" needs neither of those things: with no
 # ingest_ts to parse, _last_ingest_ts returns None and the reading falls back
 # to mtime, which for a file being appended to right now is the honest answer.
-_FRESHNESS_STEMS = ("events", "matched")
+# THE TWO ARCHIVE BASENAMES. `events.jsonl` is run/ingest's; `matched.jsonl`
+# is phx/board_live's. Nothing but the name distinguishes them to a reader
+# globbing the tree, and assuming only the first cost four days once already
+# (freshness checks reported a dead archive beside a busy one) and then again
+# in run/query.py's --events, which could not see board_live at all.
+#
+# Public and shared for that reason: a third copy of this list is a third
+# chance to enumerate it wrong.
+ARCHIVE_STEMS = ("events", "matched")
+_FRESHNESS_STEMS = ARCHIVE_STEMS  # historical name, still referenced below
 
 _TAIL_BYTES = 65536
 
