@@ -433,13 +433,19 @@ into 2,036 "bets" — a number that looks entirely plausible and is 14x wrong.
 | `id`, `player_id`, `stats` | join keys added 2026-09-19 | already filling; ~92% NULL on older rows |
 | `result`, `actual_value`, `is_push` | grading runs through the **MLB-only** `games` table | needs an NFL/CFB schedule source — real work, not a redeploy |
 
-### The DuckDB file is now optional
+### The DuckDB file is gone (and how to get it back)
 
-`run/build_analysis_db.py` and `data/analysis.duckdb` still work and still
-carry **every observation** rather than only the changes — useful when you
-specifically want the un-deduplicated tick history. For the flat
-line-and-result table, `board.db`'s `v_edge` is the answer and needs no
-rebuild step. See `python -m run.query --analysis`.
+`data/analysis.duckdb` was deleted on 2026-09-19 — `v_edge` in `board.db`
+answers the same question live, with no build step. `run/build_analysis_db.py`
+still works and recreates it in about a minute:
+
+```bash
+python -m run.build_analysis_db
+```
+
+The one thing it still offers that `v_edge` does not is **every observation**
+rather than only the changes — useful if you specifically want the
+un-deduplicated tick history rather than the 114x-smaller state series.
 
 ---
 

@@ -224,7 +224,7 @@ woken.
 
 | time | job | writes |
 |---|---|---|
-| 03:00 | compact events | gzips finished partitions |
+| 03:00 | compact events | gzips finished partitions **and aged `data/raw` snapshots (27x)** |
 | 08:00 | coverage audit | mapping changes, commits |
 | 09:00 | account batch | balances, ledger |
 | 10:00 | sync games | games + teams |

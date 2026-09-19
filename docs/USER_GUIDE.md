@@ -30,7 +30,7 @@ If all three look fine, there's nothing to do. The system runs itself.
 
 | time | job | what it does |
 |---|---|---|
-| 03:00 | compact events | gzips finished tick partitions (14.5x) |
+| 03:00 | compact events | gzips finished tick partitions (14.5x) and aged `data/raw` board snapshots (27x) |
 | 04:00 | **backup** | verified copy of raw, events, database |
 | 08:00 | coverage audit | studies mappings, commits its own changes |
 | 09:00 | account batch | balances, entries, ledger |

@@ -39,13 +39,31 @@ defmodule BoardLive.Relay.Handler do
   @account_url "/users/current"
   @entries_url "/v1/entries"
   @capture_body_max 256 * 1024
+
+  # THE BUDGET IS PER DAY, NOT PER RUN, and that distinction is worth 1.3 GB.
+  #
+  # It used to be counted in GenServer state alone, so it reset to zero every
+  # time the process restarted. A restart loop therefore multiplied it without
+  # any limit: 595 capture files on 2026-09-17 and 370 on 09-18, totalling
+  # 1.37 GB of raw frames nothing reads programmatically -- while every log
+  # line said the budget was being enforced, because per-run it was.
+  #
+  # Seeded from what is ALREADY on disk for today at open time, so a restart
+  # resumes the day's tally instead of starting a fresh one.
   @capture_budget 64 * 1024 * 1024
 
   @impl true
   def init(_opts) do
     BoardLive.Relay.Stats.client_connected()
     Logger.info("BoardLive.Relay: extension connected")
-    {:ok, %{capture_fh: nil, capture_bytes: 0, capture_full: false, slip_fh: nil}}
+    {:ok,
+     %{
+       capture_fh: nil,
+       # Today's bytes already on disk, not 0 -- see @capture_budget.
+       capture_bytes: captured_today(),
+       capture_full: false,
+       slip_fh: nil
+     }}
   end
 
   @impl true
@@ -307,6 +325,37 @@ defmodule BoardLive.Relay.Handler do
     {:ok, fh} = File.open(path, [:append, :utf8])
     Logger.info("BoardLive.Relay: capturing raw frames -> #{path}")
     fh
+  end
+
+  @doc false
+  # How many capture bytes today has already produced, across every run.
+  #
+  # Files are named capture_YYYYMMDD_HHMMSS.jsonl, so today's are a prefix
+  # match -- no stat of the whole directory's mtimes, and no dependence on
+  # mtime at all, which a backup or a copy would rewrite.
+  #
+  # Never raises: a missing directory, an unreadable file or a name that does
+  # not parse all mean "nothing counted yet". Capture is a debugging aid, and
+  # it must not be the reason the relay fails to start.
+  def captured_today(dir \\ nil, today \\ nil) do
+    dir = dir || capture_dir()
+    today = today || Calendar.strftime(DateTime.utc_now(), "%Y%m%d")
+    prefix = "capture_#{today}_"
+
+    case File.ls(dir) do
+      {:ok, names} ->
+        names
+        |> Enum.filter(&String.starts_with?(&1, prefix))
+        |> Enum.reduce(0, fn name, acc ->
+          case File.stat(Path.join(dir, name)) do
+            {:ok, %{size: size}} -> acc + size
+            _ -> acc
+          end
+        end)
+
+      _ ->
+        0
+    end
   end
 
   defp repo_root, do: Application.get_env(:board_live, :repo_root, ".")

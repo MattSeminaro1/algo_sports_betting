@@ -75,7 +75,7 @@ run/               <- the jobs. See docs/PIPELINE.md for the ORDER.
   digest.py          the morning push: what the archive learned
   doctor.py          is this install capable of running at all?
   sample_metrics.py  hourly sampler feeding Grafana
-  compact_events.py  gzips finished event-log partitions
+  compact_events.py  gzips finished event-log partitions and aged data/raw snapshots
   backup.py          verified copy of raw payloads, event log, database
   agent_daemon.py    acts on the signed buttons the alerts carry
   coverage_audit.py  studies ParlayAPI markets against the board, maps what it can
