@@ -54,9 +54,14 @@ def test_a_column_the_archive_lacks_becomes_null_not_a_build_failure():
     sql, missing = _edge_sql(without)
 
     assert set(missing) == {"board_source", "over_american", "under_american"}
-    for col in missing:
-        assert f"NULL AS {col}" in sql
     assert "m.board_source" not in sql
+
+    # CAST, not a bare NULL. A bare NULL infers as INTEGER, so board_source
+    # would come back VARCHAR once the archive carries it -- the column type
+    # changing under a saved DBeaver query between two rebuilds.
+    assert "NULL::VARCHAR AS board_source" in sql
+    assert "NULL::INTEGER AS over_american" in sql
+    assert "NULL::INTEGER AS under_american" in sql
 
 
 def test_present_columns_are_still_selected_normally():
@@ -64,7 +69,7 @@ def test_present_columns_are_still_selected_normally():
 
     assert missing == []
     assert "m.projection_id AS id" in sql
-    assert "NULL AS" not in sql
+    assert "NULL::" not in sql
 
 
 def test_the_result_join_is_left_not_inner():

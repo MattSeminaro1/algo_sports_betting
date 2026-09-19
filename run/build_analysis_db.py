@@ -88,12 +88,23 @@ WHERE m.secs_to_game IS NOT NULL
 """
 
 
+# A bare NULL infers as INTEGER, so a column that is all-NULL today would come
+# back as a different TYPE once the archive starts carrying it -- board_source
+# flipping INTEGER -> VARCHAR under a saved DBeaver query. Cast the
+# placeholder to what the column will actually be.
+NULL_TYPES = {
+    "board_source": "VARCHAR",
+    "over_american": "INTEGER",
+    "under_american": "INTEGER",
+}
+
+
 def _edge_sql(present: set[str]) -> tuple[str, list[str]]:
     """The v_edge SELECT, with absent archive columns degraded to NULL."""
     parts, missing = [], []
     for name, expr in EDGE_COLUMNS:
         if expr.startswith("m.") and expr[2:].strip('"') not in present:
-            parts.append(f"    NULL AS {name}")
+            parts.append(f"    NULL::{NULL_TYPES.get(name, 'VARCHAR')} AS {name}")
             missing.append(name)
         else:
             parts.append(f"    {expr} AS {name}")

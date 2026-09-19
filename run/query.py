@@ -325,6 +325,25 @@ def _rows(con, sql: str, limit: int | None) -> tuple[list[str], list]:
     return cols, rows
 
 
+def _emit(cols, rows, a) -> None:
+    """Render a result set the way the flags asked for.
+
+    Shared by every query path. It was inlined in the SQLite one only, so
+    --csv and --json silently printed a pretty table on --events and
+    --analysis -- flags that appear to work, and quietly do not.
+    """
+    if a.csv:
+        w = csv.writer(sys.stdout, lineterminator="\n")
+        w.writerow(cols)
+        w.writerows([list(r) for r in rows])
+    elif a.json:
+        json.dump([dict(zip(cols, r)) for r in rows], sys.stdout,
+                  indent=2, default=str)
+        print()
+    else:
+        _print_table(cols, rows)
+
+
 def _print_table(cols, rows) -> None:
     if not cols:
         print("(no columns)")
@@ -389,6 +408,80 @@ def cmd_examples() -> None:
         print(f"  {name:<16} {why}")
 
 
+ANALYSIS_EXAMPLES = """Examples:
+  python -m run.query --analysis "SELECT * FROM v_edge_latest LIMIT 20"
+
+  -- one player's movement tonight
+  python -m run.query --analysis "SELECT time_to_game_hrs, pp_line, book_line,
+      edge, pp_side FROM v_edge WHERE player = 'Cam Edwards'
+      ORDER BY time_to_game_hrs DESC"
+
+  -- does a softer PrizePicks line pay? (needs graded rows -- see below)
+  python -m run.query --analysis "SELECT ROUND(edge, 2) AS gap, COUNT(*) bets,
+      AVG(CASE WHEN pp_side='Over' THEN result ELSE 1-result END) hit
+      FROM v_edge_latest WHERE result IS NOT NULL AND is_push = 0
+      GROUP BY 1 ORDER BY 1"
+"""
+
+
+def cmd_analysis(a) -> int:
+    """Query data/analysis.duckdb, opened READ-ONLY.
+
+    Read-only for the same reason run/query.py's SQLite path is: this is an
+    exploratory prompt, and an exploratory prompt is exactly where a careless
+    statement gets pasted. The file is rebuildable, but a silent corruption
+    mid-session is worse than a refusal.
+    """
+    from run.build_analysis_db import OUT
+
+    if not OUT.exists():
+        print(f"{OUT} does not exist -- build it first:\n"
+              "  python -m run.build_analysis_db", file=sys.stderr)
+        return 1
+
+    try:
+        import duckdb
+    except ImportError:
+        print("duckdb is not installed -- pip install duckdb", file=sys.stderr)
+        return 1
+
+    con = duckdb.connect(str(OUT), read_only=True)
+
+    if not a.sql:
+        cols = con.execute("DESCRIBE v_edge").fetchall()
+        n, graded = con.execute(
+            "SELECT COUNT(*), COUNT(result) FROM v_edge").fetchone()
+        bets = con.execute("SELECT COUNT(*) FROM v_edge_latest").fetchone()[0]
+        print(f"{OUT}\n")
+        print(f"  v_edge         {n:>10,} observations -- one row per LOOK at a "
+              f"line ({graded:,} graded)")
+        print(f"  v_edge_latest  {bets:>10,} bets -- one row per projection per "
+              "book, the last look before the game")
+        print("  matched                   the raw archive, every field\n")
+        print("Columns of v_edge:")
+        for name, typ, *_ in cols:
+            print(f"  {name:<20} {typ}")
+        print()
+        print(ANALYSIS_EXAMPLES)
+        if graded == 0:
+            print("NOTE: nothing is graded yet, so `result` is NULL "
+                  "everywhere. Grading is MLB-only and runs the morning after "
+                  "a game; only rows archived from 2026-09-19 carry a join "
+                  "key. The movement columns work now.", file=sys.stderr)
+        return 0
+
+    try:
+        cur = con.execute(a.sql)
+        cols = [d[0] for d in cur.description]
+        rows = cur.fetchmany(a.limit) if a.limit else cur.fetchall()
+    except Exception as e:  # noqa: BLE001
+        print(f"analysis query failed: {e}", file=sys.stderr)
+        return 1
+
+    _emit(cols, rows, a)
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("sql", nargs="?", help="a SELECT statement")
@@ -401,6 +494,9 @@ def main() -> int:
     ap.add_argument("--events", action="store_true",
                     help="query the EVENT LOG (tick history) instead of "
                          "board.db; needs duckdb")
+    ap.add_argument("--analysis", action="store_true",
+                    help="query data/analysis.duckdb (v_edge / v_edge_latest) "
+                         "-- build it with run.build_analysis_db")
     ap.add_argument("--csv", action="store_true")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args()
@@ -408,6 +504,9 @@ def main() -> int:
     if a.examples:
         cmd_examples()
         return 0
+
+    if a.analysis:
+        return cmd_analysis(a)
 
     if a.events:
         if not a.sql:
@@ -431,7 +530,7 @@ def main() -> int:
         except Exception as e:  # noqa: BLE001
             print(f"event query failed: {e}", file=sys.stderr)
             return 1
-        _print_table(cols, rows)
+        _emit(cols, rows, a)
         return 0
 
     con = connect_ro()
@@ -464,16 +563,7 @@ def main() -> int:
         print(f"SQL error: {e}", file=sys.stderr)
         return 1
 
-    if a.csv:
-        w = csv.writer(sys.stdout, lineterminator="\n")
-        w.writerow(cols)
-        w.writerows([list(r) for r in rows])
-    elif a.json:
-        json.dump([dict(zip(cols, r)) for r in rows], sys.stdout,
-                  indent=2, default=str)
-        print()
-    else:
-        _print_table(cols, rows)
+    _emit(cols, rows, a)
     return 0
 
 

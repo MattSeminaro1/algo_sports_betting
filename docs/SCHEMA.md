@@ -361,9 +361,27 @@ python -m run.build_analysis_db        # rebuild (~1 min for 3 days)
 python -m run.build_analysis_db --days 30
 ```
 
-It produces **`data/analysis.duckdb`**. In DBeaver: *New Connection → DuckDB →
-Path* = that file. `board.db` is attached **read-only**, so nothing you do
-here can damage it.
+It produces **`data/analysis.duckdb`**. Two ways in:
+
+**DBeaver** — *Database → New Database Connection → DuckDB → Path* =
+`C:\Users\matts\algo_sports_betting\data\analysis.duckdb`, then **Finish**
+(DBeaver downloads the driver on first use). Tick *Connection settings →
+General → Read-only* if you want the GUI to refuse writes for you.
+
+The file is written in DuckDB's `v0.10.2` storage format, so any recent driver
+reads it. **DuckDB takes an exclusive lock**: disconnect in DBeaver
+(right-click → Disconnect) before rebuilding, or the build fails.
+
+**Command line** — no driver, no GUI:
+
+```bash
+python -m run.query --analysis                      # columns, row counts, examples
+python -m run.query --analysis "SELECT * FROM v_edge_latest LIMIT 20"
+python -m run.query --analysis "<sql>" --csv > out.csv
+```
+
+Opened read-only either way, and `board.db` itself is never touched — its rows
+were baked in at build time.
 
 | Column | Meaning |
 |---|---|
