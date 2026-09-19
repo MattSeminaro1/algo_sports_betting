@@ -194,7 +194,7 @@ over the same data gave a subtly wrong answer.
 | `v_edge_test` | Does a bigger edge produce a better hit rate? Buckets by distance from 0.50 |
 | `v_graded_legs` | Readable `graded_legs`: names instead of ids |
 | `v_closing_lines` | Readable `closing_lines`, joined to the outcome |
-| `v_board_vs_books` | Live board lines beside book lines, for the same player and market |
+| `v_board_vs_books` | ⚠ **Historical only.** Its `quotes` side was fed by `run/stream.py`, retired 2026-09-15, so the newest quote is over a week old and every game in it has started. Use `python -m run.line_history` instead |
 
 ### Coverage and health
 
@@ -259,6 +259,21 @@ WHERE flash_line IS NOT NULL
   AND status = 'pre_game'
 ORDER BY pct_softer DESC;
 ```
+
+**How did one player's line move before the game?** SQLite cannot answer this
+-- the movement lives in the event archive, not in `board.db`:
+
+```bash
+python -m run.line_history --list                        # what is chartable
+python -m run.line_history --player "Mark Andrews"       # one player
+python -m run.line_history --player "Mark Andrews" --book sleeper
+python -m run.line_history --player "Mark Andrews" --csv > andrews.csv
+```
+
+Each row is one observation carrying `hrs_to_game`, `pp_line`, `book_line`,
+their gap, the devigged probability and which book quoted it. Pass `--book` to
+isolate one: several books quote the same player and disagree at any instant,
+so a pooled series mixes "the market moved" with "a different book answered".
 
 **Is the machine healthy?**
 
