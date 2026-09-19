@@ -68,18 +68,30 @@ defmodule BoardLive.Recommendations.Shortlist do
     #
     # Trust now breaks the tie before edge does, so a corroborated leg leads
     # over an equally-displaced lone quote. See BoardLive.Consensus.
+    # FILTER, THEN SELECT -- and the order is the whole thing.
+    #
+    # This applied the floor AFTER max_by, so it picked the single softest
+    # line on the board and then discarded it if that one leg happened to
+    # sit under a coinflip -- returning NOTHING while 207 other legs cleared
+    # the bar. Pressing the push button answered "only a coinflip" on a board
+    # with 45% of its legs above one.
+    |> Enum.filter(&worth_betting?/1)
     |> Enum.max_by(&{Map.get(&1, :line_edge, 0.0), trust(&1), &1.edge}, fn -> nil end)
-    |> worth_betting()
   end
 
-  # A leg under an even-money chance is a losing bet however soft the line
-  # looks. `prob` is already a FLOOR when the lines differ, so this rejects
-  # only legs whose floor is genuinely below a coinflip.
-  defp worth_betting(nil), do: nil
-
-  defp worth_betting(leg) do
-    if (leg.prob || 0.0) > @min_single_prob, do: leg, else: nil
-  end
+  # A leg whose probability is under even money is a losing bet however soft
+  # the line looks.
+  #
+  # `prob` is a FLOOR when the lines differ, so this is deliberately strict:
+  # a leg is kept only if it clears a coinflip on the number we can actually
+  # defend, never on the higher one monotonicity implies but cannot pin down.
+  # Malik Washington Over 0.5 Receptions floors at 0.4694 against a book line
+  # of 3.5 -- his true chance of one catch is far higher, but this app cannot
+  # say how much higher, and a push is not the place to bet on an inference.
+  # The leg immediately behind it (David Njoku, floor 0.5548, line 80% softer)
+  # is both defensible AND heavily displaced, which is the better
+  # recommendation anyway.
+  defp worth_betting?(leg), do: (Map.get(leg, :prob) || 0.0) > @min_single_prob
 
   defp trust(leg), do: Consensus.trust_weight(Map.get(leg, :confidence, "LOW"))
 
@@ -107,13 +119,17 @@ defmodule BoardLive.Recommendations.Shortlist do
     # One scratched leg voids the whole entry, so a parlay is dropped if ANY
     # of its legs is a known scratch -- the same reason the single is.
     |> Enum.reject(&Enum.any?(&1.legs, fn l -> Map.get(l, :lineup) == :unconfirmed end))
-    |> Enum.group_by(& &1.size)
-    # Best by TRUST-ADJUSTED EV, matching how the tab now orders them.
-    |> Enum.map(fn {_size, ps} -> Enum.max_by(ps, &(&1.ranked_ev || &1.ev)) end)
+    # Same ordering as the single: the floor decides who is ELIGIBLE, then
+    # trust-adjusted EV decides who wins. Maxing first would let a parlay with
+    # the best ranked_ev but negative raw EV knock out a positive-EV one and
+    # then be dropped itself, leaving that size empty for no reason.
+    #
     # The floor is on RAW ev, not the trust-adjusted one: de-rating decides
     # what ranks above what, but whether a bet is +EV at all is a fact about
     # the bet, not about how sure we are of it.
     |> Enum.filter(&((&1.ev || -1.0) > @min_parlay_ev))
+    |> Enum.group_by(& &1.size)
+    |> Enum.map(fn {_size, ps} -> Enum.max_by(ps, &(&1.ranked_ev || &1.ev)) end)
     |> Enum.sort_by(& &1.size)
   end
 

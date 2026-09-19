@@ -128,6 +128,51 @@ defmodule BoardLive.Recommendations.ShortlistEvidenceTest do
     assert length(Shortlist.playable([leg(%{lineup: :unknown})])) == 1
   end
 
+  # THE ORDERING BUG, and it is the reason the push button answered "only a
+  # coinflip" on a board where 207 of 459 legs cleared one.
+  #
+  # The floor was applied AFTER max_by, so the single softest line on the
+  # board was selected and then discarded when that one leg sat under even
+  # money -- taking every other qualifying leg with it. Filter decides who is
+  # eligible; max_by decides who wins among them.
+  test "a failing softest leg does not suppress the qualifying ones" do
+    matches = [
+      # Softest line on the board, but under a coinflip: must not be chosen,
+      # and must not take the others down with it.
+      %{
+        player: "Softest Loser", player_team: "AAA", sport: "s", league: "NFL",
+        market: "Receptions", pp_line: 0.5, pp_side: "Over",
+        pp_prob_floor: 0.47, line_edge: 0.86, book: "b1",
+        fair_prob_over: 0.47, fair_prob_under: 0.53
+      },
+      # Less displaced, but defensible.
+      %{
+        player: "Real Play", player_team: "BBB", sport: "s", league: "NFL",
+        market: "Receptions", pp_line: 0.5, pp_side: "Over",
+        pp_prob_floor: 0.55, line_edge: 0.80, book: "b1",
+        fair_prob_over: 0.55, fair_prob_under: 0.45
+      }
+    ]
+
+    %{single: single} = Shortlist.build(matches)
+
+    refute is_nil(single), "the whole shortlist was suppressed by one failing leg"
+    assert single.player == "Real Play"
+  end
+
+  test "a board where nothing clears a coinflip really does send nothing" do
+    matches = [
+      %{
+        player: "Loser One", player_team: "AAA", sport: "s", league: "NFL",
+        market: "Receptions", pp_line: 0.5, pp_side: "Over",
+        pp_prob_floor: 0.47, line_edge: 0.86, book: "b1",
+        fair_prob_over: 0.47, fair_prob_under: 0.53
+      }
+    ]
+
+    assert %{single: nil} = Shortlist.build(matches)
+  end
+
   test "an empty board still produces a sendable message" do
     {title, body} = Shortlist.to_message(%{single: nil, parlays: []})
 
