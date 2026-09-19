@@ -159,4 +159,44 @@ defmodule BoardLive.ParlaySocketTest do
     # reason frame age can be judged without a slate-sized grace period.
     assert is_integer(new_state.last_frame_at)
   end
+
+  # THE 2026-09-18 OUTAGE, in one property.
+  #
+  # reset_silence_timer/1 used to be called only on :gun_upgrade and on each
+  # frame, so the window between :gun.open succeeding and the upgrade
+  # completing had NO timeout. A connection that opens but never upgrades --
+  # exactly what the Cloudflare HTTP 530s look like -- left the process with
+  # conn_pid set, reconnect_pending? false, and nothing scheduled. All four
+  # sockets sat like that for 11 hours 50 minutes: VM healthy, service
+  # Running, supervisor with no crash to restart, and a completely silent log,
+  # because there was nothing left to log.
+  test "connecting arms the silence timer, so a hung handshake still times out" do
+    state = fresh_state()
+
+    # handle_continue(:connect, _) opens a real socket, so drive the property
+    # it must hold instead: whatever puts a connection in place must leave a
+    # silence timer armed behind it.
+    {:noreply, connected} =
+      ParlaySocket.handle_info(
+        {:gun_upgrade, state.conn_pid, state.stream_ref, ["websocket"], []},
+        %{state | silence_ref: nil}
+      )
+
+    assert connected.silence_ref != nil, "no timer armed -- a silent link would hang forever"
+  end
+
+  test "a silence timeout on the CURRENT timer forces a reconnect" do
+    state = fresh_state()
+    {:noreply, out} = ParlaySocket.handle_info({:silence_timeout, state.silence_ref}, state)
+
+    assert out.reconnect_pending?, "the link went silent and nothing was scheduled"
+    assert out.conn_pid == nil
+  end
+
+  test "a STALE silence timeout is ignored rather than killing a healthy link" do
+    state = fresh_state()
+    {:noreply, out} = ParlaySocket.handle_info({:silence_timeout, make_ref()}, state)
+
+    assert out == state, "a timer from a previous connection tore down the current one"
+  end
 end

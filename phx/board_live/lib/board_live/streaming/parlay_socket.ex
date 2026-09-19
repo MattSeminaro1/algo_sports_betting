@@ -131,7 +131,35 @@ defmodule BoardLive.ParlaySocket do
     case :gun.open(@host, @port, %{transport: :tls, protocols: [:http]}) do
       {:ok, conn_pid} ->
         ref = Process.monitor(conn_pid)
-        {:noreply, %{state | conn_pid: conn_pid, monitor_ref: ref, reconnect_pending?: false}}
+
+        # ARM THE SILENCE TIMER HERE, not only once the upgrade succeeds.
+        #
+        # THIS IS THE 2026-09-18 OUTAGE. reset_silence_timer/1 was called in
+        # exactly two places -- on :gun_upgrade and on each frame -- so the
+        # window between :gun.open returning {:ok, _} and the websocket upgrade
+        # completing had NO timeout at all. A connection that opens but never
+        # upgrades (precisely what the Cloudflare HTTP 530s look like) left the
+        # process sitting with conn_pid set and reconnect_pending? false,
+        # waiting forever for a message that never arrives.
+        #
+        # All four sockets entered that state at 22:27 and stayed there for
+        # ELEVEN HOURS AND FIFTY MINUTES. The VM was fine, the service read
+        # Running, the supervisor saw no crash to restart, and the log went
+        # completely silent -- there was nothing left to log. Only /api/health
+        # noticed, because frame age kept climbing.
+        #
+        # Arming it at connect makes the timer mean what its name always
+        # implied: "no frames for 75s means this link is dead", covering the
+        # handshake as well as the steady state. A stale timer is already
+        # harmless -- every one carries a ref and a non-matching ref is
+        # ignored.
+        {:noreply,
+         reset_silence_timer(%{
+           state
+           | conn_pid: conn_pid,
+             monitor_ref: ref,
+             reconnect_pending?: false
+         })}
 
       {:error, reason} ->
         Logger.warning("ParlaySocket(#{state.sport}): :gun.open failed: #{inspect(reason)}")
