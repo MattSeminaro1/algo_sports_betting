@@ -125,9 +125,13 @@ defmodule BoardLive.Application do
   # Same reasoning as parlay_stream_children/0: gated on config so the test
   # suite's own synthetic {:matched, ...} broadcasts (dashboard_live_test.exs)
   # don't write real files into data/events.
+  # MoveRecorder rides the same flag: it consumes the same broadcasts and
+  # writes the same facts, to board.db instead of JSONL, so "the archive is
+  # running" and "line moves are being recorded" are one condition, not two
+  # that can disagree.
   defp archive_children do
     if Application.get_env(:board_live, :start_archive, true) do
-      [BoardLive.Archive]
+      [BoardLive.Archive, BoardLive.MoveRecorder]
     else
       []
     end

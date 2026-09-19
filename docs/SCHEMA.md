@@ -62,6 +62,7 @@ Three layers. Almost every question is answered by one of them.
   FACTS               what was OFFERED, and what HAPPENED
     board          every PrizePicks line seen (the menu)
     quotes         every sportsbook price seen (EMPTY -- see below)
+    line_moves     every time a line or price CHANGED (-> v_edge)
     closing_lines  the book consensus, frozen before first pitch
     outcomes       what the player actually did (the VALUE, never a verdict)
     graded_legs    a board line joined to its outcome (the scoreboard)
@@ -218,7 +219,9 @@ over the same data gave a subtly wrong answer.
 | `v_edge_test` | Does a bigger edge produce a better hit rate? Buckets by distance from 0.50 |
 | `v_graded_legs` | Readable `graded_legs`: names instead of ids |
 | `v_closing_lines` | Readable `closing_lines`, joined to the outcome |
-| `v_board_vs_books` | ⚠ **Returns nothing.** Its `quotes` side was emptied 2026-09-19 (see above). Use `v_edge` in `analysis.duckdb`, or `python -m run.line_history` |
+| **`v_edge`** | **Every line, its price, its movement, and the result.** Start here for the timing/edge question — see its own section below |
+| `v_edge_latest` | One row per series per book, the last state before the game. Use this one for hit rates |
+| `v_board_vs_books` | ⚠ **Returns nothing.** Its `quotes` side was emptied 2026-09-19 (see above). `v_edge` is what it was reaching for |
 
 ### Coverage and health
 
@@ -349,43 +352,19 @@ so a pooled series mixes "the market moved" with "a different book answered".
 
 ---
 
-## `v_edge` — every line, its price, and what happened, in one table
+## `v_edge` — every line, its price, and what happened
 
-The columns needed to judge a bet live in two stores that cannot see each
-other: the movement, countdown and book price are JSONL in `data/events`
-(SQLite cannot read it), the result is in `board.db` (DuckDB will not find it
-alone). `run/build_analysis_db.py` writes that join down once:
+**In `board.db`. Live. Nothing to build, nothing to refresh.** If DBeaver is
+already connected to `board.db`, this is there now.
 
-```bash
-python -m run.build_analysis_db        # rebuild (~1 min for 3 days)
-python -m run.build_analysis_db --days 30
+```sql
+SELECT * FROM v_edge WHERE player = 'Cam Edwards' ORDER BY time_to_game_hrs DESC;
 ```
-
-It produces **`data/analysis.duckdb`**. Two ways in:
-
-**DBeaver** — *Database → New Database Connection → DuckDB → Path* =
-`C:\Users\matts\algo_sports_betting\data\analysis.duckdb`, then **Finish**
-(DBeaver downloads the driver on first use). Tick *Connection settings →
-General → Read-only* if you want the GUI to refuse writes for you.
-
-The file is written in DuckDB's `v0.10.2` storage format, so any recent driver
-reads it. **DuckDB takes an exclusive lock**: disconnect in DBeaver
-(right-click → Disconnect) before rebuilding, or the build fails.
-
-**Command line** — no driver, no GUI:
-
-```bash
-python -m run.query --analysis                      # columns, row counts, examples
-python -m run.query --analysis "SELECT * FROM v_edge_latest LIMIT 20"
-python -m run.query --analysis "<sql>" --csv > out.csv
-```
-
-Opened read-only either way, and `board.db` itself is never touched — its rows
-were baked in at build time.
 
 | Column | Meaning |
 |---|---|
 | `id` | `projection_id` — PrizePicks' key, one per player per stat **per game** |
+| `series_id` | the safe partition key: `id`, falling back to player+market+start_time |
 | `player`, `league`, `stats`, `market`, `sport` | who and what |
 | `board_line` | the raw PrizePicks line |
 | `pp_line` | **the line you would actually bet** — flash sale applied |
@@ -394,49 +373,39 @@ were baked in at build time.
 | `over_american`, `under_american` | the prices `fair_prob` was devigged from |
 | `time_to_game_hrs` | hours to first pitch, negative once underway |
 | `fair_prob` | devigged P(over), **at the book's line** |
-| `edge` | `line_edge` — how far PrizePicks sits from the book |
+| `edge` | how far PrizePicks sits from the book |
 | `pp_side` | the side this app would take, accounting for the gap |
-| `result` | 1 = over hit, 0 = under, **NULL = not graded yet** |
+| `held_minutes` | how long this state lasted before the next one |
+| `result` | 1 = over hit, 0 = under, **NULL = not graded** |
 | `actual_value`, `is_push` | what the player did; whether it voided |
 
-### ⚠ This file is a SNAPSHOT. `board.db` is live; this is not.
+### How it stays small
 
-The distinction matters most when it is least visible — a stale table looks
-exactly like a fresh one.
+`line_moves` stores a row only when something **actually changed**. The same
+quote re-arrives every few seconds, so a line held for six hours is ~300
+identical observations. Replaying the whole archive: **9,063,514 observations
+→ 79,718 states, 114x.** That is what makes this viable in SQLite, and it
+loses nothing — 300 identical rows say exactly what one row plus the next
+row's timestamp says, which is what `held_minutes` computes.
 
-| Object | Kind | Freshness |
-|---|---|---|
-| `v_edge`, `v_edge_latest` | **tables** | **frozen at build time.** Re-run the builder to refresh |
-| `matched` | **view** over the JSONL glob | **live** — re-reads the archive on every query |
+Written by `BoardLive.MoveRecorder` (Elixir) at match time, INSERT-only. The
+JSONL archive stays the complete record; this is a smaller index into the same
+facts and can be rebuilt from it:
 
-Measured right after a build, in one connection:
-
+```bash
+python -m run.backfill_moves --dry-run    # see the compression first
+python -m run.backfill_moves              # idempotent, resumes by watermark
 ```
-v_edge  (TABLE) newest = 19:37:24      <- frozen
-matched (VIEW)  newest = 19:38:54      <- 90s ahead, and moved again on the next query
-```
 
-So `matched` answers "what is happening right now" without a rebuild, at the
-cost of re-parsing JSONL each time (~9M rows). `v_edge` answers everything
-else, fast, as of the last build. The builder prints its own newest
-observation so you can always tell how stale it is.
+### `v_edge` vs `v_edge_latest`
 
-There is no scheduled refresh — run the builder when you want current data.
-`--days N` limits what gets **materialized** into `v_edge`; it never narrows
-`matched`, which always globs the whole archive.
-
-**Two views, and picking the wrong one is the easy mistake:**
-
-- **`v_edge`** — one row per *observation*. The same projection re-arrives
-  every few seconds, and that is what makes movement visible. Counting rows
-  counts observations, not bets.
-- **`v_edge_latest`** — one row per projection per book, the **last look
-  before the game**. This is the one for "how did these bets do". Averaging
-  over `v_edge` instead weights a projection by how often it was quoted, so a
-  line watched for nine hours outvotes one seen once.
+- **`v_edge`** — one row per **change**. This is the movement question.
+- **`v_edge_latest`** — one row per series per book, the **last state before
+  the game**. This is the "how did these bets do" question. Averaging over
+  `v_edge` instead weights a projection by how often its line moved.
 
 ```sql
--- Does the app's side actually win, by how soft PrizePicks was?
+-- Does a softer PrizePicks line actually pay?
 SELECT CASE WHEN edge = 0 THEN 'exact'
             WHEN edge < 0.05 THEN '0-5%'
             WHEN edge < 0.15 THEN '5-15%' ELSE '15%+' END AS gap_band,
@@ -447,15 +416,30 @@ WHERE result IS NOT NULL AND is_push = 0
 GROUP BY 1 ORDER BY 1;
 ```
 
-⚠ **`result` is NULL for most rows today**, and that is honest rather than
-broken: grading runs through the MLB-only `games` table, a leg grades the
-morning after its game, and only rows archived from 2026-09-19 carry
-`projection_id` to join on at all. `over_american`, `under_american` and
-`board_source` are NULL for anything archived before the deploy that added
-them — the build prints exactly which columns are in that state.
+### ⚠ Never partition on `id` alone — use `series_id`
 
-**Rebuild, don't append.** The file is derived; delete it and re-run. Close
-DBeaver's connection first — DuckDB takes an exclusive lock.
+`projection_id` is NULL before 2026-09-19, and **SQLite treats NULLs as EQUAL
+in `PARTITION BY`** (unlike in `=`). So a window partitioned on `id` puts every
+older row into one partition per book, silently merging different players.
+That bug reported an 8-hour hold as `0.0` minutes and collapsed 79,718 states
+into 2,036 "bets" — a number that looks entirely plausible and is 14x wrong.
+`series_id` exists to be the thing you partition on.
+
+### What is still NULL, and why
+
+| Columns | Why | When it fills |
+|---|---|---|
+| `over_american`, `under_american`, `board_source` | added 2026-09-19; not deployed at time of writing | next rows after the service restart — never backfilled |
+| `id`, `player_id`, `stats` | join keys added 2026-09-19 | already filling; ~92% NULL on older rows |
+| `result`, `actual_value`, `is_push` | grading runs through the **MLB-only** `games` table | needs an NFL/CFB schedule source — real work, not a redeploy |
+
+### The DuckDB file is now optional
+
+`run/build_analysis_db.py` and `data/analysis.duckdb` still work and still
+carry **every observation** rather than only the changes — useful when you
+specifically want the un-deduplicated tick history. For the flat
+line-and-result table, `board.db`'s `v_edge` is the answer and needs no
+rebuild step. See `python -m run.query --analysis`.
 
 ---
 

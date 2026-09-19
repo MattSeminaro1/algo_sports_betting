@@ -815,8 +815,17 @@ defmodule BoardLiveWeb.DocsPanel do
         inputs makes every later question about HOW it was derived
         unanswerable: what vig the book charged, whether another devig method
         agrees, whether an odd number came from an odd price.
-        <code>python -m run.build_analysis_db</code> flattens all of it, joined
-        to the graded result, into <code>data/analysis.duckdb</code> for DBeaver.
+        BoardLive.MoveRecorder writes the same fields to board.db's
+        <code>line_moves</code> table, but only when a line or price actually
+        CHANGED -- the archive keeps every observation, and the same quote
+        re-arrives every few seconds, so replaying it gives 9,063,514
+        observations for 79,718 real states (114x). That is what makes it fit
+        in SQLite, and it loses nothing: 300 identical rows say what one row
+        plus the next row's timestamp says. The result is
+        <code>v_edge</code>, a live view answering "how did this line move and
+        did it hit" with no build step and nothing to refresh.
+        <code>python -m run.backfill_moves</code> rebuilds the table from the
+        archive, which stays the authoritative record.
       </p>
       <p>
         <strong>The directory convention was not enough, and the gap cost

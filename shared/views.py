@@ -34,7 +34,7 @@ or hand them to Python.
 from __future__ import annotations
 
 from shared import (boardstore, db, identity, linestore,  # noqa: F401
-                    metrics, outcomestore, quotestore, runlog)
+                    metrics, movestore, outcomestore, quotestore, runlog)
 
 # Imported above purely for their side effect: each module registers its
 # tables, and a view over a table that does not exist yet fails to create.
@@ -368,6 +368,83 @@ FROM board b
 JOIN stat_map sm ON sm.league = b.league AND sm.pp_stat = lower(trim(b.stat))
 LEFT JOIN quotes q ON q.player_key = b.player_key AND q.market = sm.canonical
 WHERE b.player_key IS NOT NULL;
+
+-- EVERY LINE, THE PRICE IT WAS JUDGED AT, AND WHAT HAPPENED. Start here for
+-- "how do lines move toward game time, and should I trust the gap".
+--
+-- This is what v_board_vs_books above was reaching for and could not be: that
+-- view joins `board` (current state, pruned every 36h) to `quotes` (whose
+-- writer retired 2026-09-15, leaving it empty), so it describes a moment,
+-- from a dead feed. This reads `line_moves`, which is append-only history
+-- written by the Elixir matcher at the instant each quote was true.
+--
+-- LEFT JOIN, not INNER: an ungraded row still carries the movement, which is
+-- most of the value and all of today's. An INNER join would empty this view
+-- every evening and refill it the next morning, which reads as data loss.
+-- A NULL `result` is a real answer -- not graded yet, or not MLB.
+DROP VIEW IF EXISTS v_edge;
+CREATE VIEW v_edge AS
+SELECT m.move_id,
+       m.projection_id AS id,
+       -- THE SERIES KEY, exposed so every window function here and every
+       -- query outside partitions on the same thing. projection_id alone is
+       -- not safe: it is NULL before 2026-09-19, and SQLite treats NULLs as
+       -- EQUAL in PARTITION BY, so those rows collapse into one giant
+       -- partition per book -- silently merging different players.
+       COALESCE(m.projection_id,
+                m.player || '|' || COALESCE(m.market, '')
+                         || '|' || COALESCE(m.start_time, '')) AS series_id,
+       m.player, m.league, m.stat_key AS stats,
+       m.board_line, m.pp_line, m.tier, m.board_source,
+       m.market, m.book, m.book_line,
+       m.over_american, m.under_american, m.sport,
+       ROUND(m.secs_to_game / 3600.0, 3) AS time_to_game_hrs,
+       m.fair_prob, m.edge, m.pp_side,
+       g.over_hit AS result,
+       g.value    AS actual_value,
+       g.is_push,
+       m.start_time,
+       m.player_id,
+       datetime(m.first_seen, 'unixepoch') AS observed_at,
+       -- HOW LONG THIS STATE HELD. A state ends where the next one for the
+       -- same series begins; NULL means it is still the current state (or the
+       -- last we ever saw). This is why the table needs no UPDATE on every
+       -- observation -- see shared/movestore.py.
+       --
+       -- COALESCE, NOT projection_id ALONE. SQLite treats NULLs as EQUAL for
+       -- PARTITION BY, so every pre-2026-09-19 row (no projection_id) fell
+       -- into ONE partition per book and LEAD() reached across unrelated
+       -- players -- reporting an 8-hour hold as 0.0 minutes. The fallback is
+       -- the same series key run/backfill_moves.py deduplicates on, so the
+       -- view and the writer agree on what a series is.
+       ROUND((LEAD(m.first_seen) OVER (
+                  PARTITION BY COALESCE(m.projection_id,
+                                        m.player || '|' || COALESCE(m.market, '')
+                                                 || '|' || COALESCE(m.start_time, '')),
+                               m.book
+                  ORDER BY m.first_seen) - m.first_seen) / 60.0, 1)
+           AS held_minutes
+FROM line_moves m
+LEFT JOIN graded_legs g ON g.projection_id = m.projection_id;
+
+-- ONE ROW PER BET, for "how did these do". v_edge is one row per CHANGE, so
+-- averaging over it weights a projection by how often its line moved -- a
+-- line that churned all day counts more than one that never budged.
+--
+-- The last state BEFORE the game, not the last state overall: ordering by
+-- time alone picks an in-game quote, which prices a different thing than the
+-- bet that was actually available.
+DROP VIEW IF EXISTS v_edge_latest;
+CREATE VIEW v_edge_latest AS
+SELECT * FROM (
+    SELECT v.*,
+           ROW_NUMBER() OVER (
+               PARTITION BY v.series_id, v.book
+               ORDER BY CASE WHEN v.time_to_game_hrs >= 0
+                             THEN v.time_to_game_hrs ELSE 1e9 END ASC
+           ) AS rn
+    FROM v_edge v
+) WHERE rn = 1;
 """
 
 def _sql_str(s: str) -> str:

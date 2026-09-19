@@ -300,6 +300,70 @@ defmodule BoardLive.Relay.Store do
     end
   end
 
+  # THE COLUMN LIST IS shared/movestore.py's COLUMNS, in its order. Positional
+  # like every other INSERT here, so a row written from Elixir is identical to
+  # one written from Python -- the property this whole module is built on.
+  @moves_insert_sql """
+  INSERT INTO line_moves(projection_id, player, player_id, league, sport,
+      stat_key, market, board_line, pp_line, tier, board_source, book,
+      book_line, over_american, under_american, fair_prob, edge, pp_side,
+      start_time, secs_to_game, first_seen)
+    VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)
+  """
+
+  @doc """
+  Append changed line states to `line_moves`. INSERT only, never UPDATE.
+
+  The caller decides what changed (BoardLive.MoveRecorder holds the previous
+  state per series in memory). Doing the comparison here would mean a SELECT
+  per observation -- 270k reads a day to avoid 6,725 writes.
+
+  Takes a LIST and opens one connection for the batch: at the measured peak
+  of 0.56 changes/sec these arrive in small bursts, and one connection per
+  row would hold and release the write lock against Python's writers far more
+  often than the work justifies.
+  """
+  def record_moves(path, rows) when is_list(rows) do
+    vals = rows |> Enum.map(&move_values/1) |> Enum.reject(&is_nil/1)
+
+    write(path, fn conn ->
+      Enum.each(vals, &exec_insert(conn, @moves_insert_sql, &1))
+      length(vals)
+    end)
+  end
+
+  defp move_values(m) do
+    # A match with no book quote is not a line state -- nothing moved and
+    # there is nothing to compare against. Archived, but not recorded here.
+    if is_nil(Map.get(m, :book_line)) do
+      nil
+    else
+      [
+        Map.get(m, :projection_id),
+        Map.get(m, :player),
+        Map.get(m, :player_id),
+        Map.get(m, :league),
+        Map.get(m, :sport),
+        Map.get(m, :stat_key),
+        Map.get(m, :market),
+        Map.get(m, :pp_base_line),
+        Map.get(m, :pp_line),
+        Map.get(m, :pp_tier),
+        Map.get(m, :board_source),
+        Map.get(m, :book),
+        Map.get(m, :book_line),
+        Map.get(m, :over_american),
+        Map.get(m, :under_american),
+        Map.get(m, :fair_prob_over),
+        Map.get(m, :line_edge),
+        Map.get(m, :pp_side),
+        Map.get(m, :pp_start_time),
+        Map.get(m, :secs_to_game),
+        System.os_time(:millisecond) / 1000.0
+      ]
+    end
+  end
+
   @doc """
   Upserts transaction rows -- already-unwrapped JSON:API resource objects
   (each with `"id"`/`"attributes"`, whatever the original envelope shape

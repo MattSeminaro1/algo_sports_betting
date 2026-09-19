@@ -685,7 +685,12 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     # later question about how a probability was derived unanswerable.
     assert html =~ "over_american"
     assert html =~ "board_source"
-    assert html =~ "run.build_analysis_db"
+    # The SQLite half of the archive: line_moves / v_edge, written by
+    # MoveRecorder. Guarded because it is invisible in the UI -- nothing
+    # would notice the docs drifting back to describing only the JSONL.
+    assert html =~ "MoveRecorder"
+    assert html =~ "line_moves"
+    assert html =~ "run.backfill_moves"
     # The tier paragraph claimed flash lines were "not read yet" for four days
     # after BoardLive.Board started preferring them over `line`.
     assert html =~ "flash_line"
