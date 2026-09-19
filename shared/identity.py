@@ -774,20 +774,37 @@ def prune_conflicts() -> list[str]:
                        "FROM identity_conflicts").fetchall()
     cleared = []
     for r in rows:
-        if r["kind"] != "team":
-            # Players are resolved by split_player, a deliberate human act.
-            # Re-checking one would be guessing at exactly the thing the
-            # conflict exists to refuse to guess at.
+        if r["kind"] == "player":
+            # A PLAYER CONFLICT CLEARS WHEN AN EXPLICIT ALIAS EXISTS for that
+            # exact (source, source_key, league). This used to `continue`,
+            # reasoning that re-checking a player would be "guessing at exactly
+            # the thing the conflict exists to refuse to guess at".
+            #
+            # That conflated two different things. Re-running the FUZZY
+            # resolver would indeed be guessing -- it is what failed in the
+            # first place. Reading player_alias is not: a row there is a
+            # decision somebody already made, by hand or from an authoritative
+            # source. Checking whether the decision exists is reading a fact.
+            #
+            # Without this, a player conflict was permanent. The five
+            # outstanding on 2026-09-19 (two Max Muncys, two José Fermíns) had
+            # been bound correctly and would still have been pushed every night
+            # forever -- which is exactly the "alert that fires on an already
+            # solved problem" this function was written to stop.
+            if player_id_for(r["source"], r["source_key"], r["league"]):
+                cleared.append((r["kind"], r["source"], r["source_key"]))
             continue
+
         if find_team(r["league"], name=r["name"], abbr=r["source_key"]):
-            cleared.append(r["source_key"])
+            cleared.append((r["kind"], r["source"], r["source_key"]))
     if cleared:
         with db.write_lock:
             con.executemany(
-                "DELETE FROM identity_conflicts WHERE kind='team' "
-                "AND source_key=?", [(k,) for k in cleared])
+                "DELETE FROM identity_conflicts "
+                "WHERE kind=? AND source=? AND source_key=?", cleared)
             con.commit()
-    return cleared
+    # Callers (run.watchdog, the digest) report these as source_keys.
+    return [k for _kind, _src, k in cleared]
 
 
 def conflicts(kind: str | None = None, limit: int = 100,
