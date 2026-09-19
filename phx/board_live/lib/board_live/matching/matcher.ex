@@ -188,6 +188,19 @@ defmodule BoardLive.Matcher do
         player_id: Map.get(row, :player_id),
         stat_key: Map.get(row, :stat_key),
         line_match: row.line_score == quote_.line,
+        # THE PRICES THE PROBABILITY CAME FROM. fair_prob_over is a derived
+        # number: devig(over_american, under_american). Keeping only the
+        # derivation and discarding its inputs makes every later question
+        # about HOW it was derived unanswerable -- which vig the book was
+        # charging, whether a re-devig with a different method agrees, whether
+        # a suspicious probability came from a suspicious price. They cost two
+        # integers a row.
+        over_american: quote_.over_american,
+        under_american: quote_.under_american,
+        # `scrape` (the 17:00 batch, whole board) or `live` (extension and
+        # websocket deltas). Whether a line was seen by the sweep or only
+        # while something was watching it changes what its absence means.
+        board_source: Map.get(row, :board_source),
         fair_prob_over: Float.round(p_over, 4),
         fair_prob_under: Float.round(p_under, 4),
         at: DateTime.utc_now()

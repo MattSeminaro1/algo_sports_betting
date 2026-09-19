@@ -681,6 +681,11 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     # keys are invisible in the UI -- nothing would notice them going missing.
     assert html =~ "projection_id"
     assert html =~ "run.timing_edge"
+    # The devig INPUTS, not just its output -- discarding them made every
+    # later question about how a probability was derived unanswerable.
+    assert html =~ "over_american"
+    assert html =~ "board_source"
+    assert html =~ "run.build_analysis_db"
     # The tier paragraph claimed flash lines were "not read yet" for four days
     # after BoardLive.Board started preferring them over `line`.
     assert html =~ "flash_line"

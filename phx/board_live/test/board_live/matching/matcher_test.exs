@@ -270,5 +270,27 @@ defmodule BoardLive.MatcherTest do
       assert m.projection_id == nil
       assert m.pp_line == @standard_row.line_score, "the match itself still works"
     end
+
+    # fair_prob_over is devig(over_american, under_american). Keeping only the
+    # result and discarding the inputs makes every question about HOW it was
+    # derived unanswerable later -- what vig the book charged, whether a
+    # different devig method agrees, whether an odd probability came from an
+    # odd price. Two integers a row.
+    test "a match carries the American prices its probability was devigged from" do
+      m = Matcher.match(@quote_, [@standard_row])
+
+      assert m.over_american == @quote_.over_american
+      assert m.under_american == @quote_.under_american
+      refute is_nil(m.fair_prob_over), "the derived number is still there too"
+    end
+
+    # Whether a line was seen by the 17:00 sweep or only while the extension
+    # was watching changes what its ABSENCE means later.
+    test "a match carries which board source the line came from" do
+      row = Map.put(@standard_row, :board_source, "scrape")
+
+      assert Matcher.match(@quote_, [row]).board_source == "scrape"
+      assert Matcher.match(@quote_, [@standard_row]).board_source == nil
+    end
   end
 end

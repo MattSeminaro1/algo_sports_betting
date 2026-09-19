@@ -61,7 +61,7 @@ Three layers. Almost every question is answered by one of them.
          v
   FACTS               what was OFFERED, and what HAPPENED
     board          every PrizePicks line seen (the menu)
-    quotes         every sportsbook price seen
+    quotes         every sportsbook price seen (EMPTY -- see below)
     closing_lines  the book consensus, frozen before first pitch
     outcomes       what the player actually did (the VALUE, never a verdict)
     graded_legs    a board line joined to its outcome (the scoreboard)
@@ -147,11 +147,18 @@ Key columns:
 
 Use **`v_board_open`** rather than `board` unless you specifically want history.
 
-### `quotes` — sportsbook prices (~31,000 rows)
+### `quotes` — sportsbook prices (**empty**)
 
-Two-sided American odds per book, per line, over time. The raw material for
-devigging. Joined to the board by `player_key` + `market`, not by id — this is
-the one place a normalized name is the key.
+Two-sided American odds per book, per line, over time. Joined to the board by
+`player_key` + `market`, not by id — the one place a normalized name was the key.
+
+**Emptied 2026-09-19.** Its writer, `run/stream.py`, retired on 2026-09-15, so
+the newest row was four days stale and every game in it had already started.
+The table is kept (code still references it) but holds nothing. The live
+equivalent is the event archive — see `v_edge` below, which carries the same
+American prices per observation with a countdown attached.
+
+Last state before the purge is in `data/backups/pre_purge_2026-09-19.db`.
 
 ### `closing_lines` — the consensus, frozen (~2,300 rows)
 
@@ -191,7 +198,7 @@ just the numerator. Every view here already does that.
 | `entries` | Your placed PrizePicks entries |
 | `transactions` | Deposits and withdrawals — the Performance tab's source |
 | `account_snapshots` | Balance over time |
-| `entry_legs` | ⚠ 10 rows, stale since 2026-09-10. Nothing writes it any more; `shared/payoutaudit.py` reads it, so payout auditing runs on old data |
+| `entry_legs` | **Emptied 2026-09-19** — held 10 rows, stale since 2026-09-10, written by nothing. `shared/payoutaudit.py` reads it and now sees no legs; it audits from `entries` instead |
 
 ---
 
@@ -211,7 +218,7 @@ over the same data gave a subtly wrong answer.
 | `v_edge_test` | Does a bigger edge produce a better hit rate? Buckets by distance from 0.50 |
 | `v_graded_legs` | Readable `graded_legs`: names instead of ids |
 | `v_closing_lines` | Readable `closing_lines`, joined to the outcome |
-| `v_board_vs_books` | ⚠ **Historical only.** Its `quotes` side was fed by `run/stream.py`, retired 2026-09-15, so the newest quote is over a week old and every game in it has started. Use `python -m run.line_history` instead |
+| `v_board_vs_books` | ⚠ **Returns nothing.** Its `quotes` side was emptied 2026-09-19 (see above). Use `v_edge` in `analysis.duckdb`, or `python -m run.line_history` |
 
 ### Coverage and health
 
@@ -339,6 +346,72 @@ Each row is one observation carrying `hrs_to_game`, `pp_line`, `book_line`,
 their gap, the devigged probability and which book quoted it. Pass `--book` to
 isolate one: several books quote the same player and disagree at any instant,
 so a pooled series mixes "the market moved" with "a different book answered".
+
+---
+
+## `v_edge` — every line, its price, and what happened, in one table
+
+The columns needed to judge a bet live in two stores that cannot see each
+other: the movement, countdown and book price are JSONL in `data/events`
+(SQLite cannot read it), the result is in `board.db` (DuckDB will not find it
+alone). `run/build_analysis_db.py` writes that join down once:
+
+```bash
+python -m run.build_analysis_db        # rebuild (~1 min for 3 days)
+python -m run.build_analysis_db --days 30
+```
+
+It produces **`data/analysis.duckdb`**. In DBeaver: *New Connection → DuckDB →
+Path* = that file. `board.db` is attached **read-only**, so nothing you do
+here can damage it.
+
+| Column | Meaning |
+|---|---|
+| `id` | `projection_id` — PrizePicks' key, one per player per stat **per game** |
+| `player`, `league`, `stats`, `market`, `sport` | who and what |
+| `board_line` | the raw PrizePicks line |
+| `pp_line` | **the line you would actually bet** — flash sale applied |
+| `tier`, `board_source` | `standard`/`demon`/`goblin`; `scrape` or `live` |
+| `book`, `book_line` | which book, and its number |
+| `over_american`, `under_american` | the prices `fair_prob` was devigged from |
+| `time_to_game_hrs` | hours to first pitch, negative once underway |
+| `fair_prob` | devigged P(over), **at the book's line** |
+| `edge` | `line_edge` — how far PrizePicks sits from the book |
+| `pp_side` | the side this app would take, accounting for the gap |
+| `result` | 1 = over hit, 0 = under, **NULL = not graded yet** |
+| `actual_value`, `is_push` | what the player did; whether it voided |
+
+**Two views, and picking the wrong one is the easy mistake:**
+
+- **`v_edge`** — one row per *observation*. The same projection re-arrives
+  every few seconds, and that is what makes movement visible. Counting rows
+  counts observations, not bets.
+- **`v_edge_latest`** — one row per projection per book, the **last look
+  before the game**. This is the one for "how did these bets do". Averaging
+  over `v_edge` instead weights a projection by how often it was quoted, so a
+  line watched for nine hours outvotes one seen once.
+
+```sql
+-- Does the app's side actually win, by how soft PrizePicks was?
+SELECT CASE WHEN edge = 0 THEN 'exact'
+            WHEN edge < 0.05 THEN '0-5%'
+            WHEN edge < 0.15 THEN '5-15%' ELSE '15%+' END AS gap_band,
+       COUNT(*) AS bets,
+       ROUND(AVG(CASE WHEN pp_side = 'Over' THEN result ELSE 1 - result END), 4) AS hit
+FROM v_edge_latest
+WHERE result IS NOT NULL AND is_push = 0
+GROUP BY 1 ORDER BY 1;
+```
+
+⚠ **`result` is NULL for most rows today**, and that is honest rather than
+broken: grading runs through the MLB-only `games` table, a leg grades the
+morning after its game, and only rows archived from 2026-09-19 carry
+`projection_id` to join on at all. `over_american`, `under_american` and
+`board_source` are NULL for anything archived before the deploy that added
+them — the build prints exactly which columns are in that state.
+
+**Rebuild, don't append.** The file is derived; delete it and re-run. Close
+DBeaver's connection first — DuckDB takes an exclusive lock.
 
 ---
 

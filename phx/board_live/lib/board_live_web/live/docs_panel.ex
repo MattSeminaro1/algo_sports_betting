@@ -807,6 +807,18 @@ defmodule BoardLiveWeb.DocsPanel do
         Rows archived before 2026-09-19 carry no keys and cannot reach a result.
       </p>
       <p>
+        Each row also carries <code>over_american</code> and <code>under_american</code>
+        -- the two prices <code>fair_prob_over</code> was devigged FROM -- and
+        <code>board_source</code>, whether the line came from the 17:00 sweep
+        (<code>scrape</code>) or only from what was being watched live
+        (<code>live</code>). Keeping a derived probability while discarding its
+        inputs makes every later question about HOW it was derived
+        unanswerable: what vig the book charged, whether another devig method
+        agrees, whether an odd number came from an odd price.
+        <code>python -m run.build_analysis_db</code> flattens all of it, joined
+        to the graded result, into <code>data/analysis.duckdb</code> for DBeaver.
+      </p>
+      <p>
         <strong>The directory convention was not enough, and the gap cost
         four days.</strong>
         Matching <code>date=/venue=</code>
@@ -1267,6 +1279,12 @@ defmodule BoardLiveWeb.DocsPanel do
           stops growing past this date. Found while investigating a
           cleanup, not before the cutover -- worth knowing if you rely on
           that audit going forward.
+          <strong>As of 2026-09-19 the table is empty outright</strong>
+          -- its last 10 rows, stale since 2026-09-10, were purged along
+          with <code>quotes</code>
+          (whose writer <code>run/stream.py</code>
+          retired on 2026-09-15). The pre-purge state is kept at
+          <code>data/backups/pre_purge_2026-09-19.db</code>.
         </li>
         <li>
           <strong>No longer on this list, as of 2026-09-15:</strong>

@@ -48,7 +48,7 @@ defmodule BoardLive.Board do
 
   @reload_interval_ms 5 * 60 * 1000
 
-  @db_columns ~w(player team league stat stat_key line tier is_promo flash_line status start_time projection_id player_id)a
+  @db_columns ~w(player team league stat stat_key line tier is_promo flash_line status start_time projection_id player_id source)a
 
   # WHAT YOU CAN ACTUALLY BET ON RIGHT NOW.
   #
@@ -191,7 +191,7 @@ defmodule BoardLive.Board do
   defp load_from_db do
     db_path()
     |> Sqlite.query(
-      "SELECT player, team, league, stat, stat_key, line, tier, is_promo, flash_line, status, start_time, projection_id, player_id FROM board",
+      "SELECT player, team, league, stat, stat_key, line, tier, is_promo, flash_line, status, start_time, projection_id, player_id, source FROM board",
       [],
       @db_columns
     )
@@ -315,6 +315,12 @@ defmodule BoardLive.Board do
       # "2026-09-17T20:15:00.000-04:00"). Kept as the string here and turned
       # into a countdown at match time -- see BoardLive.Matcher.
       start_time: Map.get(row, :start_time),
+      # `scrape` (the 17:00 batch sweep of the whole board) or `live` (the
+      # browser extension and websocket deltas -- only what was being
+      # watched). Carried through because a line's ABSENCE means different
+      # things under each: missing from a sweep means PrizePicks was not
+      # offering it, missing from live means nobody was looking.
+      board_source: Map.get(row, :source),
       # THE JOIN KEYS, and without them the archive answers half a question.
       #
       # Every archived match records how the lines MOVED, but carried no way to
