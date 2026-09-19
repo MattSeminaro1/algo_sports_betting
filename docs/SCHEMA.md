@@ -427,9 +427,13 @@ into 2,036 "bets" — a number that looks entirely plausible and is 14x wrong.
 
 ### What is still NULL, and why
 
+Measured on the 995 rows written in the first minutes after the deploy:
+`id`, `stats`, `player_id`, `board_source`, `over_american` and
+`under_american` are **0% NULL**. What remains:
+
 | Columns | Why | When it fills |
 |---|---|---|
-| `over_american`, `under_american`, `board_source` | added 2026-09-19; not deployed at time of writing | next rows after the service restart — never backfilled |
+| `over_american`, `under_american`, `board_source` | **live since the 2026-09-19 15:25 deploy** — 100% populated on rows written after it | done; rows archived BEFORE it stay NULL and cannot be backfilled (the prices were never recorded) |
 | `id`, `player_id`, `stats` | join keys added 2026-09-19 | already filling; ~92% NULL on older rows |
 | `result`, `actual_value`, `is_push` | grading runs through the **MLB-only** `games` table | needs an NFL/CFB schedule source — real work, not a redeploy |
 
