@@ -22,6 +22,13 @@ config :board_live, :start_parlay_stream, false
 # suite would write test fixtures into the project's real data directory.
 config :board_live, :start_archive, false
 
+# NO DEBOUNCE IN TESTS. The Recommendations tab recomputes its pool at most
+# once every 5 seconds in production, because ranking ~1,200 props is real
+# work and this page re-renders several times a second. A test broadcasts a
+# match and renders on the next line, so any debounce at all makes the
+# assertion depend on wall-clock timing -- the definition of a flake.
+config :board_live, :rec_refresh_ms, 0
+
 # BoardLive.Health makes real outbound HTTP requests to the dead man's switch
 # on a timer. Left running, the test suite would ping it from CI and report a
 # system as alive that is not running at all -- monitoring that lies in the

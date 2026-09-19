@@ -9,7 +9,7 @@ defmodule BoardLive.Recommendations.PusherTest do
   """
   use ExUnit.Case, async: false
 
-  alias BoardLive.Recommendations.Pusher
+  alias BoardLive.Recommendations.{Pusher, Universe}
 
   # async: false because this swaps a global application env key. The real
   # notifier stays the default everywhere else.
@@ -30,7 +30,22 @@ defmodule BoardLive.Recommendations.PusherTest do
     }
   end
 
+  setup do
+    Universe.reset()
+    :ok
+  end
+
+  # SEEDS THE SHARED POOL, because that is what the Pusher now reads.
+  #
+  # It used to rank its own accumulated list, which meant the scheduled push
+  # and the dashboard's button could recommend different plays from the same
+  # board. Both now read BoardLive.Recommendations.Universe, so a test that
+  # wants the Pusher to see props has to put them where the Pusher looks.
+  # `matches:` is kept in the state map only so the existing test bodies read
+  # unchanged.
   defp state(over) do
+    Enum.each(Map.get(over, :matches, []), &Universe.put/1)
+
     Map.merge(
       %{
         interval_minutes: nil,
@@ -88,14 +103,13 @@ defmodule BoardLive.Recommendations.PusherTest do
     s = state(%{interval_minutes: 30, matches: board()})
     {:noreply, first} = Pusher.handle_info(:tick, s)
 
-    changed = [m("Zoe", "CCC", 0.80) | board()]
+    # Into the POOL, not the state map: the Pusher reads
+    # BoardLive.Recommendations.Universe now, so changing `matches` on the
+    # struct changes nothing it looks at.
+    Universe.put(m("Zoe", "CCC", 0.80))
 
     {:noreply, second} =
-      Pusher.handle_info(:tick, %{
-        first
-        | matches: changed,
-          last_push_at: first.last_push_at - 60 * 60_000
-      })
+      Pusher.handle_info(:tick, %{first | last_push_at: first.last_push_at - 60 * 60_000})
 
     assert second.sent_count == 2
     refute second.last_fingerprint == first.last_fingerprint

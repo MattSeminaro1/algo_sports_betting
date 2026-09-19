@@ -27,7 +27,7 @@ defmodule BoardLive.Recommendations.Pusher do
   use GenServer
   require Logger
 
-  alias BoardLive.Recommendations.Shortlist
+  alias BoardLive.Recommendations.{Shortlist, Universe}
 
   @topic_check_ms 60_000
   # SIZED SO CONSENSUS CAN ACTUALLY SEE MORE THAN ONE BOOK.
@@ -138,7 +138,12 @@ defmodule BoardLive.Recommendations.Pusher do
   end
 
   defp do_push(state) do
-    shortlist = Shortlist.build(state.matches)
+    # THE SHARED POOL, not this process's own rolling window. Both were
+    # recency windows -- "the best of what streamed past recently" -- and the
+    # dashboard's was 25 matches deep, so the button and the schedule could
+    # recommend different things from the same board. See
+    # BoardLive.Recommendations.Universe.
+    shortlist = Shortlist.build(Universe.all())
     fingerprint = fingerprint(shortlist)
 
     cond do

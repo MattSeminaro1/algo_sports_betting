@@ -91,8 +91,18 @@ defmodule BoardLive.Board do
     |> Enum.flat_map(fn {_name_key, rows} -> rows end)
   end
 
-  @doc false
-  def row_count, do: GenServer.call(__MODULE__, :row_count)
+  @doc """
+  How many players are indexed. Doubles as a BOOT BARRIER: a GenServer serves
+  its `handle_continue` before any call, so this returns only once the board
+  is actually loaded.
+
+  The timeout is explicit and generous because the wait is proportional to
+  the board, not to anything this call does -- 81,000 rows on 2026-09-19, up
+  from 71,000 the same morning, each turned into a map and inserted into ETS.
+  At the default 5s this started timing out as the board grew, which reads as
+  a broken process rather than a slow one.
+  """
+  def row_count(timeout \\ 30_000), do: GenServer.call(__MODULE__, :row_count, timeout)
 
   @impl true
   def init(_init_arg) do

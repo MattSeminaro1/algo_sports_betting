@@ -11,6 +11,25 @@ defmodule BoardLiveWeb.DashboardLive do
   @max_rows 25
 
   @poll_interval_ms 1_000
+
+  # RECOMMENDATIONS ARE COMPUTED ON A TIMER, NOT PER RENDER.
+  #
+  # The pool moved from a 25-row window to the full shared Universe (~1,200
+  # props), and the ranking over it is not cheap: consensus across books, a
+  # best leg per player, then every parlay combination. This page re-renders
+  # several times a second, and doing that work inside render/1 put a
+  # ~500ms GC on the mount path and timed out unrelated GenServer calls.
+  #
+  # Five seconds is also better to READ. Recomputing four times a second made
+  # the table flicker between near-identical rankings while you were trying
+  # to look at it.
+  @rec_refresh_ms 5_000
+
+  # Config-overridable so the test env can set 0 and see a broadcast reflected
+  # in the very next render. In production the debounce is the whole point;
+  # in a test, "eventually" is a flake.
+  defp rec_refresh_ms,
+    do: Application.get_env(:board_live, :rec_refresh_ms, @rec_refresh_ms)
   # How often buffered stream messages are actually rendered. See the
   # handle_info({:tick, ...}) clause for why this exists at all.
   @flush_interval_ms 250
@@ -29,6 +48,7 @@ defmodule BoardLiveWeb.DashboardLive do
       Phoenix.PubSub.subscribe(BoardLive.PubSub, BoardLive.Performance.topic())
       Process.send_after(self(), :poll_control, @poll_interval_ms)
       Process.send_after(self(), :flush_stream, @flush_interval_ms)
+      Process.send_after(self(), :refresh_recommendations, 0)
     end
 
     {:ok,
@@ -38,6 +58,12 @@ defmodule BoardLiveWeb.DashboardLive do
      |> assign(:rows, [])
      |> assign(:match_count, 0)
      |> assign(:matches, [])
+     # Filled by :refresh_recommendations, which is sent immediately on mount
+     # and every @rec_refresh_ms after. [] until the first one lands, which
+     # renders as "nothing matched yet" rather than crashing on a missing
+     # assign.
+     |> assign(:rec_universe, [])
+     |> assign(:rec_refreshed_at, 0)
      |> assign(:tick_rate, 0.0)
      |> assign(:match_rate, 0.0)
      |> assign(:sport_stats, poll_sport_stats())
@@ -169,7 +195,18 @@ defmodule BoardLiveWeb.DashboardLive do
   # handle_event clauses because Elixir wants same-name/arity clauses grouped,
   # and the prod release build treats that warning as an error.
   def handle_event("push_shortlist", _params, socket) do
-    rec_matches = filter_by_sport(socket.assigns.matches, socket.assigns.recommendations_sport_filter)
+    # THE SHARED POOL, not socket.assigns.matches. That list is capped at
+    # @max_rows (25) because it also backs the Live Board TABLE, where 25 rows
+    # is the right amount to look at -- but ranking 25 recent matches and
+    # calling the winner "the best play" is a different claim entirely.
+    # Read LIVE here, not from the cached assign: a button press is a
+    # deliberate act and should send what is true now, not what the 5-second
+    # timer last saw.
+    rec_matches =
+      filter_by_sport(
+        BoardLive.Recommendations.Universe.all() ++ socket.assigns.matches,
+        socket.assigns.recommendations_sport_filter
+      )
 
     # A DOUBLE-TAP MUST NOT SEND TWICE. A phone notification is not idempotent
     # the way a re-render is, and the button sits on a page that updates
@@ -364,7 +401,12 @@ defmodule BoardLiveWeb.DashboardLive do
       {:noreply,
        socket
        |> assign(:matches, Enum.take([matched | socket.assigns.matches], @max_rows))
-       |> update(:match_count, &(&1 + 1))}
+       |> update(:match_count, &(&1 + 1))
+       # DEBOUNCED, not per match. Matches arrive ~17/second and ranking the
+       # whole Universe is not cheap, but waiting the full timer after a
+       # match lands makes the tab feel stale. Refresh at most once per
+       # window, on arrival.
+       |> maybe_refresh_recommendations()}
     end
   end
 
@@ -434,6 +476,11 @@ defmodule BoardLiveWeb.DashboardLive do
     {:noreply, assign_performance(socket)}
   end
 
+  def handle_info(:refresh_recommendations, socket) do
+    Process.send_after(self(), :refresh_recommendations, @rec_refresh_ms)
+    {:noreply, refresh_recommendations(socket)}
+  end
+
   def handle_info(:poll_control, socket) do
     Process.send_after(self(), :poll_control, @poll_interval_ms)
 
@@ -460,6 +507,35 @@ defmodule BoardLiveWeb.DashboardLive do
 
     {:noreply, socket}
   end
+
+  defp maybe_refresh_recommendations(socket) do
+    if now_ms() - socket.assigns.rec_refreshed_at >= rec_refresh_ms() do
+      refresh_recommendations(socket)
+    else
+      socket
+    end
+  end
+
+  # THE SHARED POOL PLUS THIS VIEW'S OWN RECENT MATCHES.
+  #
+  # Union, not either-or. The Universe is the real answer in production -- it
+  # holds every prop the books are quoting, where socket.assigns.matches is
+  # capped at @max_rows because it also backs the Live Board TABLE. But a
+  # match broadcast directly at one LiveView (which is how the test suite
+  # drives this page, and what happens in the instant before the Universe
+  # process has seen it) must still be rankable.
+  #
+  # Safe to concatenate because BoardLive.Consensus groups by (prop, book) and
+  # keeps the newest -- a prop present in both collapses to one quote rather
+  # than counting as two books agreeing.
+  defp refresh_recommendations(socket) do
+    pool = BoardLive.Recommendations.Universe.all() ++ socket.assigns.matches
+
+    socket
+    |> assign(:rec_universe, pool)
+    |> assign(:rec_refreshed_at, now_ms())
+  end
+
 
   defp poll_sport_stats do
     for sport <- BoardLive.ParlaySupervisor.sports() do
@@ -687,7 +763,7 @@ defmodule BoardLiveWeb.DashboardLive do
         </p>
 
         <.stream_filter selected={@recommendations_sport_filter} event="filter_recommendations_sport" /> <% rec_matches =
-          filter_by_sport(@matches, @recommendations_sport_filter) %>
+          filter_by_sport(@rec_universe, @recommendations_sport_filter) %>
 
         <div class="flex items-center gap-3 my-2">
           <button

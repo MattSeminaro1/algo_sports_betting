@@ -944,6 +944,45 @@ defmodule BoardLiveWeb.DocsPanel do
         batch_pickem/match.py's _consensus_at_line does).
       </p>
 
+      <h2 class="text-lg font-semibold">What the recommendations are chosen FROM</h2>
+      <p>
+        <strong>They were chosen from almost nothing.</strong> Both the tab and
+        the push kept their own rolling list of recent matches and ranked that,
+        so "the best play" meant "the best of whatever streamed past in the
+        last few minutes". The dashboard's list is capped at 25 rows because it
+        also backs the Live Board TABLE, where 25 is the right amount to look
+        at -- and the manual push button ranked those 25. The scheduled push
+        used a longer window, so the button and the schedule could recommend
+        different plays from the same board. batch_pickem reads the WHOLE
+        board, which is why its report looked like a different app's output.
+      </p>
+      <p>
+        A rolling list is the wrong SHAPE, and raising the cap only delays it.
+        Matches arrive around 17 a second, so any count-bounded list is a
+        recency window: a prop quoted twenty minutes ago and not since falls
+        off the end however good it was. Tomorrow's NFL is quoted far less
+        often than tonight's live MLB, so the list systematically
+        under-weighted exactly the slate you have time to bet.
+      </p>
+      <p>
+        <code>BoardLive.Recommendations.Universe</code> is keyed rather than
+        queued -- the latest match per (prop, book), in ETS. Its size is
+        bounded by how many props the books quote, not by how fast they quote
+        them, and nothing ages out for being unpopular. Measured on one live
+        board: 25 and 441 props under the old shapes, 1,164 here. Both the tab
+        and the push now read it, so they cannot disagree. What still ages out,
+        because it must: a game that has started, and a quote over three hours
+        old.
+      </p>
+      <p>
+        The tab recomputes on a five-second timer rather than per render.
+        Ranking 1,200 props means consensus across books, a best leg per
+        player, then every parlay combination -- doing that inside render/1 put
+        a half-second GC on the mount path. It also reads better: recomputing
+        four times a second made the table flicker between near-identical
+        rankings while you were trying to read it.
+      </p>
+
       <h2 class="text-lg font-semibold">What stands behind a pushed number</h2>
       <p>
         <strong>The selection rule used to seek out bad data.</strong>

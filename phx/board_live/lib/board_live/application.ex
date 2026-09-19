@@ -27,6 +27,12 @@ defmodule BoardLive.Application do
         # Same shape: a small read-only cache over board.db, degrading to
         # "unknown" rather than failing when the table is empty.
         BoardLive.Lineups,
+        # NOT gated with the archive, despite consuming the same broadcasts:
+        # Archive writes files and MoveRecorder writes board.db, which is why
+        # those are off in tests. This is pure in-memory ETS, and the
+        # Recommendations tab is unusable without it -- gating it made the
+        # tab silently rank an empty pool.
+        BoardLive.Recommendations.Universe,
         BoardLive.Matcher
       ] ++
         parlay_stream_children() ++

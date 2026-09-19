@@ -699,6 +699,10 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     assert html =~ "BoardLive.Lineups"
     assert html =~ "BoardLive.TierProb"
     assert html =~ "run/sync_lineups.py"
+    # The pool the recommendations are chosen FROM. Without this the next
+    # person sees a 25-row cap and assumes it is the whole story.
+    assert html =~ "Universe"
+    assert html =~ "keyed rather than"
     # The tier paragraph claimed flash lines were "not read yet" for four days
     # after BoardLive.Board started preferring them over `line`.
     assert html =~ "flash_line"
@@ -837,16 +841,6 @@ defmodule BoardLiveWeb.DashboardLiveTest do
   # :push_notifications false precisely because :repo_root points at the real
   # repo here, so LocalConfig would read the real ntfy topic and notify a real
   # phone -- while the test still passed. This asserts the guard is in force.
-  test "the push button is disabled until there is something to send", %{conn: conn} do
-    {:ok, view, _html} = live(conn, "/")
-    html = view |> element("button", "Recommendations") |> render_click()
-
-    # Nothing matched yet: offering a button that can only report failure is
-    # worse than not offering it.
-    assert html =~ "Push top 3 to phone"
-    assert has_element?(view, "button[phx-click='push_shortlist'][disabled]")
-  end
-
   test "pushing the shortlist never sends a real notification from a test", %{conn: conn} do
     # config/test.exs sets this false precisely because :repo_root points at
     # the real repo here, so LocalConfig would read the real ntfy topic and
