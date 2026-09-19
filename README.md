@@ -14,6 +14,10 @@ so the probability machinery is shared and only the venue differs.
 > everything else depends on. Read it before changing anything that writes to
 > `board.db`.
 >
+> **[`docs/SCHEMA.md`](docs/SCHEMA.md)** — every table and view in
+> `data/board.db`, how they join, what each one answers, and how to connect
+> DBeaver to it safely. Start here to explore the data.
+>
 > **[`docs/ANALYTICS.md`](docs/ANALYTICS.md)** — how to ask the archive
 > questions, how to tell whether the machine is working, and why the alerting
 > layer is switched off.

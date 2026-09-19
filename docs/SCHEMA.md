@@ -1,0 +1,293 @@
+# The database: what is in it, how it joins, what to query
+
+Everything lives in one SQLite file, `data/board.db`. This is a map of it, aimed
+at someone opening it in DBeaver who wants to ask real questions without first
+reading the code that wrote it.
+
+`docs/PIPELINE.md` explains the ORDER jobs run in and why. This explains the
+SHAPE they leave behind.
+
+---
+
+## Connecting with DBeaver
+
+**New Connection → SQLite → Path:** `C:\Users\matts\algo_sports_betting\data\board.db`
+
+**Read only. This is a live database.** The Elixir relay writes to it
+continuously while you browse — the `-wal` file is routinely tens of megabytes.
+SQLite allows many readers alongside one writer, so querying is safe, but a
+DBeaver editor left sitting on an uncommitted change holds the write lock and
+stalls every writer in the system. That is not hypothetical: a held write lock
+once blocked every write for 45 minutes while every dashboard stayed green,
+because reads were unaffected (see `run/doctor.py`'s `check_orphans`).
+
+So: SELECT freely, never UPDATE/INSERT/DELETE, and do not leave a data-grid
+edit open. If you want to be certain, tick **Connection → Edit → General →
+Read-only connection**, which makes DBeaver refuse writes for you.
+
+**The tick history is NOT in here.** `data/events/date=*/venue=*/*.jsonl(.gz)`
+holds hundreds of megabytes of raw quote and match history, which SQLite cannot
+read. Query it with `python -m run.query --events`, which goes through DuckDB.
+
+---
+
+## The shape of it
+
+Three layers. Almost every question is answered by one of them.
+
+```
+  IDENTITY            what things ARE, resolved once and reused
+    teams  players  games
+    team_alias  player_alias  game_alias
+         |
+         |  every fact below carries these ids, never a raw name
+         v
+  FACTS               what was OFFERED, and what HAPPENED
+    board          every PrizePicks line seen (the menu)
+    quotes         every sportsbook price seen
+    closing_lines  the book consensus, frozen before first pitch
+    outcomes       what the player actually did (the VALUE, never a verdict)
+    graded_legs    a board line joined to its outcome (the scoreboard)
+         |
+         v
+  OPERATIONS          whether the machine is working
+    runs  metrics  watchdog_alerts  entries  transactions  account_snapshots
+```
+
+### The two rules everything depends on
+
+**1. Store the value, not the verdict.** `outcomes.value` is "Judge had 2 hits",
+never "the over hit". A verdict is only true relative to a line, and lines
+change; the value stays true forever. `graded_legs` is where a value meets a
+line and becomes a verdict — and it can be rebuilt from scratch, because the
+raw ingredient was kept.
+
+**2. Resolve identity once, on write.** A name is not an id. "A. Judge",
+"Aaron Judge" and PrizePicks' own key all resolve to `mlb:aaron_judge` at the
+moment a row is written, so every later join is an exact match on an id rather
+than a fuzzy string comparison that might silently disagree with itself. When
+the resolver cannot be sure, it REFUSES and records the ambiguity in
+`identity_conflicts` rather than guessing — see below.
+
+---
+
+## Identity tables
+
+| Table | Rows | What it is |
+|---|---|---|
+| `teams` | ~1,500 | One row per team per league. `team_id` like `mlb:los_angeles_dodgers` |
+| `players` | ~12,900 | One row per player per league. `player_id` like `mlb:aaron_judge`; a second real person with the same name gets `#2` |
+| `games` | ~190 | One row per game. **MLB only** — see the warning below |
+| `team_alias` | ~1,700 | (source, league, source_key) → `team_id`. How "LAD" and "Dodgers" reach the same team |
+| `player_alias` | ~14,600 | (source, league, source_key) → `player_id`. The crosswalk between PrizePicks, ParlayAPI and MLB's own ids |
+| `game_alias` | ~200 | Same idea for games |
+| `identity_conflicts` | 0 | Names the resolver refused to guess at. **Should be empty** |
+
+**`identity_conflicts` is a to-do list, not an error log.** A row means two real
+things share a name and the system declined to pick — for example two Max
+Muncys, one on the Dodgers and one on the Athletics. Rows referencing an
+unresolved name never get graded, so they quietly vanish from every hit-rate
+number until a human binds them.
+
+### ⚠ `games` is MLB only
+
+`run/sync_games.py` builds this from MLB's Stats API, and that is the only
+schedule client in the repo. There is no NFL or CFB equivalent.
+
+The reason only a schedule may create a game is worth knowing: a PrizePicks row
+names the player's team and the opponent but **never says who is home**. "TB vs
+NYM" reads identically either way, so a game created from the board has 50/50
+orientation and the wrong half become duplicate ids the moment the real
+schedule disagrees. Two ids for one game is exactly what the identity layer
+exists to prevent, and it would be invisible — both ids look reasonable.
+
+**What this costs you:** anything that resolves player → team → game only works
+for MLB. `run/snapshot_lines.py` stores nothing for football for this reason.
+It is also why the Elixir matcher writes `secs_to_game` straight into the event
+archive: time-to-game analysis across all sports cannot depend on this table.
+
+---
+
+## Fact tables
+
+### `board` — the menu (~71,000 rows)
+
+Every PrizePicks line seen. **This is an archive, not a current snapshot:**
+rows are kept for 36 hours, so last night's games sit beside tonight's.
+
+Key columns:
+
+- `projection_id` — PrizePicks' own id, the primary key
+- `line`, `tier` (`standard` / `demon` / `goblin`), `stat`
+- `flash_line` — **when set, THIS is the number you would bet.** A flash sale
+  replaces the line rather than annotating it; a real row carried `line=57.5`
+  with `flash_line=34.5`
+- `status` — `pre_game`, `in_progress`, `finished`, `suspended`, `removed`.
+  **Filter on this.** 44% of rows were unbettable when last measured
+- `source` — `scrape` (the 17:00 batch, whole board) or `live` (the browser
+  extension and websocket deltas, whatever was being watched)
+- `updated` — unix seconds, when this row was last refreshed
+
+Use **`v_board_open`** rather than `board` unless you specifically want history.
+
+### `quotes` — sportsbook prices (~31,000 rows)
+
+Two-sided American odds per book, per line, over time. The raw material for
+devigging. Joined to the board by `player_key` + `market`, not by id — this is
+the one place a normalized name is the key.
+
+### `closing_lines` — the consensus, frozen (~2,300 rows)
+
+The book consensus captured **before first pitch**, once per day. `linestore`
+refuses a quote taken after the game starts, so this is permanently clean. The
+row carries both `book_line` and `pp_line` plus `line_match`, because the two
+frequently differ and a probability computed at one line does not describe the
+other.
+
+**This is the dataset for "are the books calibrated".** It cannot be
+reconstructed later — once a game starts, the pre-game consensus is gone.
+
+### `outcomes` — what happened (~57,000 rows)
+
+`(game_id, player_id, stat_key) → value`. One row per player per stat per game.
+The value only; no line, no verdict.
+
+### `graded_legs` — the scoreboard (~4,700 rows)
+
+A board line joined to its outcome. `over_hit` (0/1), `is_push`, plus the line,
+tier and value that produced it. **This is the table every hit rate comes
+from.** It is derived, so it can be rebuilt from `board` + `outcomes`.
+
+`is_push` matters: a pushed leg produced no decision — it voids and re-prices
+the entry a size down — so it must be excluded from BOTH sides of any rate, not
+just the numerator. Every view here already does that.
+
+---
+
+## Operations tables
+
+| Table | What it answers |
+|---|---|
+| `runs` | Every job execution: start, end, status, error. "Did settlement run?" |
+| `metrics` | Hourly time series — archive growth, board coverage, stream freshness. Feeds Grafana |
+| `watchdog_alerts` | Alert dedup state: what has been pushed, when, how often |
+| `entries` | Your placed PrizePicks entries |
+| `transactions` | Deposits and withdrawals — the Performance tab's source |
+| `account_snapshots` | Balance over time |
+| `entry_legs` | ⚠ 10 rows, stale since 2026-09-10. Nothing writes it any more; `shared/payoutaudit.py` reads it, so payout auditing runs on old data |
+
+---
+
+## The views — start here
+
+Fourteen views already encode the correct joins, the push exclusions and the
+tier splits. Prefer them to raw tables; each one exists because a naive query
+over the same data gave a subtly wrong answer.
+
+### Analysis
+
+| View | Question it answers |
+|---|---|
+| **`v_tier_sides`** | Hit rate by tier and side. **The core edge question.** Splits by `wager_sides` because a forced-over demon is a different bet from a two-way standard |
+| **`v_calibration`** | Predicted vs observed, by probability band. Are the books right? `gap` is the miss |
+| `v_stat_edge` | The same, per stat — where the edge actually lives |
+| `v_edge_test` | Does a bigger edge produce a better hit rate? Buckets by distance from 0.50 |
+| `v_graded_legs` | Readable `graded_legs`: names instead of ids |
+| `v_closing_lines` | Readable `closing_lines`, joined to the outcome |
+| `v_board_vs_books` | Live board lines beside book lines, for the same player and market |
+
+### Coverage and health
+
+| View | Question it answers |
+|---|---|
+| `v_coverage_by_date` | How much got graded each slate. **The rate here is standard-only on purpose** — a pooled rate across tiers describes no bet anyone can place |
+| `v_board_open` | The board, filtered to games that have not started |
+| `v_games`, `v_players` | Readable dimensions with names joined in |
+| `v_job_health` | Per-job: last run, failures, how late |
+| `v_runs` | Individual job executions |
+| `v_stream_health` | Per-sport live feed freshness |
+
+---
+
+## Queries to start with
+
+**What is my measured hit rate, by tier and side?**
+
+```sql
+SELECT * FROM v_tier_sides ORDER BY legs DESC;
+```
+
+**Are the books calibrated?** `gap` near 0 means the devigged probability is
+honest. Ignore bands with few legs.
+
+```sql
+SELECT * FROM v_calibration
+WHERE legs >= 50
+ORDER BY pp_tier, band;
+```
+
+**Which stats carry a real edge?**
+
+```sql
+-- `z` is how many standard deviations the over rate sits from a coinflip,
+-- which is the column to sort by: a 0.62 rate over 40 legs is noise, the same
+-- rate over 900 is a finding.
+SELECT * FROM v_stat_edge
+WHERE legs >= 100
+ORDER BY ABS(z) DESC;
+```
+
+**What can I bet right now, standard tier only?**
+
+```sql
+SELECT player, team, stat, line, tier, start_time
+FROM v_board_open
+WHERE tier = 'standard' AND league = 'MLB'
+ORDER BY start_time
+LIMIT 50;
+```
+
+**Flash sales currently on the board** — the largest discounts PrizePicks
+offers, and the reason `flash_line` matters:
+
+```sql
+SELECT player, stat, line AS was, flash_line AS now,
+       ROUND(100.0 * (line - flash_line) / line, 1) AS pct_softer,
+       league, start_time
+FROM board
+WHERE flash_line IS NOT NULL
+  AND status = 'pre_game'
+ORDER BY pct_softer DESC;
+```
+
+**Is the machine healthy?**
+
+```sql
+SELECT job, runs, failures, orphans, last_run, age_h
+FROM v_job_health
+ORDER BY age_h DESC;
+```
+
+**Grading over time** — a flat line here means collection stopped:
+
+```sql
+SELECT * FROM v_coverage_by_date ORDER BY game_date DESC LIMIT 14;
+```
+
+---
+
+## Traps worth knowing before you trust a number
+
+1. **`board` includes finished games.** Filter `status = 'pre_game'`, or use
+   `v_board_open`. 44% of rows were unbettable when last measured.
+2. **`flash_line` overrides `line`.** Query `line` alone and you are reading a
+   number nobody could bet.
+3. **Pushes must leave both sides of a rate.** Use `is_push = 0`, or a view.
+4. **`pp_line` and `book_line` frequently differ** in `closing_lines` — 45% of
+   live matches sit at different numbers. A probability computed at the book's
+   line does not describe the PrizePicks line. Filter `line_match = 1` when
+   comparing like with like.
+5. **Do not pool hit rates across tiers.** Standard sits near 0.50, demon near
+   0.20, goblin near 0.65. A blend describes no real bet.
+6. **`games` is MLB only** — any join through it silently drops every other
+   sport rather than erroring.
