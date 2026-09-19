@@ -21,9 +21,24 @@ defmodule BoardLive.Recommendations.Shortlist do
   which is the worst direction. See BoardLive.ParlayBuilder's moduledoc.
   """
 
-  alias BoardLive.{Correlation, ParlayBuilder}
+  alias BoardLive.{Consensus, Correlation, ParlayBuilder}
 
   @sizes [2, 3]
+
+  # NOTHING IS BETTER THAN A LOSING BET.
+  #
+  # This pushed "Best play: -15.5% EV" with a 47.4% single, because it ranked
+  # what was available and sent the top of the list regardless of whether the
+  # top was worth having. On a quiet board -- between slates, or before
+  # lineups fill in -- the best available play is routinely a bad one, and a
+  # notification saying "Best play" is read as a recommendation, not as a
+  # ranking.
+  #
+  # batch_pickem/daily.py has the same floor and an explicit
+  # _no_plays_diagnosis for when nothing clears it. "Nothing worth betting" is
+  # a real and useful answer; the push now gives it.
+  @min_single_prob 0.50
+  @min_parlay_ev 0.0
 
   @doc """
   `%{single: leg | nil, parlays: [parlay], generated_at: DateTime}`.
@@ -45,11 +60,42 @@ defmodule BoardLive.Recommendations.Shortlist do
   defp best_single(matches) do
     matches
     |> Correlation.best_leg_per_player()
+    |> playable()
     # Ranked the same way the Recommendations tab ranks, so the phone and the
     # screen never disagree about what the best play is. Before this the tab
     # led with the softest line while the push led with the biggest book edge,
     # which are different rows.
-    |> Enum.max_by(&{Map.get(&1, :line_edge, 0.0), &1.edge}, fn -> nil end)
+    #
+    # Trust now breaks the tie before edge does, so a corroborated leg leads
+    # over an equally-displaced lone quote. See BoardLive.Consensus.
+    |> Enum.max_by(&{Map.get(&1, :line_edge, 0.0), trust(&1), &1.edge}, fn -> nil end)
+    |> worth_betting()
+  end
+
+  # A leg under an even-money chance is a losing bet however soft the line
+  # looks. `prob` is already a FLOOR when the lines differ, so this rejects
+  # only legs whose floor is genuinely below a coinflip.
+  defp worth_betting(nil), do: nil
+
+  defp worth_betting(leg) do
+    if (leg.prob || 0.0) > @min_single_prob, do: leg, else: nil
+  end
+
+  defp trust(leg), do: Consensus.trust_weight(Map.get(leg, :confidence, "LOW"))
+
+  @doc false
+  # KNOWN SCRATCHES DO NOT GET PUSHED AT ALL. On screen an unconfirmed leg is
+  # worth showing with a warning, because you can look at it and decide. On a
+  # lock screen it is a recommendation, and recommending a player who is not
+  # in tonight's posted lineup is recommending a void.
+  #
+  # :unconfirmed is only ever set where lineups are actually published and the
+  # player is absent from them -- never for a league with no feed, and never
+  # before the day's lineups post. So this drops known scratches and nothing
+  # else. Filtered rather than de-rated: there is no edge large enough to make
+  # a leg that cannot be graded worth taking.
+  def playable(legs) do
+    Enum.reject(legs, &(Map.get(&1, :lineup) == :unconfirmed))
   end
 
   defp best_per_size([]), do: []
@@ -58,8 +104,16 @@ defmodule BoardLive.Recommendations.Shortlist do
     matches
     |> ParlayBuilder.possible_parlays(sizes: @sizes)
     |> Enum.filter(&(&1.size in @sizes))
+    # One scratched leg voids the whole entry, so a parlay is dropped if ANY
+    # of its legs is a known scratch -- the same reason the single is.
+    |> Enum.reject(&Enum.any?(&1.legs, fn l -> Map.get(l, :lineup) == :unconfirmed end))
     |> Enum.group_by(& &1.size)
-    |> Enum.map(fn {_size, ps} -> Enum.max_by(ps, & &1.ev) end)
+    # Best by TRUST-ADJUSTED EV, matching how the tab now orders them.
+    |> Enum.map(fn {_size, ps} -> Enum.max_by(ps, &(&1.ranked_ev || &1.ev)) end)
+    # The floor is on RAW ev, not the trust-adjusted one: de-rating decides
+    # what ranks above what, but whether a bet is +EV at all is a fact about
+    # the bet, not about how sure we are of it.
+    |> Enum.filter(&((&1.ev || -1.0) > @min_parlay_ev))
     |> Enum.sort_by(& &1.size)
   end
 
@@ -70,7 +124,12 @@ defmodule BoardLive.Recommendations.Shortlist do
   survive being truncated and still mean something.
   """
   def to_message(%{single: nil, parlays: []}) do
-    {"No plays on the board", "Nothing is currently matched with an edge."}
+    {"No plays worth sending",
+     "Nothing on the board currently clears a coinflip after devigging.
+" <>
+       "That is a real answer, not a failure: on a quiet board the best
+" <>
+       "available play is routinely a losing one."}
   end
 
   def to_message(%{single: single, parlays: parlays}) do
@@ -113,9 +172,53 @@ defmodule BoardLive.Recommendations.Shortlist do
     softer = if soft > 0, do: "  (PP line #{pct(soft)} softer)", else: ""
 
     [
-      "SINGLE  #{l.player} (#{l.team})",
-      "  #{l.side} #{l.pp_line} #{l.market} -- #{prob}#{softer}"
+      "SINGLE  #{l.player} (#{l.team})#{flash_tag(l)}",
+      "  #{l.side} #{l.pp_line} #{l.market} -- #{prob}#{softer}",
+      "  #{evidence(l)}"
     ]
+  end
+
+  # HOW MANY BOOKS STAND BEHIND THIS, on the notification itself. A push has
+  # no surrounding page, so "62%" with nothing beside it reads as a
+  # measurement whether one book said it or seven agreed. The line that got
+  # this app into trouble -- underdog alone quoting 0.5 for a pitcher's
+  # strikeouts -- would now print "1 book (LOW)" instead of passing as fact.
+  defp evidence(l) do
+    n = Map.get(l, :n_books, 1)
+    conf = Map.get(l, :confidence, "LOW")
+    books = if n == 1, do: "1 book", else: "#{n} books"
+    rejected = Map.get(l, :rejected_books, [])
+
+    dropped =
+      if rejected == [],
+        do: "",
+        else: "  [ignored #{Enum.join(rejected, ", ")} -- off consensus]"
+
+    "#{conf} -- #{books}#{tier_tag(l)}#{lineup_tag(l)}#{dropped}"
+  end
+
+  # A SCRATCHED PLAYER IS NOT A BAD BET, IT IS NOT A BET. The leg voids and
+  # the entry re-prices a size down -- a different outcome from the one the
+  # EV above describes. Only MLB can say this; :unknown (every other league,
+  # and MLB before lineups post) prints nothing rather than implying either
+  # answer.
+  defp lineup_tag(l) do
+    case Map.get(l, :lineup) do
+      :unconfirmed -> ", NOT IN LINEUP"
+      _ -> ""
+    end
+  end
+
+  # A flash line is SINGLE-USE: PrizePicks allows one discounted entry, so
+  # two flash legs in one push is a play that cannot be placed twice.
+  defp flash_tag(l), do: if(Map.get(l, :flash?), do: "  [FLASH]", else: "")
+
+  defp tier_tag(l) do
+    case Map.get(l, :tier) do
+      nil -> ""
+      "standard" -> ""
+      tier -> ", #{tier}"
+    end
   end
 
   defp parlay_lines(p) do
@@ -126,8 +229,26 @@ defmodule BoardLive.Recommendations.Shortlist do
     [
       "",
       "#{p.size}-LEG  #{mult(p.multiplier)} -- #{pct(p.ev)} EV, " <>
-        "#{pct(p.joint_prob_independent)} joint"
+        "#{pct(p.joint_prob_independent)} joint",
+      # BREAKEVEN IS THE CHECKABLE NUMBER. The multiplier shown in the app at
+      # entry time is not always the one priced here (see shared/payoutaudit),
+      # so the actionable instruction is "verify the app pays at least this",
+      # which is exactly how the batch report words it.
+      "  need #{pct(p.breakeven_prob)} per-leg to break even" <>
+        " -- verify app pays >= #{mult(p.multiplier)}",
+      "  #{Map.get(p, :confidence, "LOW")} confidence (weakest leg)" <>
+        concentration(p)
     ] ++ legs
+  end
+
+  # Two legs on one player are not independent, so the joint above overstates
+  # the entry. Named rather than silently dropped: it can still be the right
+  # bet, but not at the EV printed next to it.
+  defp concentration(p) do
+    case Map.get(p, :concentrated_players, []) do
+      [] -> ""
+      players -> "  [!] same player twice: #{Enum.join(players, ", ")}"
+    end
   end
 
   defp pct(nil), do: "?"

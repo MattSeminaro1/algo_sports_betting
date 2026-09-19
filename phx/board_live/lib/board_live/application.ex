@@ -20,6 +20,13 @@ defmodule BoardLive.Application do
         # gating of its own.
         BoardLive.LocalConfig,
         BoardLive.Board,
+        # One aggregate over graded_legs, refreshed on a timer, degrading to
+        # the inferred constant when the archive is thin -- so it is safe to
+        # start unconditionally alongside the other read-only caches.
+        BoardLive.TierProb,
+        # Same shape: a small read-only cache over board.db, degrading to
+        # "unknown" rather than failing when the table is empty.
+        BoardLive.Lineups,
         BoardLive.Matcher
       ] ++
         parlay_stream_children() ++

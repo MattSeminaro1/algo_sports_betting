@@ -1,0 +1,137 @@
+defmodule BoardLive.Recommendations.ShortlistEvidenceTest do
+  @moduledoc """
+  What the phone actually says.
+
+  A push has no surrounding page, so every number on it is read as a claim.
+  "62%" with nothing beside it reads identically whether one book said it or
+  seven agreed -- and the leg that started all this (underdog alone quoting
+  0.5 for a pitcher's strikeouts) would have printed exactly that.
+
+  These assert the evidence travels WITH the numbers, which is the whole
+  difference between this push and the batch report it is meant to match.
+  """
+  use ExUnit.Case, async: true
+
+  alias BoardLive.Recommendations.Shortlist
+
+  defp leg(over \\ %{}) do
+    Map.merge(
+      %{
+        player: "Aaron Judge",
+        team: "NYY",
+        market: "Hits",
+        pp_line: 1.5,
+        side: "Over",
+        prob: 0.58,
+        edge: 0.08,
+        line_edge: 0.0,
+        n_books: 5,
+        confidence: "HIGH",
+        rejected_books: [],
+        tier: "standard",
+        flash?: false,
+        lineup: :confirmed
+      },
+      over
+    )
+  end
+
+  defp msg(shortlist), do: Shortlist.to_message(shortlist) |> elem(1)
+
+  test "the evidence behind a single is on the notification" do
+    body = msg(%{single: leg(), parlays: []})
+
+    assert body =~ "HIGH"
+    assert body =~ "5 books"
+  end
+
+  test "a lone quote says so, rather than reading as a measurement" do
+    body = msg(%{single: leg(%{n_books: 1, confidence: "LOW"}), parlays: []})
+
+    assert body =~ "LOW"
+    assert body =~ "1 book"
+    refute body =~ "1 books"
+  end
+
+  # The specific failure that motivated BoardLive.Consensus: a book quoting
+  # a different market entirely. Naming what was dropped is what makes the
+  # rejection auditable rather than a silent disappearance.
+  test "a rejected outlier book is named" do
+    body = msg(%{single: leg(%{rejected_books: ["underdog"]}), parlays: []})
+
+    assert body =~ "ignored underdog"
+    assert body =~ "off consensus"
+  end
+
+  test "a non-standard tier is labelled, standard is not" do
+    assert msg(%{single: leg(%{tier: "goblin"}), parlays: []}) =~ "goblin"
+    refute msg(%{single: leg(%{tier: "standard"}), parlays: []}) =~ "standard,"
+  end
+
+  test "a flash line is flagged, because it is single-use" do
+    assert msg(%{single: leg(%{flash?: true}), parlays: []}) =~ "FLASH"
+    refute msg(%{single: leg(), parlays: []}) =~ "FLASH"
+  end
+
+  # :unknown is every non-MLB league. It must print nothing at all -- not a
+  # warning, which would read as doubt about a player nobody doubted.
+  test "an unknown lineup status says nothing about the lineup" do
+    refute msg(%{single: leg(%{lineup: :unknown}), parlays: []}) =~ "LINEUP"
+  end
+
+  test "a parlay carries breakeven, the payout to verify, and its weakest leg" do
+    parlay = %{
+      size: 2,
+      legs: [leg(), leg(%{player: "Juan Soto"})],
+      multiplier: 3.0,
+      ev: 0.12,
+      ranked_ev: 0.12,
+      joint_prob_independent: 0.336,
+      breakeven_prob: 0.577,
+      confidence: "MED",
+      concentrated_players: []
+    }
+
+    body = msg(%{single: nil, parlays: [parlay]})
+
+    assert body =~ "break even"
+    assert body =~ "verify app pays"
+    assert body =~ "MED confidence"
+  end
+
+  # Two legs on one player are not independent, so the joint printed beside
+  # them overstates the entry. Named rather than silently dropped.
+  test "a repeated player in one entry is called out" do
+    parlay = %{
+      size: 2,
+      legs: [leg(), leg(%{market: "Total Bases"})],
+      multiplier: 3.0,
+      ev: 0.12,
+      ranked_ev: 0.12,
+      joint_prob_independent: 0.336,
+      breakeven_prob: 0.577,
+      confidence: "MED",
+      concentrated_players: ["Aaron Judge"]
+    }
+
+    body = msg(%{single: nil, parlays: [parlay]})
+
+    assert body =~ "same player twice"
+    assert body =~ "Aaron Judge"
+  end
+
+  # A scratched player's leg voids; the entry re-prices a size down. That is
+  # not the outcome the EV describes, so it is not pushed at all.
+  test "a known scratch is dropped from the shortlist, not merely labelled" do
+    assert Shortlist.playable([leg(%{lineup: :unconfirmed})]) == []
+    assert length(Shortlist.playable([leg(%{lineup: :confirmed})])) == 1
+    assert length(Shortlist.playable([leg(%{lineup: :unknown})])) == 1
+  end
+
+  test "an empty board still produces a sendable message" do
+    {title, body} = Shortlist.to_message(%{single: nil, parlays: []})
+
+    assert title =~ "No plays"
+    assert body != ""
+  end
+end

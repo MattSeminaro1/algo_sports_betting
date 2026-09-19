@@ -944,6 +944,62 @@ defmodule BoardLiveWeb.DocsPanel do
         batch_pickem/match.py's _consensus_at_line does).
       </p>
 
+      <h2 class="text-lg font-semibold">What stands behind a pushed number</h2>
+      <p>
+        <strong>The selection rule used to seek out bad data.</strong>
+        BoardLive.Matcher emits one match per (board row x book quote), so a
+        prop quoted by seven books arrives as seven matches, and
+        <code>best_leg_per_player/1</code> chose among them with
+        <code>max_by(line_edge)</code> -- which is exactly "the book that
+        disagrees most with PrizePicks". The book that disagrees most is
+        usually the one that is wrong. Measured on the live board: of 229
+        props with three or more books, 78 (34%) were topped by a quote a
+        full point or more off the median. The worst were corrupt rather than
+        soft -- <code>underdog</code> quoting 0.5 for a pitcher's strikeouts
+        while six books sat at 5.5-6.5, priced at -159 to -278 (a real "over
+        0.5 K" is about -3000). That leg ranked first, with edge 11.0, and
+        recommended UNDER while four honest books said OVER.
+      </p>
+      <p>
+        <code>BoardLive.Consensus</code> collapses a prop's books first:
+        newest quote per book, anything over 30 minutes old dropped, outliers
+        more than a point off the median rejected once three books have an
+        opinion, and the representative is the book NEAREST the consensus --
+        not the softest. Every leg then carries how many books stood behind
+        it and how far apart they were, graded HIGH / MED / LOW on
+        batch_pickem/daily.py's own <code>_confidence</code> rules, and EV is
+        de-rated by the same <code>_CONF_WEIGHT</code> (1.0 / 0.72 / 0.45) for
+        ranking. The raw EV shown is untouched -- the de-rating decides order,
+        never the number you check.
+      </p>
+      <p>
+        <strong>A push will now say there is nothing worth sending.</strong>
+        It previously led with "Best play: -15.5% EV" and a 47.4% single,
+        because it ranked what was available and sent the top regardless of
+        whether the top was worth having. On a quiet board the best available
+        play is routinely a losing one. Singles must clear a coinflip and
+        parlays must be +EV; when nothing does, that is the message.
+      </p>
+      <p>
+        <code>BoardLive.Lineups</code> adds the other half: a prop on a
+        scratched player is not a bet with bad odds, it is a void that
+        re-prices the entry a size down. <code>run/sync_lineups.py</code>
+        writes MLB's posted batting orders and probable pitchers into
+        board.db every 30 minutes and this reads them. Three answers, not two:
+        <code>:unconfirmed</code> (MLB, lineups posted, player absent) is
+        dropped from the push, while <code>:unknown</code> -- every league
+        with no lineup feed, which is all of football -- prints nothing,
+        because treating it as a scratch would empty the push every Sunday.
+      </p>
+      <p>
+        <code>BoardLive.TierProb</code> reads the graded archive the way
+        shared/boardedge.py does, so a goblin or demon leg is priced off how
+        often that tier actually lands rather than off the inferred constant
+        in batch_pickem/payouts.py -- a gap worth about 9 EV points on a
+        2-pick when the archive is thick enough to measure. Below 20 graded
+        games it says "inferred" rather than pretending.
+      </p>
+
       <h2 class="text-lg font-semibold">Push top 3: why the correlated pairs are not in it</h2>
       <p>
         The Recommendations tab can send a shortlist to the phone --

@@ -18,7 +18,7 @@ defmodule BoardLive.ParlayBuilder do
   ones combined, not an exhaustive-but-pointless search of the whole board.
   """
 
-  alias BoardLive.{Correlation, Payouts}
+  alias BoardLive.{Consensus, Correlation, Payouts}
 
   @default_sizes 2..6
   @default_top_k 12
@@ -48,9 +48,12 @@ defmodule BoardLive.ParlayBuilder do
     end
     |> Enum.group_by(& &1.size)
     |> Enum.flat_map(fn {_size, parlays} ->
-      parlays |> Enum.sort_by(& &1.ev, :desc) |> Enum.take(limit_per_size)
+      # RANKED BY TRUST-ADJUSTED EV, displayed by raw EV. A shaky +56% no
+      # longer automatically outranks a solid +33%; the weights are gentle
+      # enough that a much larger EV still wins.
+      parlays |> Enum.sort_by(&(&1.ranked_ev || &1.ev), :desc) |> Enum.take(limit_per_size)
     end)
-    |> Enum.sort_by(&{&1.size, -&1.ev})
+    |> Enum.sort_by(&{&1.size, -(&1.ranked_ev || &1.ev)})
   end
 
   defp multi_team?(legs), do: legs |> Enum.map(& &1.team) |> Enum.uniq() |> length() > 1
@@ -63,6 +66,15 @@ defmodule BoardLive.ParlayBuilder do
     multiplier = Payouts.power_multiplier(size)
     breakeven = Payouts.breakeven_prob(size)
 
+    ev = multiplier && Float.round(joint * multiplier - 1, 4)
+
+    # AN ENTRY IS ONLY AS TRUSTWORTHY AS ITS SHAKIEST LEG -- the same rule
+    # batch_pickem/daily.py applies, and for the same reason: the entry pays
+    # only if EVERY leg lands, so one unsupported leg caps what the whole
+    # thing is worth believing. Taking the max (or a mean) would let four
+    # corroborated legs launder a fifth nobody priced twice.
+    confidence = weakest_confidence(legs)
+
     %{
       size: size,
       legs: legs,
@@ -70,8 +82,32 @@ defmodule BoardLive.ParlayBuilder do
       joint_prob_independent: Float.round(joint, 4),
       multiplier: multiplier,
       breakeven_prob: breakeven && Float.round(breakeven, 4),
-      ev: multiplier && Float.round(joint * multiplier - 1, 4)
+      ev: ev,
+      confidence: confidence,
+      # What the ranking sorts on. Raw `ev` stays exactly as it was, because
+      # it is the number shown and the number someone checks by hand; this is
+      # a separate field so the de-rating can never be mistaken for the EV
+      # itself.
+      ranked_ev: ev && Float.round(ev * Consensus.trust_weight(confidence), 4),
+      # Same player on two legs is a concentration, not a parlay: the legs
+      # are not independent and the joint above overstates it.
+      concentrated_players: repeated_players(legs)
     }
+  end
+
+  @doc false
+  def weakest_confidence(legs) do
+    legs
+    |> Enum.map(&Map.get(&1, :confidence, "LOW"))
+    |> Enum.min_by(&Consensus.trust_weight/1, fn -> "LOW" end)
+  end
+
+  @doc false
+  def repeated_players(legs) do
+    legs
+    |> Enum.frequencies_by(& &1.player)
+    |> Enum.filter(fn {_p, n} -> n > 1 end)
+    |> Enum.map(&elem(&1, 0))
   end
 
   # Elixir/Enum has no combinations/2 -- a small, standard recursive

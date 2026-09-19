@@ -23,7 +23,7 @@ defmodule BoardLive.Correlation do
   simplification, not a verified edge -- see the Docs tab.
   """
 
-  alias BoardLive.Payouts
+  alias BoardLive.{Consensus, Lineups, Payouts}
 
   @doc """
   Candidate 2-leg same-team parlays built from `matches` (BoardLive.Matcher's
@@ -52,16 +52,26 @@ defmodule BoardLive.Correlation do
   def best_leg_per_player(matches) do
     matches
     |> Enum.filter(&(Map.get(&1, :player_team) not in [nil, ""]))
+    # COLLAPSE THE BOOKS FIRST. A prop quoted by seven books arrives as seven
+    # matches, and choosing among them by line_edge means choosing the book
+    # that disagrees most with PrizePicks -- which is usually the one that is
+    # wrong. 34% of multi-book props on the live board were topped by a quote
+    # a full point or more off the median. See BoardLive.Consensus.
+    |> Consensus.by_prop()
     |> Enum.map(&to_leg/1)
     |> Enum.group_by(& &1.player)
-    # Same rule the Recommendations tab ranks by: the softer PrizePicks line
-    # wins, and edge only breaks ties. Ranking on edge alone picked the leg
-    # whose BOOK price was furthest from a coinflip, which is a different
-    # question from which leg is the better bet at PrizePicks' number.
+    # Between a player's DIFFERENT props the old rule still holds: the softer
+    # PrizePicks line wins and edge breaks ties. That was never the problem --
+    # the problem was applying it across books quoting the SAME prop, where
+    # "softest" means "most likely to be a bad quote". Trust breaks a tie
+    # before edge does, so a corroborated leg beats a lone one at equal
+    # displacement.
     |> Enum.map(fn {_player, legs} ->
-      Enum.max_by(legs, &{Map.get(&1, :line_edge, 0.0), &1.edge})
+      Enum.max_by(legs, &{Map.get(&1, :line_edge, 0.0), trust(&1), &1.edge})
     end)
   end
+
+  defp trust(leg), do: Consensus.trust_weight(Map.get(leg, :confidence, "LOW"))
 
   # THE PRIZEPICKS LINE'S SIDE, not the book's -- the same correction made in
   # BoardLive.Matcher.put_pp_view/5, and it matters more here than anywhere.
@@ -92,7 +102,23 @@ defmodule BoardLive.Correlation do
       # How much softer the PrizePicks line is than the book's. Carried
       # through so rankings can prefer a displaced line over an exact one --
       # a 2% edge on a line 40% softer beats a 5% edge on the same number.
-      line_edge: Map.get(m, :line_edge) || 0.0
+      line_edge: Map.get(m, :line_edge) || 0.0,
+      # HOW MUCH THE EVIDENCE IS WORTH, from BoardLive.Consensus. Carried on
+      # the leg itself so every consumer -- the tab, the parlay builder, the
+      # phone push -- grades it the same way instead of three times.
+      book: Map.get(m, :book),
+      n_books: Map.get(m, :n_books, 1),
+      dispersion: Map.get(m, :dispersion),
+      rejected_books: Map.get(m, :rejected_books, []),
+      confidence: Map.get(m, :confidence, "LOW"),
+      tier: Map.get(m, :pp_tier),
+      flash?: Map.get(m, :pp_flash, false),
+      secs_to_game: Map.get(m, :secs_to_game),
+      # IS HE ACTUALLY PLAYING. Three answers, not two -- :unknown (every
+      # non-MLB league, which has no lineup feed here) is deliberately not
+      # :unconfirmed, or every football prop would read as benched. See
+      # BoardLive.Lineups.
+      lineup: Lineups.status(m.player, Map.get(m, :league))
     }
   end
 

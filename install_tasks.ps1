@@ -143,6 +143,17 @@ $Jobs = @(
      Arg  = "-m run.sync_games --days 4"
      At   = "10:00"
      Desc = "Creates the games dimension from MLB's schedule; the only source that knows home from away" },
+  # EVERY 30 MINUTES THROUGH THE AFTERNOON, not once. A lineup posted at noon
+  # is not final -- scratches happen up to first pitch -- so a single morning
+  # fetch would confirm players who are later pulled, which is worse than no
+  # confirmation because the push treats it as evidence. Upserted, so
+  # re-running only refreshes `updated`.
+  @{ Name = "algo - sync lineups"
+     Cmd  = Join-Path $Root ".venv\Scripts\python.exe"
+     Arg  = "-m run.sync_lineups"
+     At   = "11:00"
+     EveryMinutes = 30
+     Desc = "Today's confirmed MLB batting orders and probable pitchers, so the live app can tell a scratch from a soft line" },
   @{ Name = "algo - settle outcomes"
      Cmd  = Join-Path $Root ".venv\Scripts\python.exe"
      Arg  = "-m run.settle_outcomes --days 2"

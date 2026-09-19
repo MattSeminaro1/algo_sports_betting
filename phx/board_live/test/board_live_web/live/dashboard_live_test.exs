@@ -691,6 +691,14 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     assert html =~ "MoveRecorder"
     assert html =~ "line_moves"
     assert html =~ "run.backfill_moves"
+    # THE SELECTION RULE. max_by(line_edge) picked the book that disagreed
+    # most, which is usually the wrong one; the docs must keep saying why,
+    # or the next person "simplifies" it back.
+    assert html =~ "BoardLive.Consensus"
+    assert html =~ "_CONF_WEIGHT"
+    assert html =~ "BoardLive.Lineups"
+    assert html =~ "BoardLive.TierProb"
+    assert html =~ "run/sync_lineups.py"
     # The tier paragraph claimed flash lines were "not read yet" for four days
     # after BoardLive.Board started preferring them over `line`.
     assert html =~ "flash_line"

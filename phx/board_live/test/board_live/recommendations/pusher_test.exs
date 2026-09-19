@@ -136,12 +136,19 @@ defmodule BoardLive.Recommendations.PusherTest do
     {:noreply, s} = Pusher.handle_info({:matched, m("Alice", "AAA", 0.7)}, state(%{}))
     assert length(s.matches) == 1
 
-    big = Enum.reduce(1..250, state(%{}), fn i, acc ->
+    # Pinned to the CONSTANT, not a copy of its value. The window was raised
+    # from 200 to 20,000 so BoardLive.Consensus could see more than one book
+    # per prop, and a hardcoded 200 here would have failed for the right
+    # change -- which teaches the next person to edit the test rather than
+    # think about the bound.
+    cap = Pusher.max_window()
+
+    big = Enum.reduce(1..(cap + 50), state(%{}), fn i, acc ->
       {:noreply, next} = Pusher.handle_info({:matched, m("P#{i}", "T", 0.6)}, acc)
       next
     end)
 
-    assert length(big.matches) <= 200, "the window grew without bound"
+    assert length(big.matches) == cap, "the window grew without bound"
   end
 
   test "the offered intervals are all off-or-at-least-30-minutes" do

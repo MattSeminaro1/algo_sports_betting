@@ -30,7 +30,23 @@ defmodule BoardLive.Recommendations.Pusher do
   alias BoardLive.Recommendations.Shortlist
 
   @topic_check_ms 60_000
-  @max_window 200
+  # SIZED SO CONSENSUS CAN ACTUALLY SEE MORE THAN ONE BOOK.
+  #
+  # At 200 this held a few minutes of matches, and a given prop is re-quoted
+  # by DIFFERENT books minutes apart -- so 99% of props arrived with a single
+  # book and BoardLive.Consensus had nothing to corroborate against. Measured
+  # on the live archive, share of props seen with 3+ books:
+  #
+  #      200 ->  1%      5,000 ->  6%     20,000 -> 18%
+  #    1,000 ->  3%     10,000 -> 16%     40,000 -> 21%
+  #
+  # 20,000 is where it flattens. Staleness is NOT the cost it looks like:
+  # Consensus keeps only the newest quote per book per prop and discards
+  # anything past @max_quote_age_ms, so a bigger window adds books rather
+  # than adding old numbers.
+  @max_window 20_000
+  @doc false
+  def max_window, do: @max_window
 
   # Off, plus intervals that are defensible for something that interrupts you.
   # Nothing below 30 minutes: the board does not change fast enough to justify
