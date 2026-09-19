@@ -99,7 +99,7 @@ NULL_TYPES = {
 }
 
 
-def _edge_sql(present: set[str]) -> tuple[str, list[str]]:
+def _edge_sql(present: set[str], date_filter: str = "") -> tuple[str, list[str]]:
     """The v_edge SELECT, with absent archive columns degraded to NULL."""
     parts, missing = [], []
     for name, expr in EDGE_COLUMNS:
@@ -114,7 +114,7 @@ def _edge_sql(present: set[str]) -> tuple[str, list[str]]:
     # entire point of the file. Materializing bakes the join in, and makes
     # every later query read columnar storage instead of re-parsing JSONL.
     return ("CREATE OR REPLACE TABLE v_edge AS\nSELECT\n"
-            + ",\n".join(parts) + V_EDGE_TAIL), missing
+            + ",\n".join(parts) + V_EDGE_TAIL + date_filter), missing
 
 # ONE ROW PER BET, for "how did these do". v_edge is one row per observation,
 # so averaging over it weights a projection by how often it was quoted --
@@ -151,15 +151,22 @@ def build(days: int | None) -> int:
     OUT.unlink(missing_ok=True)
     con = duckdb.connect(str(OUT))
 
+    # `matched` ALWAYS points at the glob, never at a fixed file list, even
+    # under --days. It is a view, so it re-reads at query time -- which makes
+    # it the one live thing in this file. Baking in today's three paths would
+    # freeze it to those three dates: tomorrow it would silently omit the
+    # newest partition while still looking current, because the files it does
+    # name keep growing.
+    #
+    # --days limits what gets MATERIALIZED into v_edge instead (a WHERE on the
+    # partition date), which is the thing that is actually expensive.
     src = f"'{Path(pattern).as_posix()}'"
+    date_filter = ""
     if days:
-        # Filter the REAL file list rather than rebuilding paths: older
-        # partitions are gzipped, so a constructed `matched.jsonl` path does
-        # not exist for most of the archive.
-        files = glob.glob(pattern)
-        keep = sorted({Path(p).parent.parent.name for p in files})[-days:]
-        chosen = [p for p in files if Path(p).parent.parent.name in keep]
-        src = "[" + ", ".join(f"'{Path(p).as_posix()}'" for p in chosen) + "]"
+        keep = sorted({Path(p).parent.parent.name.removeprefix("date=")
+                       for p in glob.glob(pattern)})[-days:]
+        date_filter = ("  AND m.date IN ("
+                       + ", ".join(f"'{d}'" for d in keep) + ")\n")
 
     con.execute(f"""
         CREATE OR REPLACE VIEW matched AS
@@ -184,13 +191,14 @@ def build(days: int | None) -> int:
     con.execute(f"ATTACH '{_db.DB_PATH}' AS boarddb (TYPE sqlite, READ_ONLY)")
 
     present = {r[0] for r in con.execute("DESCRIBE matched").fetchall()}
-    sql, missing = _edge_sql(present)
+    sql, missing = _edge_sql(present, date_filter)
     con.execute(sql)
     con.execute(V_EDGE_LATEST)
 
     n, graded = con.execute(
         "SELECT COUNT(*), COUNT(result) FROM v_edge").fetchone()
     bets = con.execute("SELECT COUNT(*) FROM v_edge_latest").fetchone()[0]
+    newest = con.execute("SELECT MAX(observed_at) FROM v_edge").fetchone()[0]
 
     # `matched` is a view over JSONL paths and stays useful (raw access to
     # every archived field). `boarddb` must go: its rows are already baked
@@ -203,6 +211,11 @@ def build(days: int | None) -> int:
     print(f"{OUT}")
     print(f"  v_edge         {n:>10,} observations ({graded:,} carrying a result)")
     print(f"  v_edge_latest  {bets:>10,} bets (one per projection per book)")
+    print(f"  matched                   live view over the archive -- "
+          "re-reads on every query")
+    print(f"\n  SNAPSHOT. v_edge and v_edge_latest are tables, frozen at this "
+          f"build.\n  Newest observation in them: {newest} UTC. Re-run to "
+          "refresh.")
     if missing:
         print(f"\n  NULL (not yet in the archive): {', '.join(missing)}")
         print("  These are written from the deploy that added them onward; "

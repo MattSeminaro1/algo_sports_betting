@@ -399,6 +399,32 @@ were baked in at build time.
 | `result` | 1 = over hit, 0 = under, **NULL = not graded yet** |
 | `actual_value`, `is_push` | what the player did; whether it voided |
 
+### ⚠ This file is a SNAPSHOT. `board.db` is live; this is not.
+
+The distinction matters most when it is least visible — a stale table looks
+exactly like a fresh one.
+
+| Object | Kind | Freshness |
+|---|---|---|
+| `v_edge`, `v_edge_latest` | **tables** | **frozen at build time.** Re-run the builder to refresh |
+| `matched` | **view** over the JSONL glob | **live** — re-reads the archive on every query |
+
+Measured right after a build, in one connection:
+
+```
+v_edge  (TABLE) newest = 19:37:24      <- frozen
+matched (VIEW)  newest = 19:38:54      <- 90s ahead, and moved again on the next query
+```
+
+So `matched` answers "what is happening right now" without a rebuild, at the
+cost of re-parsing JSONL each time (~9M rows). `v_edge` answers everything
+else, fast, as of the last build. The builder prints its own newest
+observation so you can always tell how stale it is.
+
+There is no scheduled refresh — run the builder when you want current data.
+`--days N` limits what gets **materialized** into `v_edge`; it never narrows
+`matched`, which always globs the whole archive.
+
 **Two views, and picking the wrong one is the easy mistake:**
 
 - **`v_edge`** — one row per *observation*. The same projection re-arrives

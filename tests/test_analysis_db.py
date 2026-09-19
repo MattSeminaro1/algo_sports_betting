@@ -87,3 +87,23 @@ def test_latest_picks_the_last_look_before_the_game():
     different thing than the bet that was available pre-game."""
     assert "PARTITION BY id, book" in V_EDGE_LATEST
     assert "time_to_game_hrs >= 0" in V_EDGE_LATEST
+
+
+# --days LIMITS WHAT IS MATERIALIZED, IT DOES NOT NARROW THE LIVE VIEW.
+#
+# `matched` is the one live object in the file: a view over a glob, re-read
+# on every query. Building it from a fixed list of today's partition paths
+# instead would freeze it to today's dates -- and it would keep LOOKING
+# current, because the files it does name are still being appended to. The
+# newest partition would simply be missing, silently, from tomorrow on.
+def test_days_filters_the_table_not_the_glob():
+    sql, _ = _edge_sql(ALL_PRESENT, "  AND m.date IN ('2026-09-18', '2026-09-19')\n")
+
+    assert "AND m.date IN ('2026-09-18', '2026-09-19')" in sql
+    assert sql.rstrip().endswith("')"), "the filter must land inside v_edge's WHERE"
+
+
+def test_no_days_means_no_filter_at_all():
+    sql, _ = _edge_sql(ALL_PRESENT)
+
+    assert "m.date IN" not in sql
