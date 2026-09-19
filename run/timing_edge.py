@@ -134,6 +134,13 @@ def collect(days: int) -> tuple[list[dict], dict]:
             # Did the PrizePicks line change from the last time we saw this
             # projection? That is line MOVEMENT, distinct from the PP-vs-book
             # gap, and it is what "lines settle near kickoff" would look like.
+            #
+            # KEYED ON projection_id, NOT player+stat, and that is what keeps
+            # tonight's Points separate from tomorrow's. PrizePicks issues a
+            # new projection per game, so a pid is already scoped to one game
+            # and "the line moved" can never mean "a different game answered".
+            # run/line_history.py had to solve the same problem the hard way
+            # (see by_game there) because most archived rows predate the key.
             if pid:
                 prev = last_line.get(pid)
                 if prev is not None and prev != pp:

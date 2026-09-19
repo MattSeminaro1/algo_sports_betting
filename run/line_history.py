@@ -26,6 +26,19 @@ ONE ROW PER OBSERVATION, not per line change. The same quote re-arrives every
 few seconds; this keeps them all rather than collapsing to changes only,
 because "the line held for six hours" is itself a finding and a de-duplicated
 series cannot distinguish it from "nobody was looking".
+
+ONE SERIES PER GAME, and this is not a nicety. A player's Points tonight and
+the same player's Points tomorrow are two different bets that share a name and
+a stat. Pooled and sorted by countdown, tomorrow's 20-hours-out observation
+sorts BEFORE tonight's 2-hours-out one, and the chart shows a line "moving"
+between two games that never moved at all -- a fabricated finding, in the one
+tool whose entire job is to detect movement. 30 of 1,356 player/stat pairs in
+the archive span two dates right now, so this is the common case, not an edge
+case.
+
+Rows are therefore grouped by `pp_start_time`, which is on 100% of archived
+rows (`projection_id` only from 2026-09-19, and a doubleheader would defeat a
+date-only key anyway). One game is shown at a time; `--game` picks another.
 """
 
 from __future__ import annotations
@@ -87,6 +100,22 @@ def history(player: str, stat: str | None, days: int) -> list[dict]:
     return out
 
 
+def by_game(rows: list[dict]) -> dict[str, list[dict]]:
+    """Split observations into one series per game, newest game first.
+
+    The key is the full `pp_start_time`, not its date: an MLB doubleheader puts
+    two real games on one date, and a date-only key would silently merge them
+    back together -- the exact bug this function exists to prevent, just
+    rarer and so harder to notice.
+    """
+    games: dict[str, list[dict]] = collections.defaultdict(list)
+    for d in rows:
+        games[d.get("pp_start_time") or "unknown"].append(d)
+    for series in games.values():
+        series.sort(key=lambda d: -d["secs_to_game"])
+    return dict(sorted(games.items(), key=lambda kv: kv[0], reverse=True))
+
+
 def available(days: int, limit: int = 30) -> list[tuple]:
     seen = collections.Counter()
     for d in _rows(_partitions(days)):
@@ -96,10 +125,15 @@ def available(days: int, limit: int = 30) -> list[tuple]:
     return seen.most_common(limit)
 
 
-def _fmt_hrs(secs: int) -> str:
+def _fmt_hrs(secs: int, unit: bool = False) -> str:
+    """Hours to game. `unit` for prose; bare for the table, whose header says hrs.
+
+    An in-game observation already reads "LIVE+2h", so the unit is never
+    appended twice.
+    """
     if secs < 0:
         return f"LIVE+{abs(secs) // 3600}h"
-    return f"{secs / 3600:.2f}"
+    return f"{secs / 3600:.2f}" + ("h" if unit else "")
 
 
 def main() -> int:
@@ -107,6 +141,10 @@ def main() -> int:
     ap.add_argument("--player", help="exact player name, case-insensitive")
     ap.add_argument("--stat", help="market/stat, e.g. Receptions (optional)")
     ap.add_argument("--book", help="one book only, e.g. fanduel -- see the note below")
+    ap.add_argument("--game", help="which game, as a start_time or a YYYY-MM-DD prefix. "
+                                   "Default: the most recent. Use --games to list them")
+    ap.add_argument("--games", action="store_true",
+                    help="list this player's games rather than charting one")
     ap.add_argument("--days", type=int, default=3,
                     help="how many archive partitions back to read (default 3)")
     ap.add_argument("--list", action="store_true",
@@ -141,6 +179,37 @@ def main() -> int:
               + (f" / {args.stat}" if args.stat else "")
               + f" in the last {args.days} partition(s)", file=sys.stderr)
         return 1
+
+    # SPLIT BY GAME BEFORE ANYTHING ELSE IS PRINTED. Everything below this
+    # line -- the table, the first/last summary, the CSV -- assumes a single
+    # game, and every one of them tells a false story if handed two.
+    games = by_game(rows)
+
+    if args.games:
+        print(f"{args.player} -- {len(games)} game(s) in the last {args.days} partition(s)\n")
+        print(f"  {'game start (pp_start_time)':<32} {'obs':>7}  stats")
+        for start, series in games.items():
+            stats = ", ".join(sorted({str(r.get("market")) for r in series})[:4])
+            print(f"  {start:<32} {len(series):>7,}  {stats}")
+        print("\n  chart one with --game <start_time or YYYY-MM-DD>")
+        return 0
+
+    if args.game:
+        games = {k: v for k, v in games.items() if k.startswith(args.game)}
+        if not games:
+            print(f"no game matching {args.game!r} -- try --games", file=sys.stderr)
+            return 1
+        if len(games) > 1:
+            print(f"  note: {args.game!r} matches {len(games)} games "
+                  f"(a doubleheader?) -- showing the latest.", file=sys.stderr)
+
+    chosen = next(iter(games))
+    others = [g for g in games if g != chosen]
+    rows = games[chosen]
+    if others:
+        print(f"  note: {len(games)} games for this player/stat. Showing "
+              f"{chosen}; also {', '.join(o[:16] for o in others[:3])}.", file=sys.stderr)
+        print("        --games lists them, --game <date> picks one.\n", file=sys.stderr)
 
     cols = ["hrs_to_game", "pp_line", "book_line", "line_gap", "book",
             "fair_prob_over", "pp_side", "pp_prob_floor", "pp_tier", "pp_flash", "at"]
@@ -177,8 +246,8 @@ def main() -> int:
         print("        add --book <name> to isolate one." + '\n', file=sys.stderr)
 
     stat_label = args.stat or rows[0].get("market")
-    print(f"{args.player} / {stat_label} -- {len(rows)} observations, "
-          f"{len({r.get('book') for r in rows})} book(s)\n")
+    print(f"{args.player} / {stat_label} -- game {chosen} -- {len(rows)} "
+          f"observations, {len({r.get('book') for r in rows})} book(s)\n")
     print(f"  {'hrs':>8} {'pp':>7} {'book':>7} {'gap':>6} {'p_over':>7} "
           f"{'side':>6} {'book':<12}")
 
@@ -197,8 +266,8 @@ def main() -> int:
     print(f"\n  PrizePicks line: {first.get('pp_line')} -> {last.get('pp_line')}")
     print(f"  Book line:       {first.get('book_line')} -> {last.get('book_line')}")
     print(f"  P(over):         {first.get('fair_prob_over')} -> {last.get('fair_prob_over')}")
-    print(f"  Window:          {_fmt_hrs(first['secs_to_game'])}h -> "
-          f"{_fmt_hrs(last['secs_to_game'])}h before game")
+    print(f"  Window:          {_fmt_hrs(first['secs_to_game'], unit=True)} -> "
+          f"{_fmt_hrs(last['secs_to_game'], unit=True)} before game")
     return 0
 
 

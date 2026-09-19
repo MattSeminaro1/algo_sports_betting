@@ -332,6 +332,70 @@ Treat it as a hypothesis until the `pp side` column has legs behind it.
 For one player rather than the whole board, use `python -m run.line_history`
 (below).
 
+### One player's stat in two different games never merges
+
+A player's Points tonight and the same player's Points tomorrow are two
+different bets sharing a name and a stat. **3,069 player/stat pairs in `board`
+span more than one game date right now**, so this is the ordinary case, not a
+corner.
+
+What keeps them apart, in order of strength:
+
+| Key | Scope | Where |
+|---|---|---|
+| `projection_id` | **one player, one stat, one game, one offering** | `board`, `graded_legs`, and archived rows from 2026-09-19 |
+| `game_id` | one game | `graded_legs`, `outcomes`, `games` (MLB only) |
+| `pp_start_time` | one game | every archived row, 100% |
+
+`projection_id` is PrizePicks' own key and they issue a **new one per game** —
+verified unique across all 4,734 rows of `graded_legs`. So any join on it is
+already game-scoped and cannot mix slates. `outcomes` is keyed
+`(game_id, player_id, stat_key)` for the same reason: `player_id + stat_key`
+alone would collapse a season into one row.
+
+**The rule for your own queries: never join or group on `player`/`player_id` +
+`stat` alone.** That is the shape that silently averages two games together.
+
+```sql
+-- WRONG: pools every game this player has played
+SELECT player, stat, COUNT(*) legs, AVG(over_hit)
+FROM v_graded_legs
+WHERE player = 'Daulton Varsho' AND stat = 'Hits+Runs+RBIs'
+GROUP BY player, stat;
+--  -> legs 16, AVG(over_hit) 0.0625
+
+-- RIGHT: one row per game, and the line and tier that made it a bet
+SELECT player, stat, game_date, line, tier, value, over_hit
+FROM v_graded_legs
+WHERE player = 'Daulton Varsho' AND stat = 'Hits+Runs+RBIs'
+ORDER BY game_date DESC;
+--  -> 4 games. value is 0,0,1,0 -- ONE outcome per game, as it should be.
+--     The 16 "legs" were 16 LINES across those 4 games (3.5 and 1.5 on the
+--     same night, demon and goblin side by side), not 16 events.
+```
+
+The pooled 6.25% is not a hit rate for anything anyone could bet: it blends
+four games, several lines per game, and two tiers (see trap 5). Note also that
+`value` repeats within a game — that is correct, one outcome per player per
+stat per game, offered at several lines.
+
+Grouping across games is fine when that is the actual question ("what is this
+player's hit rate on Hits+Runs+RBIs over the season, standard tier") — the
+trap is doing it by accident while asking about one bet.
+
+`run/line_history.py` splits its series by `pp_start_time` for exactly this
+reason, and keys on the full timestamp rather than the date because an MLB
+doubleheader puts two real games on one date:
+
+```bash
+python -m run.line_history --player "Shay Whitcomb" --games   # list the games
+python -m run.line_history --player "Shay Whitcomb" --game 2026-09-18
+```
+
+It shows one game at a time and names the others rather than charting a
+pooled series, which previously read as a line moving 0.5 → 1.5 between two
+games in which neither line moved.
+
 **Is the machine healthy?**
 
 ```sql
@@ -363,3 +427,8 @@ SELECT * FROM v_coverage_by_date ORDER BY game_date DESC LIMIT 14;
    0.20, goblin near 0.65. A blend describes no real bet.
 6. **`games` is MLB only** — any join through it silently drops every other
    sport rather than erroring.
+7. **A player plays again tomorrow.** Grouping or joining on player + stat
+   alone merges two different bets: 3,069 player/stat pairs in `board` span
+   more than one game date right now. Add `game_date`/`game_id`, or join on
+   `projection_id`, which is already scoped to one game. See
+   [the section above](#one-players-stat-in-two-different-games-never-merges).
