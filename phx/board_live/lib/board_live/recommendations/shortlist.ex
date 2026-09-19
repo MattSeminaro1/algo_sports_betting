@@ -31,6 +31,7 @@ defmodule BoardLive.Recommendations.Shortlist do
   """
 
   alias BoardLive.{Consensus, Correlation, ParlayBuilder}
+  alias BoardLive.Recommendations.Flash
 
   # 2..6, matching what the tab offers. It was [2, 3], which silently capped
   # the push at entry sizes the board frequently beats.
@@ -123,8 +124,12 @@ defmodule BoardLive.Recommendations.Shortlist do
   # Cheap despite the loop: each round is a fresh combination over ~12 legs,
   # and there are at most @top_n rounds.
   def ranked_plays(matches, n \\ @top_n) do
-    legs = matches |> Correlation.best_leg_per_player() |> playable()
-    take_rounds(legs, n, [])
+    # FLASH LEGS JOIN HERE, not through the matcher. No book quotes a promo
+    # line, so BoardLive.Matcher never emits one and the pool could never
+    # contain it -- which is why batch_pickem's +53% top play had no Elixir
+    # counterpart at all. See BoardLive.Recommendations.Flash.
+    legs = (matches |> Correlation.best_leg_per_player()) ++ Flash.legs()
+    take_rounds(playable(legs), n, [])
   end
 
   defp take_rounds(_legs, 0, acc), do: Enum.reverse(acc)
