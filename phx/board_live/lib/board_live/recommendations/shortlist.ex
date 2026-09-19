@@ -60,6 +60,20 @@ defmodule BoardLive.Recommendations.Shortlist do
   @min_single_prob 0.50
   @min_parlay_ev 0.0
 
+  # AN ENTRY CANNOT BE PLACED ONCE ITS EARLIEST LEG'S GAME STARTS, so the
+  # binding time is the soonest-starting leg -- batch_pickem/daily.py's
+  # `_apply_locks` drops these for the same reason.
+  #
+  # Found by diffing the two pushes on the same board: Elixir offered a 2-leg
+  # tagged "[!! STARTED]". Labelling it was not enough; it was being ranked
+  # and sent as a recommendation you could not act on.
+  #
+  # BoardLive.Board deliberately keeps `in_progress` rows because PrizePicks
+  # and the books both price live, and that is right for the Live Board. It is
+  # not right here: these entries are priced off a PRE-GAME devigged book line,
+  # and the pick locks at first pitch regardless.
+  @min_secs_to_lock 0
+
   @doc """
   `%{plays: [play], positive_count: n, single: leg | nil, generated_at: DateTime}`.
 
@@ -119,6 +133,7 @@ defmodule BoardLive.Recommendations.Shortlist do
     best =
       [legs: legs, sizes: @sizes, limit_per_size: @candidates_per_size]
       |> then(&ParlayBuilder.possible_parlays([], &1))
+      |> Enum.reject(&locked?/1)
       |> Enum.max_by(&(&1.ranked_ev || &1.ev), fn -> nil end)
 
     case best do
@@ -186,7 +201,23 @@ defmodule BoardLive.Recommendations.Shortlist do
   # The leg immediately behind it (David Njoku, floor 0.5548, line 80% softer)
   # is both defensible AND heavily displaced, which is the better
   # recommendation anyway.
-  defp worth_betting?(leg), do: (Map.get(leg, :prob) || 0.0) > @min_single_prob
+  defp worth_betting?(leg) do
+    (Map.get(leg, :prob) || 0.0) > @min_single_prob and not leg_locked?(leg)
+  end
+
+  @doc false
+  # An entry locks with its EARLIEST leg.
+  def locked?(play), do: Enum.any?(play.legs, &leg_locked?/1)
+
+  # A nil countdown is NOT locked: a board row with no start time is a gap in
+  # the data, and silently dropping those would shrink the pool for a reason
+  # unrelated to whether the game has started.
+  defp leg_locked?(leg) do
+    case Map.get(leg, :secs_to_game) do
+      s when is_number(s) -> s <= @min_secs_to_lock
+      _ -> false
+    end
+  end
 
   defp trust(leg), do: Consensus.trust_weight(Map.get(leg, :confidence, "LOW"))
 

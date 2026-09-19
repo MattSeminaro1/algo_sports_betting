@@ -186,6 +186,40 @@ defmodule BoardLive.Recommendations.ShortlistEvidenceTest do
     assert %{single: nil} = Shortlist.build(matches)
   end
 
+  # AN ENTRY LOCKS WITH ITS EARLIEST LEG. Found by diffing the Elixir push
+  # against batch_pickem's on the same board: Elixir offered a 2-leg tagged
+  # "[!! STARTED]" -- ranked and sent as a recommendation that could not be
+  # placed. batch_pickem drops these in _apply_locks for the same reason.
+  test "an entry whose earliest leg has started is not offered" do
+    live_leg = %{
+      player: "Already Playing", player_team: "AAA", sport: "s", league: "MLB",
+      market: "Hits", pp_line: 0.5, pp_side: "Over", pp_prob_floor: 0.62,
+      line_edge: 0.5, book: "b1", secs_to_game: -120,
+      fair_prob_over: 0.62, fair_prob_under: 0.38
+    }
+
+    future = %{live_leg | player: "Not Yet", player_team: "BBB", secs_to_game: 7200}
+    third = %{live_leg | player: "Also Later", player_team: "CCC", secs_to_game: 9000}
+
+    %{plays: plays} = Shortlist.build([live_leg, future, third])
+
+    for p <- plays, l <- p.legs do
+      refute l.player == "Already Playing",
+             "an entry containing a started game was offered"
+    end
+  end
+
+  test "a started leg is not offered as the best single either" do
+    started = %{
+      player: "Already Playing", player_team: "AAA", sport: "s", league: "MLB",
+      market: "Hits", pp_line: 0.5, pp_side: "Over", pp_prob_floor: 0.90,
+      line_edge: 0.9, book: "b1", secs_to_game: -60,
+      fair_prob_over: 0.90, fair_prob_under: 0.10
+    }
+
+    assert %{single: nil} = Shortlist.build([started])
+  end
+
   test "an empty board still produces a sendable message" do
     {title, body} = Shortlist.to_message(%{plays: [], positive_count: 0, single: nil})
 
