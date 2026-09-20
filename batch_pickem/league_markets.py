@@ -157,6 +157,27 @@ MLB_STAT_MAP: dict[str, str | None] = {**MLB_MAP, **MLB_UNPRICEABLE}
 # rows again, and the fix, if it is one, is a split in parlayapi.py rather than
 # anything writable here.
 #
+# CHECKED 2026-09-19, AND THE HYPOTHESIS ABOVE WAS RIGHT: the sample landed on
+# a parlay. The board posted 512 bettable WNBA rows, so props_multi was run
+# per-row against live basketball_wnba, and player_points holds ordinary
+# two-sided player lines:
+#
+#     player "Alyssa Thomas"  market "Points"  period FULL
+#     line 14.5  over_price -116  under_price -115
+#
+# 80 of 80 fetched rows passed _usable and index_props built 62 matchable
+# (player, market) pairs. Angel Reese, Kamilla Cardoso and Rhyne Howard are
+# among the players; none of it is a game market. NO SPLIT NEEDED, and nothing
+# here should be unmapped.
+#
+# Two things worth knowing for the next look. The feed returns the ALT and
+# MILESTONE variants far more often than the canonical keys
+# (player_points_alt 261 rows against player_points 65, plus a full ladder of
+# player_threes_made_milestones_N_or_more) -- the milestones are one-sided,
+# rule 2, and must stay unmapped. And basketball_wnba answered HTTP 503
+# "props_temporarily_busy" for every book on one of three consecutive
+# attempts; a single empty fetch is not evidence the market is gone.
+#
 # Two neighbouring traps in the same listing, recorded so they are not mistaken
 # for coverage later: fanduel's player_rebounds "To Record 6+ Rebounds" and
 # player_assists "To Record 6+ Assists" under basketball_nba are MILESTONE

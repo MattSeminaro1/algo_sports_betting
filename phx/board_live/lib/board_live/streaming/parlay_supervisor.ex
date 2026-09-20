@@ -17,7 +17,21 @@ defmodule BoardLive.ParlaySupervisor do
   """
   use Supervisor
 
-  @sports ~w(baseball_mlb americanfootball_nfl americanfootball_ncaaf basketball_nba)
+  # basketball_wnba ADDED 2026-09-19, and not on a hunch -- batch_pickem's
+  # report was recommending WNBA legs this app could not see at all, because
+  # nothing here was streaming that sport. The board carried 512 bettable WNBA
+  # rows at the time.
+  #
+  # batch_pickem/league_markets.py had a standing question against it: the
+  # feed's own market listing labelled `player_points` for basketball_wnba as
+  # "Both Teams to Score 68+ Points and Winner", which would make it a GAME
+  # market wearing a player key -- the shape that produces confident
+  # recommendations from data that does not mean what it says. That note asked
+  # for a per-row check once WNBA rows existed. Done: the rows are ordinary
+  # two-sided player lines (Alyssa Thomas, Points, 14.5, -116/-115), 80 of 80
+  # passed _usable, and 62 matchable pairs came out. The listing sample had
+  # landed on a parlay. See that file for the full record.
+  @sports ~w(baseball_mlb americanfootball_nfl americanfootball_ncaaf basketball_nba basketball_wnba)
 
   def sports, do: @sports
 

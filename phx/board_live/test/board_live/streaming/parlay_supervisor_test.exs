@@ -14,7 +14,7 @@ defmodule BoardLive.ParlaySupervisorTest do
 
   test "sports/0 doesn't need the supervisor running (it's just the fixed list)" do
     assert ParlaySupervisor.sports() ==
-             ~w(baseball_mlb americanfootball_nfl americanfootball_ncaaf basketball_nba)
+             ~w(baseball_mlb americanfootball_nfl americanfootball_ncaaf basketball_nba basketball_wnba)
   end
 
   test "running?/1 is false, not a crash, when the supervisor isn't started" do
