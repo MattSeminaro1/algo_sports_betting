@@ -616,6 +616,37 @@ NFL_MAP: dict[str, str | None] = {
     "player touchdowns (combo)": None,
     "yards on first rush attempt": None,
     "sacks taken": None,
+    # --- 2026-09-20: three stats new to the NFL board, all rejected, and all
+    # three the same shape -- a COUNT OF PERIODS in which a yardage threshold
+    # was cleared. Halves with 25+ Receiving Yards (36 rows), Halves with 25+
+    # Rush Yards (35) and Quarters with 5+ Receiving Yards (30) settle at 0-2
+    # or 0-4, and what is being counted is a half or a quarter clearing a
+    # milestone, not yards.
+    #
+    # That fails three rules before the book list is reached, which is why no
+    # alias and no new market could rescue them:
+    #   * rule 7 -- the unit measured is a half or a quarter. The NFL's period
+    #     keys do exist (player_1h_receiving_yards at 50,553 snapshots,
+    #     player_1q_receiving_yards at 37,188, both pick6-only, neither
+    #     normalising), and this stat is not even one of those: it is a count
+    #     OVER them.
+    #   * rule 2 -- "25+ receiving yards in a half" is a yes/no per half, and
+    #     the markets shaped like it are milestone ladders: draftkings'
+    #     player_receiving_yards_milestones___1st_half (2,580 snapshots),
+    #     ___1st_quarter (1,696), and player_receiving_yards_milestones_50_or_
+    #     more (1,543) on FIVE consensus books. One-sided, nothing to devig,
+    #     while the board line is an over/under on the count.
+    #   * rule 1 -- even a two-sided per-half yardage line would not settle
+    #     with this. 24 yards in each half is 48 receiving yards and ZERO
+    #     qualifying halves; 25 and 0 is fewer yards and ONE. The two numbers
+    #     do not move together, so a yardage market is not this event however
+    #     it is priced.
+    # No count-of-qualifying-periods market appears anywhere in the 80 markets
+    # the packet lists for americanfootball_nfl, and today that listing reaches
+    # down to 1,524 snapshots -- thinner than anything already rejected here.
+    "halves with 25+ receiving yards": None,
+    "halves with 25+ rush yards": None,
+    "quarters with 5+ receiving yards": None,
 }
 
 # College football.
@@ -834,6 +865,31 @@ CFB_MAP: dict[str, str | None] = {
     # 2026-09-06 assertions, which are about what was true that day; the live
     # claim is the one here.)
     "fantasy score": None,
+    # ADDED 2026-09-20. Rush Yards (Combo) (25 rows) is two players' rushing
+    # yards added together, and it is rejected exactly as MLB's "Pitcher
+    # Strikeouts (Combo)", WNBA's "Points (Combo)" and NFL's "Player
+    # Touchdowns (Combo)" are: match_board() joins ONE board row to ONE
+    # player, so a multi-player composite has nothing to join to before the
+    # market question is even asked. No "Combo" market has appeared in an
+    # NCAAF listing in any packet this file has seen.
+    #
+    # It is also the only CFB decision today that could NOT have been read off
+    # the packet's market list, because there is no market list:
+    # americanfootball_ncaaf returned exactly THREE markets -- moneyline
+    # (1,098 snapshots, 7 consensus books), spreads (583) and totals (266) --
+    # and no player prop of any spelling. Re-probed live against
+    # /sports/americanfootball_ncaaf/props/markets on 2026-09-20 and confirmed
+    # at 3 markets, all game-level.
+    #
+    # NOTHING ABOVE THIS LINE IS UNMAPPED ON THAT BASIS, and the note exists so
+    # the next reader does not do it either. The packet was generated at 08:00
+    # on a Saturday, before any kickoff, and college props post close to game
+    # time; one empty listing is a slate, not evidence that bet365 has stopped
+    # quoting college receiving yards. It is the same rule that kept
+    # player_pass_completions mapped through its absence on 2026-09-16, and
+    # the cost of getting it wrong is asymmetric -- unmapping six working keys
+    # on a morning slate would cost 4,447 priced rows to save nothing.
+    "rush yards (combo)": None,
 }
 
 NHL_MAP: dict[str, str | None] = {
@@ -1139,6 +1195,78 @@ NHL_MAP: dict[str, str | None] = {
 # rather than replacing it. UFC, KBO, NPB, LOL, VAL, FIBA, DARTS, MLBLIVE, TT
 # and PGA were NOT in today's packet and are not restamped.
 # ---------------------------------------------------------------------------
+#
+# ---------------------------------------------------------------------------
+# 2026-09-20 coverage audit. Board 81,141 rows, 29,328 mapped (36.1%). Eight
+# leagues in the packet: SOCCER, LA LIGA, EPL, NFL, CFB, MLB, TENNIS, CS2.
+# ZERO new mappings, FOUR new stat rejections, and SEVEN leagues moved out of
+# neither pile -- the last of those is the day's finding and the only one that
+# changes how the audit sees the board.
+#
+# Method unchanged and run from the market side, because that direction
+# terminates: for every market in every candidate sport key, take the
+# canonical key from `normalises_to` (never from `use_this_key`, which falls
+# back to the FEED key when a market does not normalise), re-check it against
+# the live normalize_market, then intersect the bookmaker list with
+# CONSENSUS_BOOKS. The packet and the live function agreed on every key today.
+#
+# In the configured leagues, for the ninth consecutive audit, every reachable
+# canonical key quoted by at least one consensus book is already mapped. NFL
+# 9 of 9, MLB 14 of 14. Exactly two reachable keys in those leagues have no
+# stat pointing at them and both are standing traps: NFL player_assists
+# (draftkings' DEFENSIVE assists, 14,671 snapshots, and the board posts no
+# plain Assists line to join it to -- see the Tackles+Ast note) and NFL
+# player_points (bovada's "Fantasy Points", 3,423 snapshots, one consensus
+# book). 46 of the 46 stats the packet calls unmapped across NFL, CFB and MLB
+# were already explicit Nones, except the four added today.
+#
+# The four new stat rejections, each a stat the board has started posting with
+# no entry in its map at all:
+#   * NFL Halves with 25+ Receiving Yards (36 rows), Halves with 25+ Rush
+#     Yards (35), Quarters with 5+ Receiving Yards (30) -- a count of PERIODS
+#     clearing a milestone, which fails rules 7, 2 and 1 in that order. The
+#     nearest markets are draftkings' one-sided milestone ladders, including
+#     the 1st-half and 1st-quarter receiving-yards variants. See NFL_MAP.
+#   * CFB Rush Yards (Combo) (25) -- two players summed, and match_board()
+#     joins one row to one player. See CFB_MAP.
+#
+# A SLATE NOTE THAT MUST NOT BE READ AS EVIDENCE, recorded in CFB_MAP as well:
+# americanfootball_ncaaf returned THREE markets today -- moneyline, spreads,
+# totals -- and no player prop of any spelling. Confirmed live, so it is not a
+# stale packet. The packet was built at 08:00 on a Saturday and college props
+# post near kickoff; one empty listing is a slate, not a market disappearing,
+# and CFB's six working mappings are untouched. The same rule kept
+# player_pass_completions mapped through its absence on 2026-09-16.
+#
+# THE FINDING: seven leagues were in neither pile, and the packet could never
+# have shown them. gather() sorts by unmapped rows and stops at eight leagues;
+# everything below that cut is invisible to this audit however long it sits
+# unrecorded. LA LIGA was rescued on 2026-09-19 because it happened to be big
+# enough to make the cut. So board_gaps() was run directly, past the cap:
+# thirteen leagues were in neither LEAGUES nor NO_BOOK_REFERENCE, seven of
+# them clearing the audit's own MIN_ROWS=25 bar on at least one stat.
+# EUROGOLF (184 rows), RL (106), DOTA2 (83), AFL (61), R6 (60), BANANA BALL
+# (48) and HANDBALL (42) are each probed on their own account below and each
+# is rule 8: 0 of 11 consensus books, mostly because no book quotes the sport
+# at all. The six sub-threshold leagues are named in that block too, so the
+# next reader sees thirteen accounted for rather than seven.
+#
+# A SECOND, SMALLER HOLE found on the way: candidate_sports() can miss a
+# league's real sport key entirely. "RL" scores highest against
+# rugbyleague_nrl and never reaches
+# esports_rocket_league_rlcs_world_championship; "R6" returns rugbyleague_nrl
+# and tennis_utr and never reaches esports_rainbow_six_siege. Both real keys
+# were found by substring over the 842-sport list and probed. Neither changes
+# a verdict today -- one returns 0 markets and the other one prizepicks-only
+# per-map prop -- but a league whose key the scorer cannot find would look
+# like a league with no markets, and those are not the same finding. FLAGGED
+# FOR THE OPERATOR; the fix is in run/coverage_audit.py, not writable here.
+#
+# SOCCER, LA LIGA, EPL, TENNIS and CS2 were in today's packet and hold at 0 of
+# 11 consensus books, each with today's re-probe APPENDED to its existing
+# reason rather than replacing it. UFC, KBO, NPB, LOL, VAL, FIBA, DARTS,
+# MLBLIVE, TT and PGA were not in today's packet and are not restamped.
+# ---------------------------------------------------------------------------
 
 # Keys are PrizePicks board league names. Leagues configured here activate
 # automatically the moment (a) the board has rows for them and (b) The Odds
@@ -1210,6 +1338,19 @@ LEAGUES: dict[str, dict] = {
 # league goes years without being probed on its own account. It is probed on
 # its own account below and it is rule 8: the books are there and none of them
 # quotes a player.
+#
+# 2026-09-20 applies it to FIVE -- SOCCER, LA LIGA, EPL, TENNIS and CS2, each
+# with today's re-probe appended rather than substituted, all five still at 0
+# of 11 -- and adds SEVEN entries at the bottom of this dict: EUROGOLF, RL,
+# DOTA2, AFL, R6, BANANA BALL and HANDBALL. Read the block above them before
+# the entries themselves, because the finding is about this dict rather than
+# about any of the seven: LA LIGA was rescued yesterday only because it was
+# big enough to appear in the packet, and gather() stops at eight leagues, so
+# a small league in neither pile can never surface here at all. board_gaps()
+# was run past that cap; thirteen leagues were in neither pile and these seven
+# clear the audit's own 25-row bar. UFC, KBO, NPB, LOL, VAL, FIBA, DARTS,
+# MLBLIVE, TT and PGA had no board rows today and are NOT restamped, which is
+# the same rule that kept EPL's 2026-09-06 date through three packets.
 NO_BOOK_REFERENCE: dict[str, str] = {
     # Re-probed 2026-09-04 across all six tennis keys; verdict unchanged and
     # the evidence is now sharper on two points the old reason glossed.
@@ -1331,7 +1472,28 @@ NO_BOOK_REFERENCE: dict[str, str] = {
               "rejects on shape regardless of the book -- and table tennis is "
               "a different sport from the board's rows in any case; 1st Set "
               "Total Games (51 rows) and 1st Set Total Games Won (51) would "
-              "fail rule 7 as set-level props even if a market existed",
+              "fail rule 7 as set-level props even if a market existed"
+              "; re-probed 2026-09-20 and unchanged for the eighth "
+              "consecutive packet -- tennis and tennis_other carry the same "
+              "player menu (games_won 3,238 snapshots, games_played 3,112, "
+              "1st_set_games_won 2,166, sets_won 870, sets_played 607, "
+              "1st_set_games_played 530, tiebreakers_played 297, "
+              "double_faults 205, total_games_won 115) and not one entry "
+              "normalises, so index_props drops every row before any map is "
+              "read; the books are sleeper, underdog, prizepicks and novig "
+              "throughout, 0 of 11 consensus; the only canonical key under "
+              "any tennis sport key is tennis_other's player_points, "
+              "underdog's 'Points Won' at 174 snapshots -- circular, and not "
+              "a board stat; tennis_atp lists 7 match-level markets and "
+              "tennis_wta 13 (novig's MONEY/SPREAD/TOTAL plus pinnacle set "
+              "handicaps), none with a player to join to; table_tennis is "
+              "again the only tennis-adjacent key with a consensus book and "
+              "it is bovada alone across all 94 of its markets, whose one "
+              "normalising entry is still the player_points Odd/Even parity "
+              "trap (299 snapshots, with the non-normalising "
+              "player_odd/even_total_points at 506 beside it), rejected on "
+              "shape under rule 2 regardless of the book and a different "
+              "sport besides",
     # Re-probed 2026-09-02: the old reason ("soccer_epl returns nothing") is out
     # of date -- soccer_epl now lists 256 markets including two-sided goals,
     # assists and shots on target. It is still unusable, for a different reason:
@@ -1401,7 +1563,20 @@ NO_BOOK_REFERENCE: dict[str, str] = {
            "either, and Passes Attempted (45) is sleeper's "
            "player_passes_attempted at 282, also non-normalising; the esports "
            "keys in the candidate list still contribute only underdog Maps "
-           "1+2+3 composites and the player_shots_on_goal headshots collision",
+           "1+2+3 composites and the player_shots_on_goal headshots collision"
+           "; re-probed 2026-09-20 and unchanged -- soccer_epl's four "
+           "normalising markets (shots on target 2,394 snapshots, shots "
+           "1,314, goals 307, assists 150) are novig and sleeper only, 0 of "
+           "11 consensus books for the fourth consecutive packet, while the "
+           "same key's 144-market listing puts real books behind the game "
+           "lines; the board's two largest EPL stats are still Shots (1,170 "
+           "rows) and Shots On Target (788), so the gap remains the book list "
+           "rather than the market menu; Goal + Assist (504) has only novig's "
+           "player_goals_assists at 170 snapshots, a two-stat composite that "
+           "does not normalise, and Goalie Saves (116) has nothing but "
+           "sleeper's goals_against family; esports and esports_lol still "
+           "contribute only underdog Maps 1+2+3 composites and the "
+           "player_shots_on_goal headshots collision",
     # Re-probed 2026-09-04 across all six candidate keys. soccer_other is the
     # closest this league has ever come: five normalising markets, and
     # player_goals alone has 7,987 snapshots against 958 board rows. It fails on
@@ -1501,7 +1676,22 @@ NO_BOOK_REFERENCE: dict[str, str] = {
               "snapshots and Fouls (253) only novig's and prizepicks' "
               "player_fouls at 1,370, neither of which normalises, and Goal + "
               "Assist (331) is still the two-stat composite no book quotes as "
-              "one market",
+              "one market"
+              "; re-probed 2026-09-20 and unchanged for the ninth "
+              "consecutive packet -- soccer_other's five normalising markets "
+              "(shots on target 5,645 snapshots, goals 4,803, assists 3,866, "
+              "shots 1,859 and the shots_on_goal 'Shots Attempted' collision "
+              "1,762) are novig, prizepicks and underdog only, and "
+              "soccer_epl's four are novig and sleeper only, so 0 of 11 "
+              "consensus books; soccer_usa_mls's 94 markets are tenbet "
+              "one-sided specials throughout (hat-trick, score-and-win, "
+              "score-and-draw, score in both halves, all at 39 snapshots), "
+              "which fail rule 2 on shape before the book question; "
+              "soccer_ligue_1 and the two USA national-league keys carry no "
+              "player market at all; this is the largest league on the board "
+              "at 19,831 rows and its two biggest stats, Shots (5,193) and "
+              "Shots On Target (3,760), have genuine two-sided markets that "
+              "no consensus book quotes",
     # LA LIGA, added 2026-09-19 and the day's one real finding. 2,786 board
     # rows, fifth largest league in the packet, and until today it was in
     # neither pile: absent from LEAGUES so nothing priced it, absent from here
@@ -1565,7 +1755,22 @@ NO_BOOK_REFERENCE: dict[str, str] = {
                "hockey_slovakia_1_liga return 0 markets of any kind; Tackles "
                "(714 rows, the league's largest stat) has no candidate market "
                "of any shape and Goal + Assist (268) is a two-stat composite "
-               "no book quotes as one market",
+               "no book quotes as one market"
+               "; re-probed 2026-09-20, the first re-probe since the entry "
+               "was written, and unchanged -- soccer_spain_la_liga's two "
+               "normalising markets (player_shots 247 snapshots, "
+               "player_shots_on_target 204) are SLEEPER ALONE again, beside "
+               "sleeper's non-normalising goals_against (564), "
+               "first_half_goals_against (477) and goalie_fantasy_points "
+               "(296), plus pinnacle's one-sided 'Kylian Mbappe To Score' at "
+               "5 snapshots; 0 of 11 consensus books for the second "
+               "consecutive packet, while the same key's moneyline stays on 7 "
+               "of them; the other five candidate keys are unchanged "
+               "(segunda_division 4 game-level markets, basketball_poland_1_"
+               "liga 5, and the two Polish and one Slovak key 0 apiece); the "
+               "board has grown to 4,519 rows, third largest league in the "
+               "packet, and Tackles is still its largest stat at 1,213 rows "
+               "with no candidate market of any shape",
     # Re-confirmed 2026-09-04 and the shape has not moved: baseball_kbo's five
     # markets are spreads / totals / moneyline / alternate_spreads /
     # alternate_totals from betmgm and pinnacle. All five are game-level, so
@@ -1669,7 +1874,17 @@ NO_BOOK_REFERENCE: dict[str, str] = {
            "books, and all four board stats (MAP 1 Kills, MAP 1 Headshots, "
            "MAPS 1-2 Kills, MAPS 1-2 Headshots) are per-map anyway, so rule "
            "7's period guard settles it before the book question is reached; "
-           "the five tournament keys carry 0-3 game-level markets each",
+           "the five tournament keys carry 0-3 game-level markets each"
+           "; re-probed 2026-09-20 and unchanged -- esports_cs2's ten markets "
+           "are the same per-map kills and headshots "
+           "(player_kills_on_maps_1_2 2,897 snapshots, "
+           "player_headshots_on_maps_1_2 1,873, plus the map 3 and prizepicks "
+           "maps 1-2 variants), none normalising and all sleeper, underdog or "
+           "prizepicks, with the player_shots_on_goal collision still "
+           "underdog's 'Headshots on Maps 1+2' at 243 snapshots -- the NHL "
+           "key on a pick'em product; 0 of 11 consensus books, and all four "
+           "board stats remain per-map, so rule 7 settles it first; the five "
+           "tournament keys carry 0-3 pinnacle game lines each",
     # RENAMED from "LoL" 2026-09-10. base_league() upper-cases the board name
     # before any lookup reaches this file (run/stream.py hit the identical bug
     # on 2026-09-07 and fixed it the same way -- see its comment on
@@ -1845,6 +2060,173 @@ NO_BOOK_REFERENCE: dict[str, str] = {
           "moneyline/spread/total, not player props; 1st Game Total Points is "
           "additionally a period prop under rule 7, since any total that did "
           "exist would price the full match",
+    # -----------------------------------------------------------------------
+    # SEVEN ENTRIES ADDED 2026-09-20, and how they were found matters more
+    # than any one of them, because it is a hole in the audit rather than in
+    # the board.
+    #
+    # LA LIGA was rescued from neither pile on 2026-09-19 by noticing it in
+    # the packet. These seven could never have been noticed that way:
+    # gather() sorts leagues by unmapped rows and stops at max_leagues=8, and
+    # today those eight slots went to SOCCER, LA LIGA, EPL, NFL, CFB, MLB,
+    # TENNIS and CS2. Every league below that cut is invisible to the packet
+    # no matter how long it sits unrecorded -- so board_gaps() was run
+    # directly, past the cap, and the leagues in NEITHER pile were listed.
+    # There were thirteen. Seven clear the audit's own MIN_ROWS=25 bar on at
+    # least one stat, which is the threshold gather() uses to decide a stat is
+    # worth a mapping at all, and those seven are below.
+    #
+    # Each was probed today the same way the packet probes: candidate_sports()
+    # over the live /sports list, then /sports/<key>/props/markets for each
+    # candidate (0 credits), then normalize_market on every key and the
+    # bookmaker list intersected with CONSENSUS_BOOKS. Where the name-matcher
+    # returned only noise, the real sport key was found by substring over all
+    # 842 sports and probed as well -- twice that turned up a key the
+    # candidate scorer had missed entirely, which is recorded on those two
+    # entries because it is a second, smaller hole in the same machinery.
+    #
+    # The six left out, all below MIN_ROWS on every stat and so never
+    # surfaceable by the packet: NASCAR (44 rows, largest stat 16 --
+    # motorsports_nascar was probed anyway and returns 0 markets), CFL (17,
+    # americanfootball_cfl also 0 markets), LAX (17), CRICKET (12), NHLP (5)
+    # and BOXING (1). Naming them here is the whole point: the next reader
+    # sees thirteen leagues accounted for rather than seven, and knows the
+    # other six were a decision and not an oversight.
+    #
+    # EUROGOLF is the DP World (European) Tour, and it is PGA's entry one tour
+    # over. Its own keys are empty: golf_dp_world_bmw_pga_championship's 1st
+    # and 2nd round keys return 0 markets and the tournament key returns a
+    # single pinnacle moneyline at 4 snapshots. The candidate scorer offers
+    # other_golf (one novig FOURTH_ROUND_MONEYLINE, 21 snapshots), disc_golf
+    # and basketball_europe_euroleague (0 markets each),
+    # basketball_europe_enbl (5 pinnacle game lines) and soccer_uefa_euro (a
+    # pinnacle EURO 2028 outright) -- basketball and football keys reached on
+    # "EURO", which is rule 4 in its plainest form. The only golf key with
+    # player markets anywhere is golf_pga_championship, and it is the US PGA
+    # rather than this tour: five markets (player_round_strokes 317 snapshots,
+    # player_birdies_or_better 310, player_strokes 30, player_bogeys_or_worse
+    # 10, player_pars 8), every one prizepicks or underdog, none normalising,
+    # 0 of 11 consensus books. Even if an alias landed, borrowing another
+    # tour's key for these rows is the KBO objection: a key is only meaningful
+    # inside the sport key that emits it.
+    "EUROGOLF": "first probed on its own account 2026-09-20, after sitting "
+                "in neither pile below the packet's 8-league cap with 184 "
+                "rows (Strokes 83, Birdies Or Better 67, Bogeys or Worse 17, "
+                "Pars 17): its own DP World Tour keys are empty -- the BMW "
+                "PGA Championship 1st and 2nd round keys return 0 markets "
+                "and the tournament key one pinnacle moneyline at 4 "
+                "snapshots -- while other_golf carries a single novig "
+                "exchange moneyline and disc_golf nothing; the only golf key "
+                "with player markets is golf_pga_championship, a DIFFERENT "
+                "TOUR, and its five (player_round_strokes 317 snapshots, "
+                "player_birdies_or_better 310, player_strokes 30, "
+                "player_bogeys_or_worse 10, player_pars 8) are prizepicks "
+                "and underdog only and none of them normalises, so 0 of 11 "
+                "consensus books quote anything these rows could join to; "
+                "the basketball and soccer keys in the candidate list are "
+                "name noise on 'EURO', and this entry is PGA's one tour over",
+    # RL is Rocket League, and it is the clearest case of the candidate
+    # scorer's blind spot on the board: "RL" scores highest against
+    # rugbyleague_nrl, which returns 0 markets, and the rest of its list is
+    # baseball_mlb, americanfootball_nfl, icehockey_nhl and cricket_ipl --
+    # four unrelated sports whose real, well-booked player markets would all
+    # name-match a goals or saves stat. The actual key,
+    # esports_rocket_league_rlcs_world_championship, appears in none of them;
+    # it was found by substring and returns 0 markets of any kind.
+    #
+    # Both halves of the rejection therefore hold at once, and the second
+    # would survive the first being fixed: there is no market, and every stat
+    # the board posts is a MAPS 1-4 composite, which is CS2's per-map
+    # objection under rule 7 -- books quote a match, not a four-map running
+    # total.
+    "RL": "first probed on its own account 2026-09-20, after sitting in "
+          "neither pile below the packet's 8-league cap with 106 rows (MAPS "
+          "1-4 Goals 36, MAPS 1-4 Saves 36, MAPS 1-4 Demos 34): the real key "
+          "esports_rocket_league_rlcs_world_championship returns 0 markets of "
+          "any kind, and the candidate scorer never reaches it -- 'RL' "
+          "matches rugbyleague_nrl (also 0 markets), then baseball_mlb, "
+          "americanfootball_nfl, icehockey_nhl and cricket_ipl, four "
+          "unrelated sports whose player markets would name-match a goals or "
+          "saves stat and belong to other events entirely, which is rule 4; "
+          "0 of 11 consensus books quote a Rocket League player prop because "
+          "no book quotes one at all, and every board stat is a MAPS 1-4 "
+          "composite besides, so rule 7's period guard rejects them on shape "
+          "even if a market appeared",
+    "DOTA2": "first probed on its own account 2026-09-20, after sitting in "
+             "neither pile below the packet's 8-league cap with 83 rows (MAPS "
+             "1-2 Kills 63, MAP 3 Kills 20): esports_dota_2 lists seven "
+             "markets and its four player keys are underdog and prizepicks "
+             "only (player_kills_on_maps_1_2 570 snapshots, "
+             "player_maps_1_2_kills 34, player_map_3_kills 15), all pick'em "
+             "products _usable() drops as circular and none of them "
+             "normalising; the one canonical key is player_points, and its "
+             "label is 'Fantasy Points in Games 1+2' (631 snapshots, underdog "
+             "alone) -- a fantasy composite over a SUBSET OF MAPS, so it "
+             "fails rule 1 on the scoring formula, rule 7 on the map subset "
+             "and rule 5 on the book, all three at once; "
+             "esports_dota_2_pgl_wallachia adds three pinnacle game lines and "
+             "the remaining candidates (tennis_wta, two soccer keys) are name "
+             "noise; 0 of 11 consensus books, and both board stats are "
+             "per-map composites anyway",
+    "AFL": "first probed on its own account 2026-09-20, after sitting in "
+           "neither pile below the packet's 8-league cap with 61 rows, all of "
+           "them Disposals: aussierules_afl is in the feed's sport list and "
+           "returns 0 markets of any kind, so there is no player prop to "
+           "reject on quality -- there is no market, and 0 of 11 consensus "
+           "books quote anything; the other candidates are "
+           "americanfootball_cfl and the AHL hockey key (0 markets each) plus "
+           "americanfootball_nfl, americanfootball_ncaaf and "
+           "soccer_spain_la_liga, which are other sports reached on the "
+           "letters 'AFL' and hold other leagues' events, which is rule 4; "
+           "Disposals is an Australian-rules-specific stat with no "
+           "counterpart in any sport the feed books",
+    # R6 is Rainbow Six Siege and repeats RL's finding exactly, which is why
+    # both are worth keeping rather than collapsing into one line: the
+    # candidate scorer returns rugbyleague_nrl (0 markets) and tennis_utr (one
+    # fanduel moneyline at 12 snapshots), neither of them esports at all. The
+    # real key, esports_rainbow_six_siege, was found by substring over the 842
+    # sports and carries exactly one market.
+    "R6": "first probed on its own account 2026-09-20, after sitting in "
+          "neither pile below the packet's 8-league cap with 60 rows, all of "
+          "them MAP 1 Kills: the real key esports_rainbow_six_siege lists "
+          "exactly one market, player_map_1_kills at 50 snapshots from "
+          "PRIZEPICKS ALONE -- the board priced against the board -- and it "
+          "does not normalise, so index_props drops the rows before any map "
+          "is read; 0 of 11 consensus books; the candidate scorer never "
+          "reaches that key either, offering rugbyleague_nrl (0 markets) and "
+          "tennis_utr (one fanduel moneyline), the same blind spot recorded "
+          "on the RL entry; MAP 1 Kills is a per-map prop besides, so rule "
+          "7's period guard rejects it on shape regardless",
+    "BANANA BALL": "first probed on its own account 2026-09-20, after "
+                   "sitting in neither pile below the packet's 8-league cap "
+                   "with 48 rows (Trick Play Outs 32, Hits+Runs+RBIs 16): "
+                   "the feed carries no Banana Ball or Savannah Bananas "
+                   "sport key at all across its 842 sports, so every "
+                   "candidate is a baseball or basketball key reached on the "
+                   "word 'ball' -- baseball_mlb (517 markets), baseball_kbo "
+                   "(0), baseball_npb (4 game-level), basketball_nba, "
+                   "basketball_australia_nbl and soccer_national -- and "
+                   "borrowing one is rule 4 at its most tempting, because "
+                   "baseball_mlb's batter_hits_runs_rbis sits on 6 consensus "
+                   "books and would name-match this board's 16 "
+                   "Hits+Runs+RBIs rows exactly while pricing a different "
+                   "league's players entirely; Trick Play Outs is a "
+                   "Banana-Ball-only rule with no counterpart in any sport "
+                   "any book quotes; 0 of 11 consensus books, and only one "
+                   "of the two stats clears the 25-row bar in any case",
+    "HANDBALL": "first probed on its own account 2026-09-20, after sitting "
+                "in neither pile below the packet's 8-league cap with 42 "
+                "rows, all of them Goals: the feed carries NO HANDBALL SPORT "
+                "KEY at all -- checked by substring across all 842 sports, "
+                "not merely absent from the candidate list -- so all six "
+                "candidates are name-similarity artifacts on 'ball' "
+                "(basketball_nba, basketball_wnba, baseball_mlb, "
+                "baseball_kbo, baseball_npb, soccer_national), and the first "
+                "three carry large, genuinely well-booked player markets "
+                "belonging to other sports, which is rule 4 and exactly the "
+                "trap FIBA's entry describes; 0 of 11 consensus books quote "
+                "a handball player prop because no book in the feed quotes "
+                "handball",
 }
 
 
