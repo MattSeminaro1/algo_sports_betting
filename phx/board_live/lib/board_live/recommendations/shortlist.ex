@@ -8,8 +8,13 @@ defmodule BoardLive.Recommendations.Shortlist do
   entries by risk-adjusted EV, deduped so no player appears twice, topped up
   with the best below-breakeven entries when fewer than MIN_TOP_PLAYS clear,
   each labelled. This did something else entirely: one per SIZE, so exactly
-  three items however good or bad they were, a 2-leg and a 3-leg even when
-  four better 4-leg entries existed.
+  three items however good or bad they were -- a fixed shape rather than a
+  ranking, which is why the two reports never resembled each other.
+
+  Sizes are capped at 2..3, matching what batch_pickem builds and what the
+  placed-entry record supports -- see @sizes. An earlier version of this note
+  argued the cap hid "better 4-leg entries"; the measured results say
+  otherwise.
 
   WHY NO SHARED PLAYERS, and it is not tidiness. Two entries containing the
   same leg are not independent bets: when that leg misses they both lose, so
@@ -33,9 +38,33 @@ defmodule BoardLive.Recommendations.Shortlist do
   alias BoardLive.{Consensus, Correlation, ParlayBuilder}
   alias BoardLive.Recommendations.{Dnp, Flash}
 
-  # 2..6, matching what the tab offers. It was [2, 3], which silently capped
-  # the push at entry sizes the board frequently beats.
-  @sizes 2..6
+  # 2..3, WHICH IS WHAT THE MEASURED RESULTS SUPPORT.
+  #
+  # This was briefly 2..6, on the reasoning that capping at 3 hid better
+  # entries. The arithmetic did favour six legs -- PrizePicks pays 37.5x, so
+  # six legs at a ~0.6 floor each price out around +75% EV against a 3-leg's
+  # +30%. What that number omits is that a 6-leg lands about one time in
+  # twenty.
+  #
+  # The `entries` table settles it, because it holds what was actually
+  # PLACED and how it went:
+  #
+  #     size    pays    need   actual  entries  net
+  #     2-leg   3.0x   0.333    0.336      284  -$283
+  #     3-leg   6.0x   0.167    0.213       99  +$61
+  #     4-leg  10.0x   0.100    0.045       25  -$140
+  #     6-leg  37.5x   0.027    0.000       18  -$160
+  #
+  # Sizes 2 and 3 clear breakeven; 4 and 6 are not close. Recommending a
+  # 6-leg meant recommending the one size with no recorded win at all.
+  #
+  # HONESTLY, THE BIG-SIZE SAMPLES ARE THIN: 0 wins from 18 six-leg entries
+  # is unsurprising on its own (about a 61% chance even at breakeven), and 25
+  # four-leg entries settle little. The load-bearing evidence is the other
+  # direction -- 2-leg and 3-leg have 284 and 99 entries behind them and both
+  # clear their bar. batch_pickem reaches the same place by construction: its
+  # sections build n_legs=2 and n_legs=3 and nothing larger.
+  @sizes 2..3
 
   # batch_pickem/daily.py: _selected_plays(n=5) and MIN_TOP_PLAYS = 3.
   @top_n 5

@@ -1462,6 +1462,19 @@ def _build_report() -> None:
     # kills the process (2026-08-25, "Laura Juskaite"). Printing must never be
     # able to swallow the notification.
     _notify_phone(today, concentration)
+    # UTF-8 OR NOTHING. Windows hands this a cp1252 stdout, so a single
+    # non-Latin-1 character in a player name raises UnicodeEncodeError and the
+    # run exits non-zero having actually succeeded. Seen twice now: "Laura
+    # Juskaite" on 2026-08-25 and a name carrying U+0117 on 2026-09-20, both
+    # of which wrote the report and sent the push before dying on the console.
+    #
+    # errors="replace" rather than a re-encode: a mangled character in a
+    # terminal dump is a cosmetic loss, and the file at `out` is written in
+    # real UTF-8 regardless.
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
     print(report)
     print(f"\nSaved -> {out}")
 
