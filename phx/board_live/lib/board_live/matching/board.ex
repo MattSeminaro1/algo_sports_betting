@@ -89,6 +89,14 @@ defmodule BoardLive.Board do
     __MODULE__
     |> :ets.tab2list()
     |> Enum.flat_map(fn {_name_key, rows} -> rows end)
+  rescue
+    # THE TABLE IS GONE, WHICH IS A REAL STATE, not an impossible one: it
+    # exists only while this process does, so a caller racing a supervisor
+    # restart -- or running in a process that never started the Board at all,
+    # like mix board_live.shortlist_preview -- hits a raise where [] is the
+    # honest answer. An empty board reads as "nothing to recommend"; a raise
+    # takes the caller down with it.
+    ArgumentError -> []
   end
 
   @doc """

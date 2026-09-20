@@ -1,0 +1,185 @@
+defmodule Mix.Tasks.BoardLive.ShortlistPreview do
+  @shortdoc "Render the phone push offline, from board.db, without deploying"
+
+  @moduledoc """
+  What the push WOULD say, computed from the database instead of the live node.
+
+      mix board_live.shortlist_preview
+      mix board_live.shortlist_preview --hours 6
+
+  WHY THIS EXISTS. Verifying a change to the recommendation path used to
+  require deploying it: the pool lives in
+  BoardLive.Recommendations.Universe's ETS, inside the running service, so the
+  only way to ask "what would this send" was to restart the service and ask
+  it. That makes every experiment cost a deploy, and on a box where deploying
+  needs an elevated prompt somebody has to click, it can mean not being able
+  to check at all.
+
+  `line_moves` removes that dependency. It already holds the latest state per
+  (prop, book) -- the same thing the Universe holds, persisted, because
+  BoardLive.MoveRecorder writes it. So the pool can be rebuilt from SQL and
+  the real ranking run over it in a throwaway process.
+
+  SAFE TO RUN BESIDE THE LIVE SERVICE, and that is not incidental. This starts
+  NOTHING: no ParlaySocket, no Relay, no Archive. The ParlayAPI key permits a
+  single collector and a second session is refused outright, so a preview that
+  booted the application would not just be wasteful -- it would stop the real
+  one collecting. Everything here is a read.
+
+  TWO HONEST APPROXIMATIONS, because the archive does not carry every field
+  the live path has:
+
+    * `pp_prob_floor` is not stored, so the probability falls back to
+      `max(fair_prob, 1 - fair_prob)` -- exactly what
+      BoardLive.Correlation.legacy_prob/1 does for a match that predates the
+      field. On a leg whose PrizePicks line is displaced from the book's, the
+      live number is a tighter floor than this one.
+    * `player_team` is not in `line_moves`, so it is joined from `board`.
+      A prop whose board row has aged out gets no team and is dropped by
+      best_leg_per_player, the same as any other unteamed leg.
+
+  So treat the output as a faithful preview of the RANKING, not as a
+  byte-identical copy of what the service would send.
+  """
+  use Mix.Task
+
+  alias BoardLive.Recommendations.Shortlist
+
+  @default_hours 12
+
+  @impl Mix.Task
+  def run(args) do
+    {opts, _, _} = OptionParser.parse(args, strict: [hours: :integer])
+    hours = opts[:hours] || @default_hours
+
+    # Only the app's own modules are needed, and only for their pure
+    # functions. Loading without starting is the whole safety property here.
+    Mix.Task.run("app.config")
+    Application.ensure_all_started(:exqlite)
+
+    # BoardLive.Board is started -- and ONLY it. It reads board.db and nothing
+    # else, so a second copy is harmless, and BoardLive.Recommendations.Flash
+    # needs it to see promo lines. Every other child of the supervision tree
+    # stays down; ParlaySocket especially, since the ParlayAPI key permits one
+    # collector and a second session would stop the live one.
+    {:ok, _} = BoardLive.Board.start_link([])
+    _ = BoardLive.Board.row_count()
+
+    matches = load_matches(hours)
+    flash = BoardLive.Recommendations.Flash.legs()
+
+    Mix.shell().info(
+      "pool: #{length(matches)} (prop, book) states from the last #{hours}h" <>
+        ", #{length(flash)} promo leg(s)"
+    )
+
+    # Named individually because a promo is the single highest-EV thing on the
+    # board when one exists, and "it did not appear" has two very different
+    # causes -- none offered, or one offered and out-ranked.
+    Enum.each(flash, fn l ->
+      Mix.shell().info(
+        "  promo: #{l.player} #{l.side} #{l.pp_line} #{l.market}" <>
+          " (#{round(l.line_edge * 100)}% off)"
+      )
+    end)
+
+    shortlist = Shortlist.build(matches)
+    {title, body} = Shortlist.to_message(shortlist)
+
+    Mix.shell().info(
+      "plays: #{length(shortlist.plays)} " <>
+        "(+EV: #{Map.get(shortlist, :positive_count, 0)})\n"
+    )
+
+    Mix.shell().info("TITLE: " <> title)
+    Mix.shell().info(body)
+  end
+
+  defp load_matches(hours) do
+    cutoff = System.os_time(:second) - hours * 3600
+
+    # The LATEST row per (projection_id, book) -- the same key the Universe
+    # is keyed on, and the same one v_edge_latest uses. Joined to `board` only
+    # for player_team, which line_moves does not carry.
+    sql = """
+    SELECT m.projection_id, m.player, m.player_id, m.league, m.sport,
+           m.stat_key, m.market, m.board_line, m.pp_line, m.tier,
+           m.board_source, m.book, m.book_line, m.over_american,
+           m.under_american, m.fair_prob, m.edge, m.pp_side, m.start_time,
+           b.team AS player_team, b.flash_line
+    FROM line_moves m
+    LEFT JOIN board b ON b.projection_id = m.projection_id
+    JOIN (
+        SELECT projection_id, book, MAX(first_seen) AS newest
+        FROM line_moves
+        WHERE first_seen >= ?
+        GROUP BY projection_id, book
+    ) latest
+      ON latest.projection_id = m.projection_id
+     AND latest.book = m.book
+     AND latest.newest = m.first_seen
+    """
+
+    cols =
+      ~w(projection_id player player_id league sport stat_key market board_line
+         pp_line tier board_source book book_line over_american under_american
+         fair_prob edge pp_side start_time player_team flash_line)a
+
+    BoardLive.Sqlite.query(db_path(), sql, [cutoff], cols)
+    |> Enum.map(&to_match/1)
+    |> Enum.reject(&is_nil/1)
+  end
+
+  defp to_match(r) do
+    over = r.fair_prob
+
+    if is_nil(over) or is_nil(r.pp_line) do
+      nil
+    else
+      under = 1.0 - over
+
+      %{
+        projection_id: r.projection_id,
+        player: r.player,
+        player_id: r.player_id,
+        player_team: r.player_team,
+        league: r.league,
+        sport: r.sport,
+        stat_key: r.stat_key,
+        market: r.market,
+        pp_line: r.pp_line,
+        pp_base_line: r.board_line,
+        pp_tier: r.tier,
+        board_source: r.board_source,
+        book: r.book,
+        book_line: r.book_line,
+        over_american: r.over_american,
+        under_american: r.under_american,
+        fair_prob_over: over,
+        fair_prob_under: under,
+        line_edge: r.edge || 0.0,
+        pp_side: r.pp_side,
+        pp_flash: not is_nil(r.flash_line),
+        pp_start_time: r.start_time,
+        # RECOMPUTED, not read. The stored countdown was stamped when the row
+        # was written, so a state from three hours ago would claim three hours
+        # more runway than it has -- and the lock filter would believe it.
+        secs_to_game: secs_to_game(r.start_time)
+      }
+    end
+  end
+
+  defp secs_to_game(nil), do: nil
+
+  defp secs_to_game(ts) when is_binary(ts) do
+    case DateTime.from_iso8601(ts) do
+      {:ok, dt, _} -> DateTime.diff(dt, DateTime.utc_now())
+      _ -> nil
+    end
+  end
+
+  defp secs_to_game(_), do: nil
+
+  defp db_path,
+    do: Path.join(Application.get_env(:board_live, :repo_root, "."), "data/board.db")
+end
