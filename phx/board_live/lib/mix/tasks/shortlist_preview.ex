@@ -63,6 +63,11 @@ defmodule Mix.Tasks.BoardLive.ShortlistPreview do
     {:ok, _} = BoardLive.Board.start_link([])
     _ = BoardLive.Board.row_count()
 
+    # Also read-only on board.db, and without it every breakeven falls back to
+    # the PUBLISHED payout table -- which is the very inaccuracy the preview
+    # is meant to expose. See BoardLive.Recommendations.Quotes.
+    {:ok, _} = BoardLive.Recommendations.Quotes.start_link([])
+
     matches = load_matches(hours)
     flash = BoardLive.Recommendations.Flash.legs()
 

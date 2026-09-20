@@ -33,6 +33,9 @@ defmodule BoardLive.Application do
         # Recommendations tab is unusable without it -- gating it made the
         # tab silently rank an empty pool.
         BoardLive.Recommendations.Universe,
+        # Measures what the app ACTUALLY quoted, from `entries`. Read-only,
+        # degrades to the published table when unmeasured.
+        BoardLive.Recommendations.Quotes,
         BoardLive.Matcher
       ] ++
         parlay_stream_children() ++

@@ -36,7 +36,7 @@ defmodule BoardLive.Recommendations.Shortlist do
   """
 
   alias BoardLive.{Consensus, Correlation, ParlayBuilder}
-  alias BoardLive.Recommendations.{Dnp, Flash}
+  alias BoardLive.Recommendations.{Dnp, Flash, Quotes}
 
   # 2..3, WHICH IS WHAT THE MEASURED RESULTS SUPPORT.
   #
@@ -324,6 +324,7 @@ defmodule BoardLive.Recommendations.Shortlist do
          (if single, do: ["" | single], else: []) ++
          [
            "",
+           quote_note(plays),
            "EV assumes independent legs (not a measured joint rate).",
            ">= means the PrizePicks line is softer than the book's, so the",
            "true probability is at least that and likely higher.",
@@ -338,12 +339,26 @@ defmodule BoardLive.Recommendations.Shortlist do
 
   # ONE ENTRY, in batch_pickem/daily.py's own shape: rank, confidence, EV, the
   # size, the multiplier to verify, when it locks, then the legs.
+  # ONE LINE, not one per entry: the quote spread is a property of the app,
+  # not of any single play, and a lock screen has no room to repeat it.
+  defp quote_note(plays) do
+    plays
+    |> Enum.map(& &1.size)
+    |> Enum.uniq()
+    |> Enum.map(&Quotes.variance_note/1)
+    |> Enum.reject(&is_nil/1)
+    |> case do
+      [] -> []
+      notes -> ["", "Quotes vary -- " <> Enum.join(notes, "; ") <> "."]
+    end
+  end
+
   defp play_block({p, i}) do
     under = if (p.ev || 0.0) > @min_parlay_ev, do: "", else: "  [UNDER BREAKEVEN]"
 
     head =
       "##{i}  [#{Map.get(p, :confidence, "LOW")}]  #{pct(p.ev)} EV  |  " <>
-        "#{p.size}-leg  |  need #{mult(p.multiplier)}+#{lock_tag(p)}#{under}"
+        "#{p.size}-leg  |  need #{mult(needed(p))}+#{lock_tag(p)}#{under}"
 
     legs =
       Enum.map(p.legs, fn l ->
@@ -390,6 +405,14 @@ defmodule BoardLive.Recommendations.Shortlist do
   # not confirm participation -- see BoardLive.Recommendations.Dnp. A
   # did-not-play refunds rather than loses, but it re-prices the whole entry a
   # size down, which is not the outcome the EV beside it describes.
+  # THE BAR IS THE QUOTE YOU WILL ACTUALLY GET, not the published one.
+  #
+  # `p.multiplier` is BoardLive.Payouts' table -- 6.0x for a 3-pick. Real
+  # entries were quoted 5.5x often enough that pricing against 6.0x
+  # understates the breakeven (16.7% against a true 18.2%) in the confident
+  # direction. See BoardLive.Recommendations.Quotes.
+  defp needed(p), do: Quotes.conservative_multiplier(p.size) || p.multiplier
+
   defp dnp_tag(l) do
     case Dnp.note(Map.get(l, :league), Map.get(l, :n_books)) do
       "" -> ""
