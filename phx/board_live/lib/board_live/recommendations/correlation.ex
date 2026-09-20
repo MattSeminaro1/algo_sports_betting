@@ -111,6 +111,9 @@ defmodule BoardLive.Correlation do
       dispersion: Map.get(m, :dispersion),
       rejected_books: Map.get(m, :rejected_books, []),
       confidence: Map.get(m, :confidence, "LOW"),
+      # Needed for the did-not-play warning, which is per-LEAGUE: see
+      # BoardLive.Recommendations.Dnp.
+      league: Map.get(m, :league),
       tier: Map.get(m, :pp_tier),
       flash?: Map.get(m, :pp_flash, false),
       secs_to_game: Map.get(m, :secs_to_game),

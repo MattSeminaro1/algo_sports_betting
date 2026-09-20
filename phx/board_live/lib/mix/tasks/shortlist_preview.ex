@@ -130,6 +130,15 @@ defmodule Mix.Tasks.BoardLive.ShortlistPreview do
       ON latest.projection_id = m.projection_id
      AND latest.book = m.book
      AND latest.newest = m.first_seen
+    -- PERIOD MARKETS ARE EXCLUDED HERE TOO, because line_moves is HISTORY.
+    -- BoardLive.Matcher stopped producing these, but every NFL1H/NFL1Q row
+    -- it matched before that is still stored, and replaying them would show
+    -- the preview a board the fixed matcher would never build. A first-
+    -- quarter line matched against a full-game quote carried the largest
+    -- apparent edge on the board, so leaving them in would keep them at the
+    -- top of this output indefinitely.
+    WHERE m.league NOT LIKE '%1H' AND m.league NOT LIKE '%1Q'
+      AND m.league NOT LIKE '%2H' AND m.league NOT LIKE '%2Q'
     """
 
     cols =

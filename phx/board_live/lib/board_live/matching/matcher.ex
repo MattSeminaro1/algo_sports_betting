@@ -141,7 +141,8 @@ defmodule BoardLive.Matcher do
 
     with stat_type when not is_nil(stat_type) <- MarketMap.to_stat_type(quote_.market),
          by_stat <- Enum.filter(rows, &(&1.stat_type == stat_type)),
-         candidates when candidates != [] <- Enum.filter(by_stat, &(&1.tier in tiers)),
+         by_period <- Enum.reject(by_stat, &period_league?/1),
+         candidates when candidates != [] <- Enum.filter(by_period, &(&1.tier in tiers)),
          %{prob_over: p_over, prob_under: p_under} <-
            safe_devig(quote_.over_american, quote_.under_american) do
       row = Enum.min_by(candidates, &abs(&1.line_score - quote_.line))
@@ -214,6 +215,36 @@ defmodule BoardLive.Matcher do
   # nil rather than a guess when the timestamp is missing or unparseable: a
   # wrong countdown would quietly corrupt exactly the backtest this exists to
   # enable, and "unknown" is a usable answer where "0" is not.
+  # A FIRST-QUARTER LINE IS NOT A SOFT FULL-GAME LINE, and treating it as one
+  # produced the largest apparent edges on the whole board.
+  #
+  # PrizePicks lists period markets as their own leagues -- NFL1H, NFL1Q,
+  # NFL2H, CFB1H -- while the stat name stays "Receptions". The market map
+  # keys on the stat alone, so a first-QUARTER prop matched happily against a
+  # book quoting the FULL GAME:
+  #
+  #     Malik Washington  NFL1Q receptions  pp 0.5  vs  book 3.5
+  #     (caesars, draftkings, fanduel, hardrock, sleeper, underdog -- all 3.5)
+  #
+  # The line_edge came out 0.857, the biggest on the board, and monotonicity
+  # then "floored" P(over 0.5 in one quarter) at P(over 3.5 across four) --
+  # a comparison between two different quantities, so the floor guarantees
+  # nothing at all. These ranked FIRST precisely because the mismatch is
+  # largest, and one of them suppressed an entire push earlier today.
+  #
+  # batch_pickem is immune by omission: NFL1H and NFL1Q are simply absent from
+  # its LEAGUES map, so it never prices them. This is the same decision made
+  # explicitly. Pricing them properly needs period-aware book quotes (the feed
+  # does carry a `period` field), which is a real feature rather than a guard.
+  @period_leagues ~r/\d(H|Q)$/
+  @doc false
+  def period_league?(row) do
+    case Map.get(row, :league) do
+      l when is_binary(l) -> Regex.match?(@period_leagues, l)
+      _ -> false
+    end
+  end
+
   defp secs_to_game(nil), do: nil
 
   defp secs_to_game(iso) when is_binary(iso) do

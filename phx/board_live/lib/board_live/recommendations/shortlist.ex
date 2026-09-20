@@ -31,7 +31,7 @@ defmodule BoardLive.Recommendations.Shortlist do
   """
 
   alias BoardLive.{Consensus, Correlation, ParlayBuilder}
-  alias BoardLive.Recommendations.Flash
+  alias BoardLive.Recommendations.{Dnp, Flash}
 
   # 2..6, matching what the tab offers. It was [2, 3], which silently capped
   # the push at entry sizes the board frequently beats.
@@ -354,7 +354,18 @@ defmodule BoardLive.Recommendations.Shortlist do
   defp leg_evidence(l) do
     n = Map.get(l, :n_books, 1)
     books = if n == 1, do: "1 book", else: "#{n} books"
-    "  (#{Map.get(l, :confidence, "LOW")}, #{books}#{tier_tag(l)}#{lineup_tag(l)})"
+    "  (#{Map.get(l, :confidence, "LOW")}, #{books}#{tier_tag(l)}#{lineup_tag(l)}#{dnp_tag(l)})"
+  end
+
+  # CAN THIS LEG VOID because the player never plays? Only for leagues that do
+  # not confirm participation -- see BoardLive.Recommendations.Dnp. A
+  # did-not-play refunds rather than loses, but it re-prices the whole entry a
+  # size down, which is not the outcome the EV beside it describes.
+  defp dnp_tag(l) do
+    case Dnp.note(Map.get(l, :league), Map.get(l, :n_books)) do
+      "" -> ""
+      note -> ", #{note}"
+    end
   end
 
   # THE TITLE IS THE PART MOST PUSHES ARE JUDGED BY -- often the only part
