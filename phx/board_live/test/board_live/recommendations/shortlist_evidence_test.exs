@@ -220,6 +220,48 @@ defmodule BoardLive.Recommendations.ShortlistEvidenceTest do
     assert %{single: nil} = Shortlist.build([started])
   end
 
+  # THE HIGHEST-EDGE LEGS ARE OFTEN THE LOCKED ONES late in a slate, and
+  # ParlayBuilder truncates to its top @default_top_k BY EDGE. Rejecting
+  # locked entries after building is therefore too late: if those top legs are
+  # all locked, every candidate is locked, all are discarded, and the greedy
+  # loop stops on round one.
+  #
+  # Measured on a real evening board: 268 unlocked legs across 113 distinct
+  # teams, and the shortlist returned NOTHING.
+  test "locked high-edge legs do not starve the builder of unlocked ones" do
+    # Big edges, all already started -- these sort to the top by edge.
+    locked =
+      for i <- 1..12 do
+        %{
+          player: "Locked #{i}", player_team: "L#{i}", sport: "s", league: "MLB",
+          market: "Hits", pp_line: 0.5, pp_side: "Over", pp_prob_floor: 0.80,
+          line_edge: 0.9, book: "b1", secs_to_game: -300,
+          fair_prob_over: 0.80, fair_prob_under: 0.20
+        }
+      end
+
+    # Smaller edges, but actually bettable.
+    open =
+      for i <- 1..4 do
+        %{
+          player: "Open #{i}", player_team: "O#{i}", sport: "s", league: "MLB",
+          market: "Hits", pp_line: 1.5, pp_side: "Over", pp_prob_floor: 0.70,
+          line_edge: 0.1, book: "b1", secs_to_game: 7200,
+          fair_prob_over: 0.70, fair_prob_under: 0.30
+        }
+      end
+
+    %{plays: plays} = Shortlist.build(locked ++ open)
+
+    refute plays == [],
+           "the builder saw only locked legs and gave up while 4 open ones existed"
+
+    for p <- plays, l <- p.legs do
+      refute String.starts_with?(l.player, "Locked"),
+             "a started game reached the output"
+    end
+  end
+
   test "an empty board still produces a sendable message" do
     {title, body} = Shortlist.to_message(%{plays: [], positive_count: 0, single: nil})
 

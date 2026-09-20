@@ -118,6 +118,53 @@ def capture_batch() -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+BOARD_LIVE_DIR = ROOT / "phx" / "board_live"
+
+
+def capture_elixir_offline() -> dict:
+    """Render the push from board.db, without the running node.
+
+    WHY THIS IS THE DEFAULT. Asking the live node compares the batch against
+    whatever is DEPLOYED, which on this box can be several commits behind --
+    so a diff would keep re-measuring code that was already fixed, and read as
+    "still broken". The offline path runs the CURRENT tree against the same
+    board, which is what "did my change work" actually means.
+
+    Use --live to compare against what is really running, which is the
+    different and also useful question.
+    """
+    r = subprocess.run(
+        ["cmd", "/c", "mix", "board_live.shortlist_preview"],
+        cwd=str(BOARD_LIVE_DIR), capture_output=True, text=True,
+        encoding="utf-8", errors="replace")
+    out = r.stdout or ""
+    if "TITLE:" not in out:
+        print(out[-2000:], file=sys.stderr)
+        print((r.stderr or "")[-2000:], file=sys.stderr)
+        raise SystemExit("offline preview failed")
+
+    title = ""
+    body_lines = []
+    meta = {"props": 0, "plays": 0, "positive": 0}
+    seen_title = False
+    for line in out.splitlines():
+        if line.startswith("pool: "):
+            # "pool: 3684 (prop, book) states from the last 12h, 1 promo leg(s)"
+            meta["props"] = int(line.split()[1])
+        elif line.startswith("plays: "):
+            parts = line.replace("(", " ").replace(")", " ").split()
+            meta["plays"] = int(parts[1])
+            if "+EV:" in line:
+                meta["positive"] = int(line.split("+EV:")[1].split(")")[0].strip())
+        elif line.startswith("TITLE: "):
+            title = line[len("TITLE: "):].strip()
+            seen_title = True
+        elif seen_title:
+            body_lines.append(line)
+
+    return {"title": title, "body": "\n".join(body_lines).strip(), **meta}
+
+
 def capture_elixir() -> dict:
     """Ask the RUNNING node what it would push right now."""
     probe = OUT / "_probe.exs"
@@ -153,6 +200,10 @@ def main() -> int:
     ap.add_argument("--reuse", action="store_true",
                     help="do not re-run the batch; use the last capture")
     ap.add_argument("--elixir-only", action="store_true")
+    ap.add_argument("--live", action="store_true",
+                    help="compare against the RUNNING node instead of the "
+                         "current tree (answers 'what is deployed doing', "
+                         "not 'did my change work')")
     a = ap.parse_args()
 
     OUT.mkdir(parents=True, exist_ok=True)
@@ -166,7 +217,7 @@ def main() -> int:
         else:
             batch = capture_batch()
 
-    elixir = capture_elixir()
+    elixir = capture_elixir() if a.live else capture_elixir_offline()
 
     if batch:
         (OUT / f"batch_{stamp}.txt").write_text(
@@ -178,8 +229,9 @@ def main() -> int:
     if batch:
         print(f"BATCH   {batch['plays']} plays ({batch['positive']} +EV)")
         print(f"        {batch['title']}")
+    where = "live node" if a.live else "current tree, offline"
     print(f"ELIXIR  {elixir['plays']} plays ({elixir['positive']} +EV) "
-          f"from {elixir['props']} props")
+          f"from {elixir['props']} states  [{where}]")
     print(f"        {elixir['title']}")
     print(f"\nwritten to {OUT}")
     return 0

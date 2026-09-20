@@ -129,7 +129,20 @@ defmodule BoardLive.Recommendations.Shortlist do
     # contain it -- which is why batch_pickem's +53% top play had no Elixir
     # counterpart at all. See BoardLive.Recommendations.Flash.
     legs = (matches |> Correlation.best_leg_per_player()) ++ Flash.legs()
-    take_rounds(playable(legs), n, [])
+
+    # DROP LOCKED LEGS BEFORE BUILDING, not after.
+    #
+    # ParlayBuilder truncates to its top @default_top_k legs BY EDGE, so
+    # rejecting locked entries afterwards is far too late: if those twelve
+    # happen to be locked, every candidate it produces is locked, all of them
+    # are thrown away, and the greedy loop stops on the first round.
+    #
+    # Measured on a real evening board: 268 unlocked legs across 113 distinct
+    # teams, and the shortlist returned NOTHING -- because the highest-edge
+    # legs were all from games already underway, which is exactly what you
+    # would expect late in a slate. Same shape as the single's filter-then-
+    # select bug, in the half that was not fixed with it.
+    take_rounds(legs |> playable() |> Enum.reject(&leg_locked?/1), n, [])
   end
 
   defp take_rounds(_legs, 0, acc), do: Enum.reverse(acc)

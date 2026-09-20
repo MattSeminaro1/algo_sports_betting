@@ -83,6 +83,20 @@ defmodule Mix.Tasks.BoardLive.ShortlistPreview do
       )
     end)
 
+    # WHERE LEGS ARE LOST, stage by stage. "0 plays" has several very
+    # different causes -- no team to join on, every game started, nothing
+    # clearing breakeven -- and they are indistinguishable from the output
+    # alone. Each was a real dead end while building this.
+    teamed = Enum.count(matches, &(Map.get(&1, :player_team) not in [nil, ""]))
+    legs = BoardLive.Correlation.best_leg_per_player(matches)
+    unlocked = Enum.count(legs, &((Map.get(&1, :secs_to_game) || 1) > 0))
+    teams = legs |> Enum.map(& &1.team) |> Enum.uniq() |> length()
+
+    Mix.shell().info(
+      "  states with a team: #{teamed}/#{length(matches)}" <>
+        " -> #{length(legs)} legs (#{unlocked} unlocked, #{teams} distinct teams)"
+    )
+
     shortlist = Shortlist.build(matches)
     {title, body} = Shortlist.to_message(shortlist)
 
