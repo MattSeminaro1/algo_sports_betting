@@ -29,11 +29,9 @@ defmodule Mix.Tasks.BoardLive.ShortlistPreview do
   TWO HONEST APPROXIMATIONS, because the archive does not carry every field
   the live path has:
 
-    * `pp_prob_floor` is not stored, so the probability falls back to
-      `max(fair_prob, 1 - fair_prob)` -- exactly what
-      BoardLive.Correlation.legacy_prob/1 does for a match that predates the
-      field. On a leg whose PrizePicks line is displaced from the book's, the
-      live number is a tighter floor than this one.
+    * `pp_prob_floor` is not stored, so it is RECONSTRUCTED from `fair_prob`
+      and `pp_side` -- see prob_floor/2, which explains why the obvious
+      fallback is wrong.
     * `player_team` is not in `line_moves`, so it is joined from `board`.
       A prop whose board row has aged out gets no team and is dropped by
       best_leg_per_player, the same as any other unteamed leg.
@@ -151,6 +149,7 @@ defmodule Mix.Tasks.BoardLive.ShortlistPreview do
       nil
     else
       under = 1.0 - over
+      floor = prob_floor(over, r.pp_side)
 
       %{
         projection_id: r.projection_id,
@@ -171,6 +170,7 @@ defmodule Mix.Tasks.BoardLive.ShortlistPreview do
         under_american: r.under_american,
         fair_prob_over: over,
         fair_prob_under: under,
+        pp_prob_floor: floor,
         line_edge: r.edge || 0.0,
         pp_side: r.pp_side,
         pp_flash: not is_nil(r.flash_line),
@@ -182,6 +182,31 @@ defmodule Mix.Tasks.BoardLive.ShortlistPreview do
       }
     end
   end
+
+  @doc false
+  # THE PROBABILITY OF THE SIDE BEING BET, floored -- not the larger of the
+  # two numbers, which is a different question with the same shape.
+  #
+  # `fair_prob` in line_moves is P(over the BOOK's line). The obvious
+  # reconstruction, max(p, 1 - p), silently answers for whichever side happens
+  # to be likelier at the book's number, and that is frequently the opposite
+  # side from the one being recommended:
+  #
+  #     Adam Trautman  PP Over 0.5  book 1.5  fair_prob 0.3462
+  #       floor for "over 0.5" is P(over 1.5) = 0.3462
+  #       max(p, 1-p) gives 0.6538, which is P(UNDER 1.5)
+  #
+  # P(under 1.5) says nothing whatever about P(over 0.5). Used as the leg
+  # probability it nearly doubled it, and six such legs multiplied into a
+  # 6-leg reported at +178% EV -- a number produced entirely by this mistake.
+  # The live path is unaffected: BoardLive.Matcher computes pp_prob_floor
+  # properly and stores it on the match.
+  #
+  # Monotonicity gives the right answer per side, for a PrizePicks line softer
+  # than the book's: P(over a LOWER line) >= P(over the book's), and
+  # P(under a HIGHER line) >= P(under the book's).
+  def prob_floor(over, "Under"), do: 1.0 - over
+  def prob_floor(over, _over_or_nil), do: over
 
   defp secs_to_game(nil), do: nil
 
