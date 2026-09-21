@@ -2554,3 +2554,331 @@ class TestTheTwentiethOfSeptemberAudit:
             "VAL", "UFC", "FIBA", "DARTS", "PGA", "MLBLIVE", "TT",
             "EUROGOLF", "RL", "DOTA2", "AFL", "R6", "BANANA BALL",
             "HANDBALL"}
+
+
+class TestNFLPeriodCountStatsAddedOnTheTwentyFirst:
+    """Quarters with 5+ Rush Yards (37 rows) and Halves with 100+ Pass Yards
+    (30), the fourth and fifth count-of-qualifying-periods stats in two days.
+
+    TestNFLPeriodCountStatsAddedOnTheTwentieth pins the first three. These two
+    are the rush and pass siblings of them and are rejected on the same three
+    rules, so what this class adds is the part that is NEW on 2026-09-21: the
+    rush and pass milestone ladders are now bigger than the receiving one that
+    tempted the original rejection -- player_rushing_yards_milestones_25_or_
+    more at 23,371 snapshots on three consensus books, the _10_or_more rung at
+    25,926 on four, player_passing_yards_milestones_150_or_more at 8,572 on
+    five -- and "25+ rushing yards" is exactly the board's threshold in
+    exactly the board's wording. They are still one-sided N-or-more props with
+    no under to devig, and none of them normalises.
+
+    The objection that survives a better market is arithmetic. 4 rushing yards
+    in each of four quarters is 16 rush yards and ZERO qualifying quarters,
+    while 5 and 0 and 0 and 0 is fewer yards and ONE; 99 passing yards in each
+    half is 198 pass yards and ZERO qualifying halves, while 100 and 0 is
+    fewer yards and ONE. The count and the yardage move in opposite
+    directions, so no yardage line is this event however it is priced.
+    """
+
+    @pytest.mark.parametrize("stat", [
+        "Quarters with 5+ Rush Yards", "Halves with 100+ Pass Yards"])
+    def test_each_is_an_explicit_none(self, stat):
+        assert stat.lower() in NFL_MAP
+        assert map_stat_for("NFL", stat) is None
+
+    @pytest.mark.parametrize("stat", [
+        "Quarters with 5+ Rush Yards", "Halves with 100+ Pass Yards"])
+    def test_neither_borrowed_the_full_game_yardage_key(self, stat):
+        """The mapping that would have looked right. player_rush_yds and
+        player_pass_yds are canonical, on nine consensus books each, and
+        already mapped to the stats they actually mean."""
+        assert map_stat_for("NFL", stat) != "player_rush_yds"
+        assert map_stat_for("NFL", stat) != "player_pass_yds"
+
+    def test_the_yardage_stats_they_resemble_are_still_mapped(self):
+        assert map_stat_for("NFL", "Rush Yards") == "player_rush_yds"
+        assert map_stat_for("NFL", "Pass Yards") == "player_pass_yds"
+
+    def test_all_five_period_count_stats_share_one_rejection(self):
+        """The family, pinned together so a sixth arrival is decided by
+        precedent rather than re-argued from the market list."""
+        for stat in ("Halves with 25+ Receiving Yards",
+                     "Halves with 25+ Rush Yards",
+                     "Quarters with 5+ Receiving Yards",
+                     "Quarters with 5+ Rush Yards",
+                     "Halves with 100+ Pass Yards"):
+            assert stat.lower() in NFL_MAP
+            assert map_stat_for("NFL", stat) is None
+
+    def test_no_milestone_or_period_key_reached_any_map(self):
+        """Rules 2 and 7 as one mechanical guard across every league, so a
+        ladder rung or a 1H/1Q spelling cannot be mapped by any future audit
+        however closely its name matches a board stat."""
+        for league in LEAGUES:
+            for market in LEAGUES[league]["stat_map"].values():
+                if market is None:
+                    continue
+                assert "milestone" not in market
+                assert "_1h_" not in market and "_1q_" not in market
+                assert not market.endswith("_alt")
+
+
+class TestNFLPlayerPointsWentBackToBeingAGameTotal:
+    """The standing NFL trap changed disguise a second time on 2026-09-21.
+
+    TestNFLPlayerPointsIsNotAPlayerProp pins the 2026-09-03 packet, where
+    americanfootball_nfl's player_points was "Total Points Range", a banded
+    game total. TestNFLPlayerPointsIsBovadaFantasyPointsNow pins 2026-09-18,
+    where it had become bovada's "Fantasy Points". Today it is labelled "Total
+    Points Range" again (583 snapshots, bovada and underdog), so the key has
+    been a game total, then a fantasy market, then a game total again in
+    nineteen days, on one consensus book throughout.
+
+    That is the argument for rejecting it on the KEY and not on the label,
+    which is what these assertions do. An audit that reads the label on the
+    morning it runs would have refused this market for three different reasons
+    in three weeks and could equally well have accepted it on a fourth.
+    """
+
+    def test_it_still_passes_every_mechanical_check(self):
+        assert normalize_market("player_points", 12.5) == "player_points"
+
+    def test_the_labels_it_has_worn_are_all_unreachable_keys(self):
+        """Neither spelling of the game total normalises, so the label's own
+        key could never have been named from league_markets.py either."""
+        assert normalize_market("player_total_points", 45.5) is None
+        assert normalize_market("player_game_props", 45.5) is None
+
+    def test_no_football_stat_maps_to_it_whatever_it_is_called_today(self):
+        assert "player_points" not in NFL_MAP.values()
+        assert "player_points" not in CFB_MAP.values()
+        assert "player_points" not in markets_for("NFL")
+        assert "player_points" not in markets_for("CFB")
+
+    @pytest.mark.parametrize("league", ["NFL", "CFB"])
+    def test_fantasy_score_stays_none_in_both_football_leagues(self, league):
+        assert map_stat_for(league, "Fantasy Score") is None
+
+    def test_basketball_still_maps_it_because_there_it_is_the_right_event(self):
+        assert map_stat_for("WNBA", "Points") == "player_points"
+        assert map_stat_for("NBA", "Points") == "player_points"
+
+
+class TestTheEmptyNCAAFSlateWasASlate:
+    """2026-09-20 declined to unmap CFB's six working keys off one empty
+    listing. 2026-09-21 is the check on that call, and it was right.
+
+    americanfootball_ncaaf returned three game-level markets on Saturday
+    morning and EIGHTY on Sunday, with the player props back on a consensus
+    book: player_reception_yds at 441 snapshots on bet365, player_pass_yds and
+    player_rush_yds at 104 each, player_pass_tds at 35. Unmapping on the
+    Saturday reading would have cost 4,447 priced rows and been reversed a day
+    later.
+
+    The two CFB changes that are real today are both absences, and neither is
+    a new mapping: player_rush_attempts and player_pass_attempts -- canonical,
+    prizepicks/underdog-only, rejected on rule 5 since 2026-09-18 -- are gone
+    from a listing that runs down to ONE snapshot, so that is absence rather
+    than a volume cut.
+    """
+
+    def test_the_six_cfb_mappings_that_were_kept_are_unchanged(self):
+        assert markets_for("CFB") == [
+            "player_kicking_points", "player_pass_completions",
+            "player_pass_tds", "player_pass_yds", "player_reception_yds",
+            "player_receptions", "player_rush_yds"]
+
+    @pytest.mark.parametrize("stat,market", [
+        ("Receiving Yards", "player_reception_yds"),
+        ("Pass Yards", "player_pass_yds"),
+        ("Rush Yards", "player_rush_yds"),
+        ("Pass TDs", "player_pass_tds")])
+    def test_the_four_keys_quoting_again_today_still_map(self, stat, market):
+        assert map_stat_for("CFB", stat) == market
+
+    @pytest.mark.parametrize("stat", ["Rush Attempts", "Pass Attempts"])
+    def test_the_attempt_stats_stay_rejected_now_on_absence_too(self, stat):
+        """They were rejected on the books while the canonical keys were
+        there at 1,112 and 720 snapshots. The keys are not in today's listing
+        at all, so nothing about the rejection loosens."""
+        assert stat.lower() in CFB_MAP
+        assert map_stat_for("CFB", stat) is None
+
+    def test_no_cfb_stat_borrowed_an_nfl_key(self):
+        """Rule 4, mechanically: every CFB value must be a key the NCAAF
+        packet could support, and in particular not the NFL-only
+        player_rush_reception_yds that "Rush+Rec Yds" maps to one league
+        over."""
+        assert map_stat_for("NFL", "Rush+Rec Yds") == "player_rush_reception_yds"
+        assert map_stat_for("CFB", "Rush+Rec Yds") is None
+        assert "player_rush_reception_yds" not in CFB_MAP.values()
+
+
+class TestTheTwentyFirstOfSeptemberAudit:
+    """2026-09-21: zero new mappings, two new stat rejections, five leagues
+    re-probed, no league moved pile.
+
+    A rejection-only audit, so it owes the full guarantee: every request list
+    byte-identical, no working mapping lost, and every stat the packet calls
+    unmapped on the record as an explicit None.
+
+    Why zero. Running every market in the packet through normalize_market and
+    intersecting the books with CONSENSUS_BOOKS leaves exactly two canonical
+    markets that no map already points at and that any consensus book quotes:
+    americanfootball_nfl's player_points (bovada, "Total Points Range") and
+    table_tennis's player_points (bovada, "Odd/Even Total Points"). Both are
+    long-standing documented traps, refused on shape. Everything else that
+    normalises is already mapped; everything else with books -- the longest-
+    reception and longest-rush lines at eight and seven consensus books, the
+    rushing/passing attempt and interception markets at eight and nine --
+    normalises to nothing, so index_props drops it before any key written in
+    league_markets.py could name it. Those need aliases in parlayapi.py, which
+    this job may not edit.
+    """
+
+    def test_the_two_survivors_of_that_sweep_are_refused_on_the_key(self):
+        """Both are the same canonical key, player_points, reached from two
+        sports that must not have it -- football and table tennis. It is not
+        a banned key: basketball and the NHL map it because there it is the
+        right event, and that is exactly why the refusal has to be written
+        per-league rather than as a blanket ban on the name."""
+        assert normalize_market("player_points", 12.5) == "player_points"
+        assert map_stat_for("NBA", "Points") == "player_points"
+        assert map_stat_for("NHL", "Points") == "player_points"
+        assert "player_points" not in NFL_MAP.values()
+        assert "player_points" not in CFB_MAP.values()
+        assert "TT" in NO_BOOK_REFERENCE and "TENNIS" in NO_BOOK_REFERENCE
+
+    def test_the_markets_blocked_on_an_alias_are_still_unnameable(self):
+        """The biggest gaps on the NFL board are reachability, not judgement:
+        1,008 Longest Reception rows against a market on eight consensus
+        books. Naming the feed key here would be rule 3's silent zero, so the
+        guard is that normalize_market does not know any of them."""
+        for feed_key in ("player_longest_reception", "player_longest_rush",
+                         "player_rushing_receiving_yards",
+                         "player_passing_tds", "player_rushing_attempts",
+                         "player_passing_attempts", "player_interceptions"):
+            assert normalize_market(feed_key, 50.5) is None
+            for league in LEAGUES:
+                assert feed_key not in LEAGUES[league]["stat_map"].values()
+
+    def test_no_request_list_moved_at_all(self):
+        assert markets_for("CFB") == [
+            "player_kicking_points", "player_pass_completions",
+            "player_pass_tds", "player_pass_yds", "player_reception_yds",
+            "player_receptions", "player_rush_yds"]
+        assert markets_for("NFL") == [
+            "player_kicking_points", "player_pass_attempts",
+            "player_pass_completions", "player_pass_interceptions",
+            "player_pass_tds", "player_pass_yds", "player_reception_yds",
+            "player_receptions", "player_rush_attempts",
+            "player_rush_reception_yds", "player_rush_yds", "player_sacks"]
+        assert markets_for("MLB") == sorted({m for m in MLB_MAP.values() if m})
+        assert markets_for("WORLD CUP") == [
+            "player_assists", "player_shots", "player_shots_on_target"]
+        assert markets_for("NHL") == [
+            "player_assists", "player_blocked_shots", "player_goals",
+            "player_points", "player_shots_on_goal", "player_total_saves"]
+
+    def test_no_league_moved_between_the_two_piles(self):
+        assert not (set(LEAGUES) & set(NO_BOOK_REFERENCE))
+        assert set(LEAGUES) == {"MLB", "WNBA", "WORLD CUP", "NFL", "NBA",
+                                "NHL", "CFB"}
+
+    def test_no_league_was_added_or_removed_from_the_unpriceable_pile(self):
+        assert set(NO_BOOK_REFERENCE) == {
+            "TENNIS", "EPL", "LA LIGA", "SOCCER", "KBO", "NPB", "CS2", "LOL",
+            "VAL", "UFC", "FIBA", "DARTS", "PGA", "MLBLIVE", "TT",
+            "EUROGOLF", "RL", "DOTA2", "AFL", "R6", "BANANA BALL",
+            "HANDBALL"}
+
+    def test_the_working_mappings_all_survived(self):
+        for league, stat, market in [
+            ("NFL", "Receiving Yards", "player_reception_yds"),
+            ("NFL", "Rush Yards", "player_rush_yds"),
+            ("NFL", "Pass Yards", "player_pass_yds"),
+            ("NFL", "Receptions", "player_receptions"),
+            ("NFL", "Kicking Points", "player_kicking_points"),
+            ("NFL", "Rush+Rec Yds", "player_rush_reception_yds"),
+            ("NFL", "Sacks", "player_sacks"),
+            ("NFL", "Pass TDs", "player_pass_tds"),
+            ("CFB", "Receiving Yards", "player_reception_yds"),
+            ("CFB", "Rush Yards", "player_rush_yds"),
+            ("CFB", "Pass Yards", "player_pass_yds"),
+            ("CFB", "Receptions", "player_receptions"),
+            ("CFB", "Pass Completions", "player_pass_completions"),
+            ("CFB", "Kicking Points", "player_kicking_points"),
+            ("MLB", "Hits", "batter_hits"),
+            ("MLB", "Total Bases", "batter_total_bases"),
+            ("WNBA", "Points", "player_points"),
+            ("WNBA", "Pts+Rebs+Asts", "player_points_rebounds_assists"),
+        ]:
+            assert map_stat_for(league, stat) == market
+
+    @pytest.mark.parametrize("league,stat", [
+        ("NFL", "Longest Reception"), ("NFL", "Tackles+Ast"),
+        ("NFL", "Fantasy Score"), ("NFL", "Anytime TDs"),
+        ("NFL", "Longest Rush"), ("NFL", "Pass+Rush Yds"),
+        ("NFL", "Longest Completion"), ("NFL", "Rec Targets"),
+        ("NFL", "FG Made"), ("NFL", "Player Touchdowns (Combo)"),
+        ("NFL", "Yards on First Reception"), ("NFL", "Rush TDs"),
+        ("NFL", "Halves with 25+ Rush Yards"),
+        ("NFL", "Quarters with 5+ Rush Yards"),
+        ("NFL", "Halves with 25+ Receiving Yards"), ("NFL", "Rec TDs"),
+        ("NFL", "Yards on First Rush Attempt"),
+        ("NFL", "Rush Yards in First 5 Attempts"),
+        ("NFL", "Halves with 100+ Pass Yards"),
+        ("NFL", "Quarters with 5+ Receiving Yards"),
+        ("CFB", "Anytime TDs"), ("CFB", "Rec TDs"),
+        ("CFB", "Longest Reception"), ("CFB", "Rush Attempts"),
+        ("CFB", "Pass Attempts"), ("CFB", "Rush TDs"),
+        ("CFB", "Pass+Rush Yds"), ("CFB", "Longest Rush"),
+        ("CFB", "Fantasy Score"), ("CFB", "Rush+Rec Yds"), ("CFB", "INT"),
+        ("CFB", "Longest Completion"), ("CFB", "FG Made"),
+        ("CFB", "PAT Made"),
+        ("MLB", "Hitter Fantasy Score"), ("MLB", "Balls Counted"),
+        ("MLB", "Strikes Counted"), ("MLB", "Pitches Seen"),
+        ("MLB", "Plate Appearances"), ("MLB", "Pitcher Fantasy Score"),
+        ("MLB", "Pitches Thrown"),
+    ])
+    def test_every_unmapped_stat_in_todays_packet_is_an_explicit_none(
+            self, league, stat):
+        """All 41 stats the 2026-09-21 packet lists as unmapped across the
+        three configured leagues it covers -- 20 NFL, 14 CFB, 7 MLB. None is
+        silently absent from its map; each is a recorded rejection."""
+        assert stat.lower() in LEAGUES[league]["stat_map"], (
+            f"{league} {stat!r} is unmapped on the board and absent from the "
+            f"map -- rejected stats must be explicit Nones")
+        assert map_stat_for(league, stat) is None
+
+    @pytest.mark.parametrize("league", ["SOCCER", "EPL", "TENNIS", "CS2",
+                                        "LA LIGA"])
+    def test_the_leagues_in_todays_packet_carry_todays_date(self, league):
+        why = NO_BOOK_REFERENCE[league]
+        assert "2026-09-21" in why, f"{league} reason was not re-probed"
+        assert "consensus" in why.lower()
+
+    @pytest.mark.parametrize("league", [
+        "UFC", "KBO", "NPB", "LOL", "VAL", "MLBLIVE", "DARTS", "FIBA", "TT",
+        "PGA", "EUROGOLF", "RL", "DOTA2", "AFL", "R6", "BANANA BALL",
+        "HANDBALL"])
+    def test_leagues_absent_from_todays_packet_are_not_restamped(self, league):
+        """No board rows today, so no candidate sports, so nothing about them
+        was checked. A stale date is information; a false one is not."""
+        why = NO_BOOK_REFERENCE[league]
+        assert why
+        assert "2026-09-21" not in why
+
+    def test_yesterdays_dates_were_appended_to_and_not_overwritten(self):
+        for league in ("SOCCER", "EPL", "TENNIS", "CS2", "LA LIGA"):
+            why = NO_BOOK_REFERENCE[league]
+            assert "2026-09-20" in why and "2026-09-21" in why
+
+    @pytest.mark.parametrize("league", ["EPL", "LA LIGA"])
+    def test_the_two_leagues_that_lost_their_player_markets_say_so(self, league):
+        """Both went from a handful of sleeper/novig player props to none at
+        all while keeping a moneyline on real books. The reason has to record
+        which of the two zeros it is, because only one of them could ever be
+        fixed by an alias."""
+        why = NO_BOOK_REFERENCE[league]
+        assert "2026-09-21" in why
+        assert "moneyline" in why.lower()
