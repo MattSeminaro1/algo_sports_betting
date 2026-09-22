@@ -19,6 +19,7 @@ defmodule BoardLive.ParlayBuilder do
   """
 
   alias BoardLive.{Consensus, Correlation, Payouts}
+  alias BoardLive.Recommendations.Correlations
 
   @default_sizes 2..6
   @default_top_k 12
@@ -64,7 +65,14 @@ defmodule BoardLive.ParlayBuilder do
     size = length(legs)
     # INDEPENDENCE ASSUMED, same as BoardLive.Correlation -- each leg's own
     # devigged fair probability, multiplied, not a measured joint rate.
-    joint = legs |> Enum.map(& &1.prob) |> Enum.reduce(1.0, &*/2)
+    # MEASURED, NOT ASSUMED. Independence is right for legs in different
+    # games and wrong for teammates; BoardLive.Recommendations.Correlations
+    # carries the lift measured from the graded archive and returns 1.0 for
+    # anything it cannot prove shares a game. `independent` is kept alongside
+    # so both numbers can be shown -- displaying only the boosted one hides
+    # the assumption behind it.
+    corr = Correlations.joint(legs)
+    joint = corr.joint
     multiplier = Payouts.power_multiplier(size)
     breakeven = Payouts.breakeven_prob(size)
 
@@ -81,7 +89,10 @@ defmodule BoardLive.ParlayBuilder do
       size: size,
       legs: legs,
       teams: legs |> Enum.map(& &1.team) |> Enum.uniq() |> Enum.sort(),
-      joint_prob_independent: Float.round(joint, 4),
+      joint_prob_independent: Float.round(corr.independent, 4),
+      joint_prob: Float.round(joint, 4),
+      correlation_boost: corr.boost,
+      correlated_pairs: corr.pairs,
       multiplier: multiplier,
       breakeven_prob: breakeven && Float.round(breakeven, 4),
       ev: ev,

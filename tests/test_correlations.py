@@ -47,9 +47,41 @@ class TestRelationship:
         assert C.relationship({"player": "A", "team": "CHC"},
                               {"player": "B", "team": "CHC"}) == "same_team"
 
-    def test_opponents(self):
+    def test_opponents_require_the_SAME_game(self):
+        """"opponent" is a same-game relationship, because that is the only
+        kind that was measured: _pairs_sql joins ON b.game_id = a.game_id.
+
+        This asserted "opponent" for any two different teams, which is how a
+        same-game lift came to be applied to legs in different games. On a
+        three-leg spread -- built by _pick_spread to be "uncorrelated by
+        construction" -- that took the joint from 0.216 to 0.267 and the
+        reported EV from +29.6% to +60.3%."""
+        assert C.relationship(
+            {"player": "A", "team": "CHC", "game_id": "g1"},
+            {"player": "B", "team": "MIA", "game_id": "g1"}) == "opponent"
+
+    def test_different_games_are_independent(self):
+        assert C.relationship(
+            {"player": "A", "team": "CHC", "game_id": "g1"},
+            {"player": "B", "team": "MIA", "game_id": "g2"}) == C.INDEPENDENT
+
+    def test_an_unknowable_game_is_independent_not_opponent(self):
+        """board.game_id is populated for MLB only -- 2,086 of 54,033 rows --
+        so for most leagues the question cannot be asked. The honest answer is
+        independence, which is also the side of the error that does not
+        inflate an entry's own EV."""
         assert C.relationship({"player": "A", "team": "CHC"},
-                              {"player": "B", "team": "MIA"}) == "opponent"
+                              {"player": "B", "team": "MIA"}) == C.INDEPENDENT
+
+    def test_an_uncorrelated_spread_gets_no_boost(self):
+        legs = [{"player": p, "player_id": p, "team": t,
+                 "stat": "Hits", "tier": "standard", "prob": 0.60}
+                for p, t in (("A", "T1"), ("B", "T2"), ("C", "T3"))]
+        j = C.joint(legs)
+
+        assert j["boost"] == 1.0
+        assert j["pairs"] == []
+        assert abs(j["joint"] - j["independent"]) < 1e-9
 
 
 class TestLift:

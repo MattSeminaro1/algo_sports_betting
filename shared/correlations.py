@@ -612,14 +612,46 @@ def _pair_tier(a: dict, b: dict) -> str:
 MAX_LIFT_BOOST = 1.35
 
 
+# Returned when two legs cannot be shown to share a game. Not a measured
+# relationship -- there is no cross-game row in the table, because there is
+# nothing to measure: different games ARE independent.
+INDEPENDENT = "independent"
+
+
 def relationship(a: dict, b: dict) -> str:
+    """How two legs of one entry relate, for pricing their joint.
+
+    "opponent" MEANS OPPOSING SIDES OF ONE GAME, and only that. Every measured
+    pair comes from the self-join in _pairs_sql, which carries
+    `ON b.game_id = a.game_id` -- so the 1.07 sitting in that row is a
+    same-game number.
+
+    This used to return "opponent" for ANY pair that was not same-player or
+    same-team, including two players in different games. joint() then applied
+    a same-game lift to legs that are genuinely independent, and the error
+    compounds per pair. Measured on a three-leg spread -- which
+    batch_pickem/recommendations.py's _pick_spread builds to be "uncorrelated
+    by construction" -- the joint went 0.216 -> 0.267 and the reported EV
+    +29.6% -> +60.3%. An entry builder that overstates its own joint is
+    talking itself into a bet, which is the failure this module's own
+    docstring names.
+
+    So a pair is only "opponent" when both legs carry a game_id and it is the
+    SAME one. board.game_id is populated for MLB only (2,086 of 54,033 rows),
+    so for every other league this answers INDEPENDENT -- which is the honest
+    answer when the question cannot be asked, and the safe side of the error.
+    """
     if a.get("player_id") and a.get("player_id") == b.get("player_id"):
         return "same_player"
     if a.get("player") and a.get("player") == b.get("player"):
         return "same_player"
     if a.get("team") and a.get("team") == b.get("team"):
         return "same_team"
-    return "opponent"
+
+    ga, gb = a.get("game_id"), b.get("game_id")
+    if ga and gb and ga == gb:
+        return "opponent"
+    return INDEPENDENT
 
 
 def stats(tier: str = "standard") -> dict:

@@ -36,6 +36,8 @@ defmodule BoardLive.Application do
         # Measures what the app ACTUALLY quoted, from `entries`. Read-only,
         # degrades to the published table when unmeasured.
         BoardLive.Recommendations.Quotes,
+        # Measured pair lift from the graded archive, read-only.
+        BoardLive.Recommendations.Correlations,
         BoardLive.Matcher
       ] ++
         parlay_stream_children() ++
