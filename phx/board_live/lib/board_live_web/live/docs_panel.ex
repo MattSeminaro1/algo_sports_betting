@@ -1012,6 +1012,29 @@ defmodule BoardLiveWeb.DocsPanel do
         never the number you check.
       </p>
       <p>
+        <strong>Two checks need no second book, and 55% of props have only
+        one.</strong> Both were found on 2026-09-22 by diffing this against
+        batch_pickem. First, a quote's own two prices must form a market:
+        implied(over) + implied(under) has to land in 1.00-1.25. Across
+        19,302 quotes in one 12h window every traditional book sat at
+        1.07-1.12 (p90 1.08), while the peer-to-peer exchanges
+        <code>novig</code> and <code>prophetx</code> put 41-45% of their
+        quotes above 1.25 -- a resting order nobody has taken is not a price.
+        novig had Shakira Austin Points 17.5 at over -111 / under -2122
+        (overround 1.481); devig divides that margin out proportionally, so
+        the coin-flip over became 0.355 and the UNDER became a 38.8% edge
+        that was this app's top recommendation that day. Second, a book line
+        of 0.5 against a board line of 2.5 or more is the book's
+        TO-RECORD-ONE market, not a rung on the same ladder -- 238 such rows
+        in the same window (144 NFL receiving yards, 84 MLB pitcher
+        strikeouts), including Jakobi Meyers Receiving Yards 36.5 matched to
+        draftkings 0.5 for an edge of 72.0. Ordinary displacement is left
+        alone: a book at 5.5 against a PrizePicks 4.5 is a genuinely softer
+        line, and pricing that gap is the point. The two together drop 23% of
+        quotes but leave only 1% of props with no book at all; rejected books
+        are named in the leg rather than disappearing.
+      </p>
+      <p>
         <strong>A push will now say there is nothing worth sending.</strong>
         It previously led with "Best play: -15.5% EV" and a 47.4% single,
         because it ranked what was available and sent the top regardless of

@@ -68,8 +68,11 @@ defmodule BoardLive.ConsensusTest do
   # WITH TWO BOOKS THERE IS NO MIDDLE. The midpoint of a disagreement says
   # nothing about which side is right, so rejecting on it would be picking a
   # winner by coin flip and calling it consensus.
+  # 4.5 rather than 0.5: a 0.5 book line against a 6.0 board line is now
+  # dropped by same_question?/1 as a different market, which would leave one
+  # book and prove nothing about the two-book rule this test is for.
   test "two disagreeing books reject nothing, and are not HIGH" do
-    leg = Consensus.consensus([quote_("a", 0.5), quote_("b", 6.5)])
+    leg = Consensus.consensus([quote_("a", 4.5), quote_("b", 6.5)])
 
     assert leg.rejected_books == []
     assert leg.n_books == 2
@@ -164,5 +167,109 @@ defmodule BoardLive.ConsensusTest do
   test "median handles both parities" do
     assert Consensus.median([3.0, 1.0, 2.0]) == 2.0
     assert Consensus.median([1.0, 2.0, 3.0, 4.0]) == 2.5
+  end
+
+  # WHAT ONE QUOTE CAN BE CAUGHT BY ON ITS OWN.
+  #
+  # 55% of props have exactly one book, so "compare it to the others" is not
+  # available for most of the board. These two tests are the checks that need
+  # no second opinion, both found on 2026-09-22 by diffing this module's
+  # output against batch_pickem's.
+  describe "coherent?/1 -- a quote's own two prices must form a market" do
+    # THE REAL ROW. novig, Shakira Austin Points 17.5, live board
+    # 2026-09-22: over -111 (a coin flip) beside under -2122 (an empty side
+    # of an exchange order book). Overround 1.481.
+    #
+    # Devigging divides that margin out proportionally, blaming both sides
+    # for one side's emptiness: the -111 over becomes 0.355, so the UNDER
+    # becomes a 38.8% edge. It was the app's top recommendation that day.
+    test "an exchange quote with an empty side is not a price" do
+      refute Consensus.coherent?(%{over_american: -111, under_american: -2122})
+    end
+
+    test "ordinary book vig passes" do
+      for {o, u} <- [{-110, -110}, {-115, -105}, {120, -145}, {-102, -127}] do
+        assert Consensus.coherent?(%{over_american: o, under_american: u}),
+               "#{o}/#{u} is a normal two-sided price and must survive"
+      end
+    end
+
+    # The threshold is a data-quality floor, not a verdict on a venue: an
+    # exchange quoting both sides tightly is as good as any book's.
+    test "a tight exchange quote is kept" do
+      assert Consensus.coherent?(%{over_american: -105, under_american: -108})
+    end
+
+    # Below 1.0 the book is offering both sides at a loss to itself. That is
+    # a stale side, not a gift.
+    test "an impossible overround is rejected too" do
+      refute Consensus.coherent?(%{over_american: 110, under_american: 110})
+    end
+
+    # ABSENCE OF EVIDENCE IS NOT EVIDENCE OF A BAD QUOTE -- the same rule
+    # the missing book_line already follows. Dropping these would empty the
+    # push for every one-sided match.
+    test "a quote missing a price is unmeasured, not incoherent" do
+      assert Consensus.coherent?(%{over_american: -110, under_american: nil})
+      assert Consensus.coherent?(%{})
+    end
+
+    test "an incoherent lone quote yields no leg at all" do
+      q =
+        quote_("novig", 17.5)
+        |> Map.merge(%{pp_line: 17.5, over_american: -111, under_american: -2122})
+
+      assert Consensus.consensus([q]) == nil
+    end
+
+    # The promotion is the damage. Two empty order books are not agreement,
+    # and counting them would carry the prop from LOW to MED and lift its
+    # trust weight from 0.45 to 0.72.
+    test "two incoherent quotes do not corroborate each other" do
+      bad = fn book ->
+        quote_(book, 17.5)
+        |> Map.merge(%{pp_line: 17.5, over_american: -111, under_american: -2122})
+      end
+
+      good =
+        quote_("draftkings", 17.5)
+        |> Map.merge(%{pp_line: 17.5, over_american: -110, under_american: -110})
+
+      leg = Consensus.consensus([bad.("novig"), bad.("prophetx"), good])
+
+      assert leg.n_books == 1
+      assert leg.confidence == "LOW"
+      assert "novig" in leg.rejected_books
+      assert "prophetx" in leg.rejected_books
+    end
+  end
+
+  describe "same_question?/1 -- a 0.5 line is a different market" do
+    # "Over 0.5 receiving yards" is the book's TO-RECORD-A-RECEPTION market.
+    # Against a PrizePicks 36.5 it reads as 36 yards of softness, and was the
+    # largest fake edge on the board: 238 such rows in one 12h window.
+    test "the book's yes/no rung is not the board's line" do
+      refute Consensus.same_question?(%{book_line: 0.5, pp_line: 36.5})
+      refute Consensus.same_question?(%{book_line: 0.5, pp_line: 6.0})
+      refute Consensus.same_question?(%{book_line: 0.5, pp_line: 2.5})
+    end
+
+    # DISPLACEMENT IN GENERAL IS THE POINT OF THE APP, not a defect. A book
+    # at 5.5 against a PrizePicks 4.5 is a genuinely softer line.
+    test "an ordinary displaced line is still a real comparison" do
+      assert Consensus.same_question?(%{book_line: 5.5, pp_line: 4.5})
+      assert Consensus.same_question?(%{book_line: 0.5, pp_line: 0.5})
+      assert Consensus.same_question?(%{book_line: 0.5, pp_line: 1.5})
+      assert Consensus.same_question?(%{book_line: 1.5, pp_line: 36.5})
+    end
+
+    test "an unknown line cannot be judged" do
+      assert Consensus.same_question?(%{book_line: nil, pp_line: 36.5})
+      assert Consensus.same_question?(%{book_line: 0.5, pp_line: nil})
+    end
+
+    test "the boundary is where an alternate line stops explaining the gap" do
+      assert Consensus.yes_no_min_board_line() == 2.5
+    end
   end
 end

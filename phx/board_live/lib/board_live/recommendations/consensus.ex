@@ -42,12 +42,17 @@ defmodule BoardLive.Consensus do
   three books six cents apart are different situations, and only the first
   deserves HIGH.
 
-  WHAT THIS CANNOT DO. With one book there is nothing to compare against, so
-  a corrupt lone quote passes through -- it is marked LOW and de-rated, but
-  it cannot be detected here. On the live board 574 of 1,044 props (55%)
-  have exactly one book, so this is the common case, not an edge case.
-  Detecting those needs the line's own history (`line_moves`), which is a
-  different mechanism than cross-book agreement.
+  A LONE QUOTE CAN STILL BE CAUGHT, just not by comparing it to other books.
+  Two tests need only the quote itself, and both were found live on
+  2026-09-22 by diffing this against batch_pickem:
+
+    * ITS OWN TWO PRICES MUST FORM A MARKET. `reject_incoherent/1`.
+    * ITS LINE MUST BE THE SAME QUESTION PRIZEPICKS ASKED. `same_question?/1`.
+
+  On the live board 574 of 1,044 props (55%) have exactly one book, so this
+  is the common case, not an edge case. What remains undetectable here is a
+  lone quote that is coherent, on the right line, and simply wrong; that
+  needs the line's own history (`line_moves`), a different mechanism.
   """
 
   # A QUOTE OLDER THAN THIS IS NOT PART OF A CONSENSUS. Lines move; a book
@@ -99,6 +104,69 @@ defmodule BoardLive.Consensus do
   # is right -- so outlier rejection needs three.
   @min_books_for_rejection 3
 
+  # A QUOTE'S OWN TWO PRICES MUST FORM A MARKET.
+  #
+  # Overround is implied(over) + implied(under). A real two-sided price is a
+  # little above 1.0 -- that margin is the book's fee. Measured over 19,302
+  # quotes in one 12h window of `line_moves`:
+  #
+  #     book         rows   median OR    p90   share > 1.25
+  #     draftkings   2404       1.071  1.080        0.04%
+  #     fanduel      1582       1.069  1.071            0%
+  #     bet365        576       1.070  1.074            0%
+  #     sleeper      2134       1.123  1.125            0%
+  #     novig        6072       1.159  1.421           41%
+  #     prophetx     3658       1.101  1.548           45%
+  #
+  # The split is not "exchange vs book" -- it is "quote vs no quote". novig
+  # and prophetx are peer-to-peer EXCHANGES, and a resting order nobody has
+  # taken is not a price. Over -111 / under -2122 (Shakira Austin, Points
+  # 17.5, live 2026-09-22) sums to 1.481: the under side is an empty book,
+  # not a 95% opinion.
+  #
+  # Devigging divides that margin out proportionally, so it blames BOTH
+  # sides for one side's emptiness -- the -111 over, a coin flip, devigs to
+  # 0.355, and the corresponding UNDER becomes a 38.8% edge that does not
+  # exist. That entry was this app's top recommendation on the day it was
+  # found, and batch_pickem never saw it only because DAILY_BOOKS does not
+  # query exchanges.
+  #
+  # 1.25 sits in the empty space between the two populations: it removes 1
+  # row in 9,572 across every traditional book and still keeps 55-59% of
+  # each exchange's quotes, which are the ones with real depth on both
+  # sides. It is a data-quality floor, not a verdict on any venue.
+  @max_overround 1.25
+  def max_overround, do: @max_overround
+
+  # Below 1.0 one book is offering both sides at a guaranteed loss to
+  # itself. That is a stale side, not a gift; 145 such rows were in the same
+  # window.
+  @min_overround 1.0
+  def min_overround, do: @min_overround
+
+  # A 0.5 LINE IS A DIFFERENT QUESTION, not a rung on the same ladder.
+  #
+  # "Over 0.5 receiving yards" is the book's TO-RECORD-A-RECEPTION market.
+  # Matched against a PrizePicks line of 36.5 it reads as 36 yards of
+  # softness -- the single largest fake edge on the board:
+  #
+  #     Jakobi Meyers  Receiving Yards  board 36.5  draftkings 0.5  edge 72.0
+  #     Kenneth Walker Receiving Yards  board 22.5  draftkings 0.5  edge 44.0
+  #
+  # 238 such rows in one 12h window (144 NFL receiving yards, 84 MLB pitcher
+  # strikeouts, 8 WNBA rebounds). This is the same failure as the corrupt
+  # `underdog 0.5` strikeout lines above, but it needs no other book to
+  # detect: PrizePicks itself says what the question was.
+  #
+  # DISPLACEMENT IN GENERAL IS NOT THE PROBLEM and must not be caught here.
+  # A book at 5.5 against a PrizePicks 4.5 is a genuinely softer line, and
+  # pricing that gap is what this app is for. Only the 0.5 rung is a
+  # different market, and only when the board sits far enough above it
+  # (>= 2.5) that no ordinary alternate line could explain the gap.
+  @yes_no_line 0.5
+  @yes_no_min_board_line 2.5
+  def yes_no_min_board_line, do: @yes_no_min_board_line
+
   @doc """
   One consensus leg per prop.
 
@@ -140,11 +208,33 @@ defmodule BoardLive.Consensus do
     #
     # Keeping only the newest per book is also what lets the caller hold a
     # large window safely: more matches means more BOOKS, not older numbers.
-    by_book =
+    # QUALITY FIRST, BEFORE THE BOOKS ARE COUNTED. A quote that is not a
+    # price must not contribute corroboration either -- two exchanges with
+    # empty under sides would otherwise read as agreement and promote the
+    # prop from LOW to MED on no evidence at all.
+    #
+    # A book whose newest quote fails but which also has an older, coherent
+    # one still speaks through that older quote: staleness is already
+    # filtered above, so what survives is in-window either way.
+    {usable, unusable} =
       quotes
       |> Enum.reject(&stale?/1)
+      |> Enum.split_with(&(coherent?(&1) and same_question?(&1)))
+
+    by_book =
+      usable
       |> Enum.group_by(&Map.get(&1, :book))
       |> Enum.map(fn {_book, qs} -> Enum.max_by(qs, &at_ms/1, fn -> List.first(qs) end) end)
+
+    # Named, not silently dropped. These reach `:rejected_books` alongside
+    # the line outliers so the dashboard can show what was thrown away --
+    # a quote vanishing without a trace is how the 0.5 lines survived as
+    # long as they did.
+    quality_rejects =
+      unusable
+      |> Enum.map(&Map.get(&1, :book))
+      |> Enum.uniq()
+      |> Enum.reject(&(&1 in Enum.map(by_book, fn q -> Map.get(q, :book) end)))
 
     lines = by_book |> Enum.map(&Map.get(&1, :book_line)) |> Enum.reject(&is_nil/1)
 
@@ -155,11 +245,52 @@ defmodule BoardLive.Consensus do
     # evidence of a bad quote; it is a reason to mark it LOW and de-rate it,
     # which is what pick/3 does.
     if lines == [] do
-      pick(by_book, [], nil)
+      pick(by_book, quality_rejects, nil)
     else
       median = median(lines)
       {kept, rejected} = reject_outliers(by_book, median)
-      pick(kept, rejected, median)
+      pick(kept, Enum.map(rejected, &Map.get(&1, :book)) ++ quality_rejects, median)
+    end
+  end
+
+  @doc """
+  Whether a quote's own two prices form a market -- see @max_overround.
+
+  A quote MISSING a price is not incoherent, it is unmeasured, and passes.
+  Absence of evidence is not evidence of a bad quote; that quote reaches
+  `pick/3` with no comparable number and is marked LOW there, which is the
+  same treatment a missing book_line already gets.
+  """
+  def coherent?(q) do
+    case {implied(Map.get(q, :over_american)), implied(Map.get(q, :under_american))} do
+      {o, u} when is_number(o) and is_number(u) ->
+        sum = o + u
+        sum >= @min_overround and sum <= @max_overround
+
+      _ ->
+        true
+    end
+  end
+
+  # American odds -> implied probability, vig included.
+  defp implied(n) when is_number(n) and n > 0, do: 100.0 / (n + 100.0)
+  defp implied(n) when is_number(n) and n < 0, do: -n / (-n + 100.0)
+  defp implied(_), do: nil
+
+  @doc """
+  Whether the book priced the same question PrizePicks asked -- see
+  @yes_no_line.
+
+  True whenever either line is unknown: this can only reject on evidence it
+  actually has.
+  """
+  def same_question?(q) do
+    case {Map.get(q, :book_line), Map.get(q, :pp_line)} do
+      {book, pp} when is_number(book) and is_number(pp) ->
+        not (book == @yes_no_line and pp >= @yes_no_min_board_line)
+
+      _ ->
+        true
     end
   end
 
@@ -196,7 +327,7 @@ defmodule BoardLive.Consensus do
     |> Map.put(:n_books, length(kept))
     |> Map.put(:book_line_median, median)
     |> Map.put(:dispersion, dispersion)
-    |> Map.put(:rejected_books, Enum.map(rejected, &Map.get(&1, :book)))
+    |> Map.put(:rejected_books, rejected)
     |> then(&Map.put(&1, :confidence, confidence(&1)))
   end
 

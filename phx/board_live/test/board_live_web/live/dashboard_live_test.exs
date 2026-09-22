@@ -696,6 +696,17 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     # or the next person "simplifies" it back.
     assert html =~ "BoardLive.Consensus"
     assert html =~ "_CONF_WEIGHT"
+    # THE TWO SINGLE-QUOTE CHECKS. 55% of props have one book, so the
+    # cross-book rule above cannot reach them; these can. Both numbers are
+    # measurements, not preferences, and a reader who does not know that
+    # will read "1.25" as an arbitrary dial and widen it.
+    assert html =~ "1.00-1.25"
+    assert html =~ "novig"
+    assert html =~ "TO-RECORD-ONE"
+    # Ordinary displacement must NOT be caught -- pricing a softer
+    # PrizePicks line is the whole app, and a reader who conflates the two
+    # would "fix" it by requiring an exact line match.
+    assert html =~ "genuinely softer"
     assert html =~ "BoardLive.Lineups"
     assert html =~ "BoardLive.TierProb"
     assert html =~ "run/sync_lineups.py"
