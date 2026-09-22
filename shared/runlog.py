@@ -37,6 +37,7 @@ have run. "Which machine produced this row" stops being guesswork.
 from __future__ import annotations
 
 import json
+import sys
 import socket
 import time
 import traceback
@@ -163,8 +164,19 @@ class Run:
                      (error or "")[:MAX_ERROR_CHARS] or None,
                      json.dumps(self._metrics, default=str), self.run_id))
                 con.commit()
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as e:  # noqa: BLE001
+            # SWALLOWED, BUT NOT SILENTLY. Never breaking the job being
+            # measured is the right contract -- a run log that can fail a
+            # working job is worse than no run log. Saying nothing is not:
+            # a failure here leaves the row at `running` forever, and the
+            # only thing that ever notices is the orphan watchdog, a day or
+            # more later, pointing at a job that actually succeeded.
+            #
+            # That is exactly how sync_lineups spent two days orphaned after
+            # closing the thread-local connection out from under this UPDATE.
+            print(f"runlog: could not close run {self.run_id} for "
+                  f"{self.job} ({type(e).__name__}: {e}) -- it will show as "
+                  f"an orphan", file=sys.stderr)
 
 
 class track:

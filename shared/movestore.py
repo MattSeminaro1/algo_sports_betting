@@ -118,15 +118,19 @@ def record(rows: list[dict], con=None) -> int:
     if not rows:
         return 0
 
+    # `owned` still gates the COMMIT -- a caller that passed its own
+    # connection owns the transaction, and committing inside its BEGIN
+    # would end it early. It no longer gates a CLOSE: db.connect() hands
+    # back a thread-local CACHED connection, so closing it leaves every
+    # later caller in this thread holding a closed handle. That is how
+    # sync_lineups orphaned its run log for two days -- runlog._finish()
+    # got the closed connection, its UPDATE raised, and _finish swallows.
     owned = con is None
     con = con or db.connect()
-    try:
-        con.executemany(_INSERT, [[r.get(c) for c in COLUMNS] for r in rows])
-        if owned:
-            con.commit()
-    finally:
-        if owned:
-            con.close()
+    con.executemany(_INSERT, [[r.get(c) for c in COLUMNS] for r in rows])
+    if owned:
+        con.commit()
+
     return len(rows)
 
 
@@ -141,14 +145,18 @@ def prune(keep_days: int = 120, con=None) -> int:
     import time
 
     cutoff = time.time() - keep_days * 86400
+    # `owned` still gates the COMMIT -- a caller that passed its own
+    # connection owns the transaction, and committing inside its BEGIN
+    # would end it early. It no longer gates a CLOSE: db.connect() hands
+    # back a thread-local CACHED connection, so closing it leaves every
+    # later caller in this thread holding a closed handle. That is how
+    # sync_lineups orphaned its run log for two days -- runlog._finish()
+    # got the closed connection, its UPDATE raised, and _finish swallows.
     owned = con is None
     con = con or db.connect()
-    try:
-        n = con.execute("DELETE FROM line_moves WHERE first_seen < ?",
-                        (cutoff,)).rowcount
-        if owned:
-            con.commit()
-    finally:
-        if owned:
-            con.close()
+    n = con.execute("DELETE FROM line_moves WHERE first_seen < ?",
+                    (cutoff,)).rowcount
+    if owned:
+        con.commit()
+
     return n

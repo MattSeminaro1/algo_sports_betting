@@ -47,13 +47,14 @@ def sync(date: str | None = None, dry_run: bool = False) -> dict:
               "(dry run, nothing written)")
         return res
 
+    # NOT CLOSED. db.connect() is a thread-local CACHED connection, so
+    # closing it here left runlog._finish() holding a closed handle --
+    # its UPDATE raised, _finish swallows exceptions, and the run sat at
+    # `running` for two days before the watchdog reported it as an orphan.
     con = db.connect()
-    try:
-        res["written"] = lineupstore.record(rows, con)
-        res["pruned"] = lineupstore.prune(con=con)
-        con.commit()
-    finally:
-        con.close()
+    res["written"] = lineupstore.record(rows, con)
+    res["pruned"] = lineupstore.prune(con=con)
+    con.commit()
 
     print(f"{date}: {res['hitters']} confirmed hitters, "
           f"{res['pitchers']} probable pitchers -> {res['written']} rows")

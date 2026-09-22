@@ -147,7 +147,8 @@ def backfill(days: int | None, dry_run: bool) -> int:
     n = movestore.record(pending, con)
     con.commit()
     total = con.execute("SELECT COUNT(*) FROM line_moves").fetchone()[0]
-    con.close()
+    # Not closed -- see shared/movestore.py. db.connect() is cached per
+    # thread, so closing it breaks every later caller in this process.
     print(f"\nwrote {n:,}. line_moves now holds {total:,} states.")
     print("Query it: SELECT * FROM v_edge  (board.db, live, in DBeaver)")
     return 0
