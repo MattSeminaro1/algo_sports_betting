@@ -262,6 +262,65 @@ defmodule BoardLive.Recommendations.ShortlistEvidenceTest do
     end
   end
 
+  # A LEG WEEKS AWAY IS NOT TONIGHT'S BET. batch_pickem bounds this with
+  # _slate_cutoff (local midnight two days out) and records what happened
+  # without it: two Sept-14 games became the partner for all three flashes at
+  # once on Sept-1, because they were the highest-probability legs on the
+  # board. Such an entry ties the money up for a fortnight.
+  #
+  # Elixir had no bound -- only "has it started". Measured 2026-09-21, the
+  # board carried 2,783 bettable props 2-7 days out and 425 beyond a week,
+  # reaching 2026-10-31. A real run put Bailey Stockton (110.5h out) into the
+  # top play until this landed.
+  test "a leg beyond the slate window is not offered" do
+    soon = fn player, team, secs ->
+      %{
+        player: player, player_team: team, sport: "s", league: "MLB",
+        market: "Hits", pp_line: 0.5, pp_side: "Over", pp_prob_floor: 0.70,
+        line_edge: 0.2, book: "b1", secs_to_game: secs,
+        fair_prob_over: 0.70, fair_prob_under: 0.30
+      }
+    end
+
+    # Five days out, and the strongest leg on the board.
+    far = %{soon.("Far Future", "FFF", 110 * 3600) | pp_prob_floor: 0.95}
+
+    legs = [
+      far,
+      soon.("Tonight A", "AAA", 6 * 3600),
+      soon.("Tonight B", "BBB", 8 * 3600),
+      soon.("Tonight C", "CCC", 9 * 3600)
+    ]
+
+    %{plays: plays, single: single} = Shortlist.build(legs)
+
+    for p <- plays, l <- p.legs do
+      refute l.player == "Far Future",
+             "a game five days out reached an entry"
+    end
+
+    refute single && single.player == "Far Future",
+           "a game five days out was offered as the best single leg"
+  end
+
+  # Inside the window is the common case and must be untouched -- a bound that
+  # also drops tomorrow's slate would empty the push every evening.
+  test "tomorrow's games are still inside the window" do
+    leg_tomorrow = %{
+      player: "Tomorrow", player_team: "TTT", sport: "s", league: "MLB",
+      market: "Hits", pp_line: 0.5, pp_side: "Over", pp_prob_floor: 0.72,
+      line_edge: 0.2, book: "b1", secs_to_game: 19 * 3600,
+      fair_prob_over: 0.72, fair_prob_under: 0.28
+    }
+
+    other = %{leg_tomorrow | player: "Also Tomorrow", player_team: "UUU"}
+    third = %{leg_tomorrow | player: "Third", player_team: "VVV"}
+
+    %{plays: plays} = Shortlist.build([leg_tomorrow, other, third])
+
+    refute plays == [], "the window dropped tomorrow's slate"
+  end
+
   test "an empty board still produces a sendable message" do
     {title, body} = Shortlist.to_message(%{plays: [], positive_count: 0, single: nil})
 

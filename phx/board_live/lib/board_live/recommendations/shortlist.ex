@@ -104,6 +104,26 @@ defmodule BoardLive.Recommendations.Shortlist do
   # and the pick locks at first pitch regardless.
   @min_secs_to_lock 0
 
+  # AND A LEG CANNOT BE WEEKS AWAY EITHER. batch_pickem/daily.py bounds this
+  # with `_slate_cutoff()` -- local midnight two days out -- and records why:
+  #
+  #   "On 2026-09-01 that put UNDER Tre' Harris and UNDER Carnell Tate, both
+  #    Sept-14 games, into every top play: they were the highest-probability
+  #    legs on the board, so they became the partner for all three flashes at
+  #    once. Such an entry ties the money up for two weeks, and a same-slate
+  #    pair's measured lift says nothing about it."
+  #
+  # Elixir had no bound at all -- only "has it started yet" -- and the board
+  # reaches a long way ahead. Measured 2026-09-21: 2,783 bettable props 2-7
+  # days out and 425 beyond a week, the furthest on 2026-10-31. Nothing
+  # stopped a 31 October leg from becoming the highest-probability partner in
+  # tonight's entry.
+  #
+  # That last clause matters more since correlation landed: the lift in
+  # `correlations_by_tier` was measured on SAME-GAME pairs. It is not a
+  # statement about two legs six weeks apart.
+  @max_days_ahead 2
+
   @doc """
   `%{plays: [play], positive_count: n, single: leg | nil, generated_at: DateTime}`.
 
@@ -171,7 +191,11 @@ defmodule BoardLive.Recommendations.Shortlist do
     # legs were all from games already underway, which is exactly what you
     # would expect late in a slate. Same shape as the single's filter-then-
     # select bug, in the half that was not fixed with it.
-    take_rounds(legs |> playable() |> Enum.reject(&leg_locked?/1), n, [])
+    take_rounds(
+      legs |> playable() |> Enum.reject(&(leg_locked?(&1) or too_far_ahead?(&1))),
+      n,
+      []
+    )
   end
 
   defp take_rounds(_legs, 0, acc), do: Enum.reverse(acc)
@@ -249,7 +273,8 @@ defmodule BoardLive.Recommendations.Shortlist do
   # is both defensible AND heavily displaced, which is the better
   # recommendation anyway.
   defp worth_betting?(leg) do
-    (Map.get(leg, :prob) || 0.0) > @min_single_prob and not leg_locked?(leg)
+    (Map.get(leg, :prob) || 0.0) > @min_single_prob and not leg_locked?(leg) and
+      not too_far_ahead?(leg)
   end
 
   @doc false
@@ -259,6 +284,16 @@ defmodule BoardLive.Recommendations.Shortlist do
   # A nil countdown is NOT locked: a board row with no start time is a gap in
   # the data, and silently dropping those would shrink the pool for a reason
   # unrelated to whether the game has started.
+  # Beyond the slate window -- see @max_days_ahead. nil is NOT too far: a
+  # missing start time is a gap in the data, and dropping legs for it would
+  # shrink the pool for a reason unrelated to when the game is.
+  defp too_far_ahead?(leg) do
+    case Map.get(leg, :secs_to_game) do
+      s when is_number(s) -> s > @max_days_ahead * 86_400
+      _ -> false
+    end
+  end
+
   defp leg_locked?(leg) do
     case Map.get(leg, :secs_to_game) do
       s when is_number(s) -> s <= @min_secs_to_lock

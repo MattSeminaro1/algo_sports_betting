@@ -84,7 +84,14 @@ def capture_batch() -> dict:
         "            blocks.append(head + '\\n' + '\\n'.join(f'  - {l}' for l in p.legs))\n"
         "        body = '\\n\\n'.join(blocks)\n"
         "    else:\n"
+        # THE DIAGNOSIS IS THE POINT OF AN EMPTY RUN. daily.py's
+        # _no_plays_diagnosis separates 'nothing was ever built' from
+        # 'entries were built and then all dropped' -- different problems
+        # behind the same bare sentence. Without it a comparison read as
+        # 'the batch found nothing' when the real answer was '21 entries,
+        # all already locked'.
         "        body = 'No entries could be built today.'\n"
+        "        body += '\\n' + '\\n'.join(daily._no_plays_diagnosis())\n"
         "    if concentration:\n"
         "        body += f'\\n\\n!! {concentration}'\n"
         "    if not plays:\n"
