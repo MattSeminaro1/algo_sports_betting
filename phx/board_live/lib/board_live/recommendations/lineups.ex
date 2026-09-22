@@ -154,7 +154,7 @@ defmodule BoardLive.Lineups do
   defp schedule_refresh, do: Process.send_after(self(), :refresh, @refresh_ms)
 
   defp load do
-    today = Date.utc_today() |> Date.to_iso8601()
+    today = local_today()
 
     rows =
       Sqlite.query(
@@ -204,6 +204,26 @@ defmodule BoardLive.Lineups do
   end
 
   defp age_minutes(_), do: nil
+
+  @doc false
+  # THE LOCAL DATE, NOT THE UTC ONE, because that is what the writer stores.
+  #
+  # run/sync_lineups.py stamps `game_date` with Python's datetime.date.today(),
+  # which is the LOCAL calendar date -- the right choice, since an MLB slate
+  # belongs to a local day. Reading it back with Date.utc_today() disagreed
+  # from 19:00 local (00:00 UTC) until midnight: Elixir asked for a date the
+  # writer had not written, got no rows, and every player resolved to
+  # :unknown. MLB scratch detection was therefore silently off for five hours
+  # every evening -- precisely the window a night slate is bet in.
+  #
+  # BoardLive.LocalTime already carries the America/Chicago rule for the
+  # dashboard's timestamps; this is the same wall clock.
+  def local_today do
+    DateTime.utc_now()
+    |> BoardLive.LocalTime.to_local()
+    |> NaiveDateTime.to_date()
+    |> Date.to_iso8601()
+  end
 
   defp db_path,
     do: Path.join(Application.get_env(:board_live, :repo_root, "."), "data/board.db")

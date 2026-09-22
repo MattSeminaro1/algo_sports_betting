@@ -62,6 +62,46 @@ defmodule BoardLive.LineupsTest do
     end
   end
 
+  # THE WRITER AND THE READER MUST AGREE ON WHAT DAY IT IS.
+  #
+  # run/sync_lineups.py stamps game_date with Python's local date -- correct,
+  # since an MLB slate belongs to a local day. Reading it with
+  # Date.utc_today() disagreed from 19:00 local (00:00 UTC) until midnight:
+  # Elixir asked for a date nothing had written, got zero rows, and every
+  # player resolved to :unknown. Scratch detection was silently off for five
+  # hours every evening -- exactly the window a night slate is bet in.
+  test "the date read is the LOCAL one, matching what Python writes" do
+    today = BoardLive.Lineups.local_today()
+
+    assert today =~ ~r/^\d{4}-\d{2}-\d{2}$/
+
+    local_now =
+      DateTime.utc_now()
+      |> BoardLive.LocalTime.to_local()
+      |> NaiveDateTime.to_date()
+      |> Date.to_iso8601()
+
+    assert today == local_now
+  end
+
+  # The two differ for five hours a day; a test that only ran at midday would
+  # pass against either implementation and prove nothing.
+  test "local and UTC dates genuinely diverge in the evening" do
+    evening_utc = ~U[2026-09-22 03:34:00Z]
+
+    utc_date = evening_utc |> DateTime.to_date() |> Date.to_iso8601()
+
+    local_date =
+      evening_utc
+      |> BoardLive.LocalTime.to_local()
+      |> NaiveDateTime.to_date()
+      |> Date.to_iso8601()
+
+    assert utc_date == "2026-09-22"
+    assert local_date == "2026-09-21", "Chicago is still on the previous day"
+    refute utc_date == local_date
+  end
+
   test "stats/0 answers even with nothing loaded" do
     s = Lineups.stats()
     assert is_integer(s.rows)
