@@ -61,6 +61,53 @@ defmodule BoardLive.Recommendations.Filters do
 
   def put(filters, _key, _value), do: filters
 
+  @doc """
+  Build from a form's params -- the three `<select>` values submitted
+  together.
+
+  STARTS FROM `default/0`, not from the current filters, because a change
+  event carries EVERY select in the form, so the params are the complete
+  state rather than a delta. Merging into the previous value instead would
+  make a key that vanished from the form (a select removed, a malformed post)
+  silently keep its old setting, which is the one failure mode this whole
+  module is written to avoid: a narrowing nobody chose and nobody can see.
+
+  Unknown keys -- `_target`, `_csrf_token`, anything else the form carries --
+  are ignored by `put/3`.
+  """
+  def from_params(params) when is_map(params) do
+    Enum.reduce(~w(to_game legs correlation), default(), fn key, acc ->
+      case Map.fetch(params, key) do
+        {:ok, value} -> put(acc, key, value)
+        :error -> acc
+      end
+    end)
+  end
+
+  @doc """
+  The `{value, label}` pairs for one filter's dropdown, widest first.
+
+  Lives here rather than in the template so the options and the parser can
+  never disagree: every value offered is one `put/3` accepts.
+  """
+  def options(:to_game),
+    do: [{"any", "any time"}] ++ Enum.map(@hours, &{to_string(&1), "within #{&1}h"})
+
+  def options(:legs),
+    do: [{"any", "any size"}] ++ Enum.map(@sizes, &{to_string(&1), "#{&1}-leg only"})
+
+  def options(:correlation),
+    do: [
+      {"any", "any"},
+      {"correlated", "correlated only"},
+      {"independent", "independent only"}
+    ]
+
+  @doc "The string form of a current setting, for marking a dropdown selected."
+  def value(:any), do: "any"
+  def value(v) when is_integer(v), do: to_string(v)
+  def value(v) when is_atom(v), do: Atom.to_string(v)
+
   defp parse_hours(v) do
     case Integer.parse(to_string(v)) do
       {n, ""} -> if n in @hours, do: n, else: :any

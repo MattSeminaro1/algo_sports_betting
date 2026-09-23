@@ -411,8 +411,8 @@ defmodule BoardLiveWeb.DashboardLiveTest do
 
     narrowed =
       view
-      |> element("button[phx-click='set_rec_filter'][phx-value-key='to_game'][phx-value-value='3']")
-      |> render_click()
+      |> form("#rec-filters", %{"to_game" => "3", "legs" => "any", "correlation" => "any"})
+      |> render_change()
 
     assert narrowed =~ "Showing a NARROWED board"
     assert narrowed =~ "&lt;= 3h to game"
@@ -426,25 +426,45 @@ defmodule BoardLiveWeb.DashboardLiveTest do
 
   test "the leg and correlation filters are offered and selectable", %{conn: conn} do
     {:ok, view, _html} = live(conn, "/")
-    view |> element("button", "Recommendations") |> render_click()
+    html = view |> element("button", "Recommendations") |> render_click()
 
-    legs =
-      view
-      |> element("button[phx-click='set_rec_filter'][phx-value-key='legs'][phx-value-value='2']")
-      |> render_click()
-
-    assert legs =~ "2-leg only"
+    # Every option the parser accepts is actually offered, so a reader cannot
+    # reach a setting the dropdown does not show or vice versa.
+    for {_v, label} <- BoardLive.Recommendations.Filters.options(:to_game),
+        do: assert(html =~ label)
 
     both =
       view
-      |> element(
-        "button[phx-click='set_rec_filter'][phx-value-key='correlation'][phx-value-value='correlated']"
-      )
-      |> render_click()
+      |> form("#rec-filters", %{
+        "to_game" => "any",
+        "legs" => "2",
+        "correlation" => "correlated"
+      })
+      |> render_change()
 
     # Both narrowings at once, named together.
     assert both =~ "2-leg only"
     assert both =~ "correlated only"
+  end
+
+  # A CHANGE EVENT CARRIES THE WHOLE FORM, so switching one dropdown back to
+  # its widest value must actually widen -- not leave a stale narrowing in
+  # place because the params were merged into the previous state.
+  test "returning a dropdown to its widest value clears that narrowing", %{conn: conn} do
+    {:ok, view, _html} = live(conn, "/")
+    view |> element("button", "Recommendations") |> render_click()
+
+    view
+    |> form("#rec-filters", %{"to_game" => "6", "legs" => "3", "correlation" => "any"})
+    |> render_change()
+
+    widened =
+      view
+      |> form("#rec-filters", %{"to_game" => "any", "legs" => "3", "correlation" => "any"})
+      |> render_change()
+
+    assert widened =~ "3-leg only"
+    refute widened =~ "6h to game"
   end
 
   test "control tab lists all 4 streamed sports and shows rates at zero before any poll", %{

@@ -116,13 +116,12 @@ defmodule BoardLiveWeb.DashboardLive do
     {:noreply, assign(socket, :recommendations_sport_filter, sport)}
   end
 
-  def handle_event("set_rec_filter", %{"key" => key, "value" => value}, socket) do
+  # The form carries all three selects on every change, so the params ARE the
+  # complete filter state -- see Filters.from_params/1 for why that is built
+  # from the default rather than merged into what was there.
+  def handle_event("set_rec_filters", params, socket) do
     {:noreply,
-     assign(
-       socket,
-       :rec_filters,
-       BoardLive.Recommendations.Filters.put(socket.assigns.rec_filters, key, value)
-     )}
+     assign(socket, :rec_filters, BoardLive.Recommendations.Filters.from_params(params))}
   end
 
   def handle_event("clear_rec_filters", _params, socket) do
@@ -2064,96 +2063,75 @@ defmodule BoardLiveWeb.DashboardLive do
   # wrong -- so the tab has to say which it is without being asked. See
   # BoardLive.Recommendations.Filters.
   defp rec_filter_bar(assigns) do
-    assigns =
-      assigns
-      |> assign(:hours, BoardLive.Recommendations.Filters.hour_choices())
-      |> assign(:sizes, BoardLive.Recommendations.Filters.size_choices())
-      |> assign(:active, BoardLive.Recommendations.Filters.active?(assigns.filters))
+    assigns = assign(assigns, :active, BoardLive.Recommendations.Filters.active?(assigns.filters))
 
     ~H"""
-    <div class="border rounded p-2 mb-2 text-xs">
-      <div class="flex flex-wrap items-center gap-x-4 gap-y-1">
-        <div class="flex items-center gap-1">
-          <span class="text-gray-500 w-16">To game</span>
-          <.filter_pill key="to_game" value="any" label="any" active={@filters.to_game == :any} />
-          <.filter_pill
-            :for={h <- @hours}
-            key="to_game"
-            value={to_string(h)}
-            label={"<= #{h}h"}
-            active={@filters.to_game == h}
-          />
-        </div>
+    <div class={[
+      "border rounded p-3 mb-3 text-xs",
+      if(@active, do: "border-amber-400 bg-amber-50", else: "border-gray-200 bg-gray-50")
+    ]}>
+      <form id="rec-filters" phx-change="set_rec_filters" class="flex flex-wrap items-end gap-4">
+        <.filter_select
+          name="to_game"
+          label="To game"
+          current={@filters.to_game}
+          options={BoardLive.Recommendations.Filters.options(:to_game)}
+        />
+        <.filter_select
+          name="legs"
+          label="Legs"
+          current={@filters.legs}
+          options={BoardLive.Recommendations.Filters.options(:legs)}
+        />
+        <.filter_select
+          name="correlation"
+          label="Correlation"
+          current={@filters.correlation}
+          options={BoardLive.Recommendations.Filters.options(:correlation)}
+        />
 
-        <div class="flex items-center gap-1">
-          <span class="text-gray-500 w-10">Legs</span>
-          <.filter_pill key="legs" value="any" label="any" active={@filters.legs == :any} />
-          <.filter_pill
-            :for={n <- @sizes}
-            key="legs"
-            value={to_string(n)}
-            label={"#{n}-leg"}
-            active={@filters.legs == n}
-          />
-        </div>
-
-        <div class="flex items-center gap-1">
-          <span class="text-gray-500">Correlation</span>
-          <.filter_pill
-            key="correlation"
-            value="any"
-            label="any"
-            active={@filters.correlation == :any}
-          />
-          <.filter_pill
-            key="correlation"
-            value="correlated"
-            label="correlated only"
-            active={@filters.correlation == :correlated}
-          />
-          <.filter_pill
-            key="correlation"
-            value="independent"
-            label="independent only"
-            active={@filters.correlation == :independent}
-          />
-        </div>
-      </div>
-
-      <div :if={@active} class="mt-2 flex items-center gap-2 text-amber-700">
-        <span>
-          Showing a NARROWED board: {BoardLive.Recommendations.Filters.describe(@filters)}. Plays
-          outside this are hidden, and the phone push will send what you see here.
-        </span>
-        <button phx-click="clear_rec_filters" class="px-2 py-0.5 rounded border border-amber-700">
-          show everything
+        <button
+          :if={@active}
+          type="button"
+          phx-click="clear_rec_filters"
+          class="px-2 py-1 rounded border border-amber-600 text-amber-800 bg-white"
+        >
+          reset
         </button>
-      </div>
-      <p :if={!@active} class="mt-1 text-gray-400">
+      </form>
+
+      <p :if={@active} class="mt-2 text-amber-800">
+        Showing a NARROWED board: {BoardLive.Recommendations.Filters.describe(@filters)}. Plays
+        outside this are hidden, and the phone push will send what you see here.
+      </p>
+      <p :if={!@active} class="mt-2 text-gray-400">
         No filters applied -- this is the whole board.
       </p>
     </div>
     """
   end
 
-  attr :key, :string, required: true
-  attr :value, :string, required: true
+  attr :name, :string, required: true
   attr :label, :string, required: true
-  attr :active, :boolean, required: true
+  attr :current, :any, required: true
+  attr :options, :list, required: true
 
-  defp filter_pill(assigns) do
+  defp filter_select(assigns) do
+    assigns =
+      assign(assigns, :value, BoardLive.Recommendations.Filters.value(assigns.current))
+
     ~H"""
-    <button
-      phx-click="set_rec_filter"
-      phx-value-key={@key}
-      phx-value-value={@value}
-      class={[
-        "px-2 py-0.5 rounded border",
-        if(@active, do: "bg-gray-800 text-white border-gray-800", else: "border-gray-300")
-      ]}
-    >
-      {@label}
-    </button>
+    <label class="flex flex-col gap-1">
+      <span class="text-gray-500 uppercase tracking-wide text-[10px]">{@label}</span>
+      <select
+        name={@name}
+        class="border border-gray-300 rounded px-2 py-1 bg-white text-xs min-w-[8.5rem]"
+      >
+        <option :for={{value, label} <- @options} value={value} selected={value == @value}>
+          {label}
+        </option>
+      </select>
+    </label>
     """
   end
 

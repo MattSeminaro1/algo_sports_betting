@@ -64,6 +64,68 @@ defmodule BoardLive.Recommendations.FiltersTest do
     end
   end
 
+  # The dropdowns post all three values at once, so the params are the whole
+  # state rather than a delta.
+  describe "from_params/1" do
+    test "reads the three selects" do
+      assert Filters.from_params(%{
+               "to_game" => "6",
+               "legs" => "2",
+               "correlation" => "correlated"
+             }) == %{to_game: 6, legs: 2, correlation: :correlated}
+    end
+
+    test "the form's own extra keys are ignored" do
+      assert Filters.from_params(%{
+               "_target" => ["legs"],
+               "_csrf_token" => "abc",
+               "legs" => "3"
+             }) == %{Filters.default() | legs: 3}
+    end
+
+    # STARTS FROM THE DEFAULT, NOT THE PREVIOUS STATE. Returning one dropdown
+    # to "any" has to actually widen; merging would leave the old value in
+    # place and show a narrowing nobody chose.
+    test "an absent key widens rather than persisting" do
+      assert Filters.from_params(%{"legs" => "2"}) == %{Filters.default() | legs: 2}
+      assert Filters.from_params(%{}) == Filters.default()
+    end
+
+    test "\"any\" from a select is the widest, not an error" do
+      assert Filters.from_params(%{
+               "to_game" => "any",
+               "legs" => "any",
+               "correlation" => "any"
+             }) == Filters.default()
+    end
+  end
+
+  describe "options/1 and value/1 cannot drift from the parser" do
+    # Every value the dropdown offers must be one put/3 accepts, and must
+    # round-trip back to the same string so the right option renders
+    # selected. A mismatch would show "any time" while filtering to 6h.
+    test "every offered option round-trips" do
+      for key <- [:to_game, :legs, :correlation],
+          {value, _label} <- Filters.options(key) do
+        parsed = Filters.put(Filters.default(), to_string(key), value)
+
+        assert Filters.value(Map.fetch!(parsed, key)) == value,
+               "#{key}=#{value} did not round-trip"
+      end
+    end
+
+    test "the widest option is first in every list" do
+      for key <- [:to_game, :legs, :correlation] do
+        assert {"any", _label} = hd(Filters.options(key))
+      end
+    end
+
+    test "labels are human, not raw values" do
+      assert {"3", "within 3h"} in Filters.options(:to_game)
+      assert {"2", "2-leg only"} in Filters.options(:legs)
+    end
+  end
+
   describe "sizes/2 narrows and never widens" do
     test "no filter leaves the caller's own range alone" do
       assert Filters.sizes(Filters.default(), 2..3) == 2..3
