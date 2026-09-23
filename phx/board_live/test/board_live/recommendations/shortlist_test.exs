@@ -123,4 +123,123 @@ defmodule BoardLive.Recommendations.ShortlistTest do
       assert body =~ "UNDER BREAKEVEN"
     end
   end
+
+  # THE TAB'S FILTERS, REACHING ALL THE WAY TO THE PUSH. The unit rules live
+  # in BoardLive.Recommendations.FiltersTest; these are about the wiring --
+  # that the narrowing genuinely reaches the entries, and that an unfiltered
+  # call is byte-for-byte what it always was.
+  describe "filters" do
+    alias BoardLive.Recommendations.Filters
+
+    defp soon(match, secs), do: Map.put(match, :secs_to_game, secs)
+
+    defp timed_board do
+      [
+        soon(m("Alice", "AAA", 0.70), 3600),
+        soon(m("Bob", "AAA", 0.66, "Rebounds"), 3600),
+        soon(m("Carol", "BBB", 0.64), 40 * 3600),
+        soon(m("Dave", "BBB", 0.62, "Assists"), 40 * 3600)
+      ]
+    end
+
+    test "the default build is unchanged" do
+      assert Shortlist.build(board()) |> Map.delete(:generated_at) |> Map.delete(:filters) ==
+               Shortlist.build(board(), Shortlist.top_n(), Filters.default())
+               |> Map.delete(:generated_at)
+               |> Map.delete(:filters)
+    end
+
+    test "the hour cap removes the legs behind it" do
+      %{plays: plays} = Shortlist.build(timed_board(), 5, %{Filters.default() | to_game: 3})
+
+      players = plays |> Enum.flat_map(& &1.legs) |> Enum.map(& &1.player) |> Enum.uniq()
+
+      # Carol and Dave are 40h out -- and with them gone there is only one
+      # team left, so ParlayBuilder can build nothing at all. That is the
+      # honest consequence of the filter, not a bug.
+      refute "Carol" in players
+      refute "Dave" in players
+    end
+
+    test "a size filter yields only that size" do
+      %{plays: plays} = Shortlist.build(board(), 5, %{Filters.default() | legs: 2})
+
+      assert plays != []
+      assert Enum.all?(plays, &(&1.size == 2))
+    end
+
+    test "3-leg only yields only 3-leg entries" do
+      %{plays: plays} = Shortlist.build(board(), 5, %{Filters.default() | legs: 3})
+
+      assert Enum.all?(plays, &(&1.size == 3))
+    end
+
+    # FILTER, THEN SELECT. If the correlation filter were applied after
+    # max_by, each round would take its best entry, discover it was the
+    # wrong kind, and return nothing -- while qualifying entries sat right
+    # behind it. That inversion has emptied a push twice in this app.
+    #
+    # This fixture makes both sides real: Alice and Bob are teammates, so
+    # any entry holding both carries a measured same_team lift, while an
+    # entry built across AAA and BBB alone carries none. Each filter must
+    # therefore return a NON-EMPTY list whose every member is of its kind --
+    # a weaker assertion (one side empty) would pass even if the filter were
+    # rejecting everything.
+    test "correlation narrows to its kind without emptying what qualifies" do
+      corr = Shortlist.build(board(), 5, %{Filters.default() | correlation: :correlated}).plays
+      indep = Shortlist.build(board(), 5, %{Filters.default() | correlation: :independent}).plays
+
+      assert corr != []
+      assert Enum.all?(corr, &((&1.correlation_boost || 1.0) > 1.0))
+
+      assert indep != []
+      assert Enum.all?(indep, &((&1.correlation_boost || 1.0) <= 1.0))
+    end
+
+    # THE NOTIFICATION HAS NO DROPDOWN NEXT TO IT. "3 plays" under a 3-hour
+    # cap is a different claim from "3 plays", and a message read on a lock
+    # screen an hour later cannot tell them apart unless it says so.
+    test "the message names the narrowing" do
+      {_title, body} =
+        Shortlist.build(board(), 5, %{Filters.default() | legs: 2, to_game: 6})
+        |> Shortlist.to_message()
+
+      assert body =~ "[filtered:"
+      assert body =~ "2-leg only"
+      assert body =~ "<= 6h to game"
+    end
+
+    test "an unfiltered message says nothing about filters" do
+      {_title, body} = Shortlist.build(board()) |> Shortlist.to_message()
+
+      refute body =~ "[filtered:"
+    end
+
+    # An empty result under a filter must not read as an empty board.
+    test "an empty filtered push explains that it was filtered" do
+      {_title, body} =
+        Shortlist.build([], 5, %{Filters.default() | to_game: 3}) |> Shortlist.to_message()
+
+      assert body =~ "filtered"
+    end
+
+    # `:legs` and `:correlation` describe an ENTRY. A lone leg has neither,
+    # so blanking the single line on a parlay filter would report "nothing
+    # good" when the honest answer is "you asked about parlays".
+    test "a size filter does not blank the best single leg" do
+      assert %{single: %{player: "Alice"}} =
+               Shortlist.build(board(), 5, %{Filters.default() | legs: 3})
+
+      assert %{single: %{player: "Alice"}} =
+               Shortlist.build(board(), 5, %{Filters.default() | correlation: :correlated})
+    end
+
+    # ...but the hour cap DOES apply to it: a single leg has a game time.
+    test "the hour cap does reach the single" do
+      far = [soon(m("Zed", "ZZZ", 0.80), 40 * 3600)]
+
+      assert %{single: nil} = Shortlist.build(far, 5, %{Filters.default() | to_game: 3})
+      assert %{single: %{player: "Zed"}} = Shortlist.build(far)
+    end
+  end
 end

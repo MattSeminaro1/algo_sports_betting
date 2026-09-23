@@ -397,6 +397,56 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     refute html =~ "MLB Rec Player"
   end
 
+  # THE TAB MUST SAY WHEN IT IS NOT SHOWING EVERYTHING. A filter left on
+  # from an hour ago looks exactly like a quiet board -- fewer rows, fewer
+  # plays, nothing visibly wrong -- so the difference has to be stated
+  # rather than inferred.
+  test "recommendation filters default to off and announce themselves when on", %{conn: conn} do
+    {:ok, view, _html} = live(conn, "/")
+
+    html = view |> element("button", "Recommendations") |> render_click()
+
+    assert html =~ "No filters applied -- this is the whole board."
+    refute html =~ "Showing a NARROWED board"
+
+    narrowed =
+      view
+      |> element("button[phx-click='set_rec_filter'][phx-value-key='to_game'][phx-value-value='3']")
+      |> render_click()
+
+    assert narrowed =~ "Showing a NARROWED board"
+    assert narrowed =~ "&lt;= 3h to game"
+    # The push must be described as following the screen, because it does.
+    assert narrowed =~ "phone push will send what you see here"
+
+    cleared = view |> element("button[phx-click='clear_rec_filters']") |> render_click()
+
+    assert cleared =~ "No filters applied -- this is the whole board."
+  end
+
+  test "the leg and correlation filters are offered and selectable", %{conn: conn} do
+    {:ok, view, _html} = live(conn, "/")
+    view |> element("button", "Recommendations") |> render_click()
+
+    legs =
+      view
+      |> element("button[phx-click='set_rec_filter'][phx-value-key='legs'][phx-value-value='2']")
+      |> render_click()
+
+    assert legs =~ "2-leg only"
+
+    both =
+      view
+      |> element(
+        "button[phx-click='set_rec_filter'][phx-value-key='correlation'][phx-value-value='correlated']"
+      )
+      |> render_click()
+
+    # Both narrowings at once, named together.
+    assert both =~ "2-leg only"
+    assert both =~ "correlated only"
+  end
+
   test "control tab lists all 4 streamed sports and shows rates at zero before any poll", %{
     conn: conn
   } do
@@ -707,6 +757,17 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     # PrizePicks line is the whole app, and a reader who conflates the two
     # would "fix" it by requiring an exact line match.
     assert html =~ "genuinely softer"
+    # THE FILTERS. Both guarantees have to stay written down: a reader who
+    # thinks the controls are cosmetic will widen `legs` past the measured
+    # 2..3, and one who does not know the ordering rule will "simplify" the
+    # correlation test to run after max_by and empty the push again.
+    assert html =~ "BoardLive.Recommendations.Filters"
+    assert html =~ "narrow and never widen"
+    assert html =~ "filter before the entries"
+    # The docs claimed for months that nothing priced a correlated pair.
+    # Correlations landed on 2026-09-21 and the paragraph outlived it.
+    assert html =~ "split-half r = 0.027"
+    refute html =~ "nothing here prices a\n          correlated pair CORRECTLY"
     assert html =~ "BoardLive.Lineups"
     assert html =~ "BoardLive.TierProb"
     assert html =~ "run/sync_lineups.py"

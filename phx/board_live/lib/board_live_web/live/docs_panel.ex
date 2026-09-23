@@ -1066,12 +1066,22 @@ defmodule BoardLiveWeb.DocsPanel do
       <p>
         The Recommendations tab can send a shortlist to the phone --
         <code>BoardLive.Recommendations.Shortlist</code>
-        picks the single highest-edge leg plus the best 2-leg and 3-leg Power
-        parlay, and <code>BoardLive.Notify</code>
+        ranks every 2- and 3-leg Power parlay it can build by trust-adjusted
+        EV and sends the best few, sharing no player between them, plus the
+        single highest-edge leg for reference. <code>BoardLive.Notify</code>
         posts it to the same ntfy topic shared/notify.py uses (read from
         config.local.json, so rotating the topic does not need a service
-        reinstall). One per size, not five: a push is read on a lock screen,
-        and a list you scroll is a list you act on badly.
+        reinstall).
+      </p>
+      <p>
+        <strong>A RANKING, not one per size</strong>, and the difference is
+        the whole list: it used to emit exactly one entry per size however
+        good or bad they were, which is a fixed shape rather than a ranking
+        and is why this and batch_pickem's report never resembled each other.
+        The selection is greedy -- take the best entry, remove the players it
+        used, ask again -- because building every parlay once and discarding
+        the overlaps produced ONE entry, every candidate having been drawn
+        from the same dozen legs.
       </p>
       <p>
         <strong>The same-team pairs above are deliberately excluded, and this
@@ -1095,10 +1105,59 @@ defmodule BoardLiveWeb.DocsPanel do
         a same-game stack is never sent at all.
       </p>
       <p>
-        What is genuinely missing, stated plainly: nothing here prices a
-        correlated pair CORRECTLY. Making those first-class needs a real joint
-        probability -- research/correlation.py's territory, measured off a
-        season of game logs -- not a UI change.
+        <strong>That last paragraph described the app before 2026-09-21 and
+        no longer does.</strong>
+        <code>BoardLive.Recommendations.Correlations</code>
+        reads the lift measured from the graded archive --
+        <code>P(both hit) / (P(a) x P(b))</code>
+        over ~1.5M pairs, pooled by RELATIONSHIP rather than by pair, because
+        pair-specific lifts do not replicate (split-half r = 0.027).
+        same_player 1.33, same_team 1.189, and every entry now carries
+        <code>joint_prob_independent</code>
+        beside <code>joint_prob</code>
+        so both numbers travel together. What remains true is the
+        SHORTLIST's own exclusion: it still declines to send a same-game
+        stack, and <code>ParlayBuilder</code>
+        still requires two distinct teams.
+      </p>
+
+      <h2 class="text-lg font-semibold">Narrowing what the tab offers</h2>
+      <p>
+        <code>BoardLive.Recommendations.Filters</code>
+        adds three controls above the Recommendations tables: an hour cap on
+        how far out a leg's game may be, an entry size (2 or 3), and whether
+        an entry must contain a measured correlated pair, must contain none,
+        or either. <strong>All three are off by default and the tab says so
+        out loud</strong>
+        -- a filter left on from an hour ago looks exactly like a quiet board,
+        and the banner exists so those two are never confused. The phone push
+        sends what the screen is showing, and names the narrowing in the
+        message body, because a notification read on a lock screen has no
+        dropdown next to it.
+      </p>
+      <p>
+        Two properties are enforced rather than trusted. <strong>The filters
+        narrow and never widen</strong>: <code>legs</code>
+        cannot reach past Shortlist's measured <code>@sizes</code>
+        of 2..3, so no UI control can route around the finding that 4- and
+        6-leg entries lost money. And <strong>they filter before the entries
+        are selected, never after</strong>
+        -- rejecting a finished entry would take the best one, discover it was
+        the wrong kind, and return nothing while qualifying entries sat behind
+        it, which is the filter-then-select inversion that has emptied this
+        push twice. The hour cap is applied to the LEG pool before
+        ParlayBuilder truncates; the correlation test is applied to the
+        candidate list before <code>max_by</code>.
+      </p>
+      <p>
+        A filter is a view, so it never reprices anything: the measured
+        correlation lift is applied to whatever survives regardless of the
+        dropdown, because a control that changed a displayed EV would make the
+        app report the same bet two different ways. The size and correlation
+        filters also leave the "best single leg" line alone -- a lone leg has
+        neither a size nor a pair, and blanking it would read as "nothing is
+        good" when the honest answer is "you asked about parlays". The hour
+        cap does apply to it, because a single leg does have a game time.
       </p>
 
       <h2 class="text-lg font-semibold">Possible parlays: real payout math, not real correlation</h2>

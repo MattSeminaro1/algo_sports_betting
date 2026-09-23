@@ -78,6 +78,8 @@ defmodule BoardLiveWeb.DashboardLive do
      |> assign(:live_sport_filter, "all")
      |> assign(:matched_sport_filter, "all")
      |> assign(:recommendations_sport_filter, "all")
+     # Nothing narrowed on load -- see BoardLive.Recommendations.Filters.
+     |> assign(:rec_filters, BoardLive.Recommendations.Filters.default())
      |> assign(:push_result, nil)
      |> assign(:pusher, pusher_status())
      |> assign(:reconcile_request, nil)
@@ -112,6 +114,19 @@ defmodule BoardLiveWeb.DashboardLive do
 
   def handle_event("filter_recommendations_sport", %{"sport" => sport}, socket) do
     {:noreply, assign(socket, :recommendations_sport_filter, sport)}
+  end
+
+  def handle_event("set_rec_filter", %{"key" => key, "value" => value}, socket) do
+    {:noreply,
+     assign(
+       socket,
+       :rec_filters,
+       BoardLive.Recommendations.Filters.put(socket.assigns.rec_filters, key, value)
+     )}
+  end
+
+  def handle_event("clear_rec_filters", _params, socket) do
+    {:noreply, assign(socket, :rec_filters, BoardLive.Recommendations.Filters.default())}
   end
 
   def handle_event("toggle_sport", %{"sport" => sport}, socket) do
@@ -229,9 +244,17 @@ defmodule BoardLiveWeb.DashboardLive do
         {:noreply, assign(socket, :push_result, "nothing matched to send")}
 
       true ->
+        # THE BUTTON SENDS WHAT THE TAB IS SHOWING. If the screen is
+        # narrowed to 2-leg entries within three hours, a push that ignored
+        # that would contradict the page it was pressed on -- and the
+        # message names the narrowing, because a notification read later has
+        # no dropdown next to it.
         {title, body} =
           rec_matches
-          |> BoardLive.Recommendations.Shortlist.build()
+          |> BoardLive.Recommendations.Shortlist.build(
+            BoardLive.Recommendations.Shortlist.top_n(),
+            socket.assigns.rec_filters
+          )
           |> BoardLive.Recommendations.Shortlist.to_message()
 
         # OFF THE LIVEVIEW PROCESS. This used to call Notify.push/2 inline, and
@@ -762,8 +785,11 @@ defmodule BoardLiveWeb.DashboardLive do
           simplified one -- see Docs.
         </p>
 
-        <.stream_filter selected={@recommendations_sport_filter} event="filter_recommendations_sport" /> <% rec_matches =
-          filter_by_sport(@rec_universe, @recommendations_sport_filter) %>
+        <.stream_filter selected={@recommendations_sport_filter} event="filter_recommendations_sport" />
+        <.rec_filter_bar filters={@rec_filters} /> <% rec_matches =
+          @rec_universe
+          |> filter_by_sport(@recommendations_sport_filter)
+          |> BoardLive.Recommendations.Filters.legs(@rec_filters) %>
 
         <div class="flex items-center gap-3 my-2">
           <button
@@ -889,7 +915,11 @@ defmodule BoardLiveWeb.DashboardLive do
           the same unverified assumption. Multiplier/Breakeven are the real
           PrizePicks Power numbers for that many legs.
         </p>
-        <% parlays = BoardLive.ParlayBuilder.possible_parlays(rec_matches) %>
+        <% parlays =
+          BoardLive.ParlayBuilder.possible_parlays(rec_matches,
+            sizes: BoardLive.Recommendations.Filters.sizes(@rec_filters, 2..6)
+          )
+          |> Enum.filter(&BoardLive.Recommendations.Filters.keep_play?(&1, @rec_filters)) %>
         <table class="w-full text-sm">
           <thead>
             <tr class="text-left border-b">
@@ -2018,6 +2048,108 @@ defmodule BoardLiveWeb.DashboardLive do
           do: "border-blue-600 font-medium",
           else: "border-transparent text-gray-500"
         )
+      ]}
+    >
+      {@label}
+    </button>
+    """
+  end
+
+  # THE THREE NARROWINGS, and the "showing everything" state is a real
+  # button rather than the absence of one.
+  #
+  # Every row here defaults to its widest option, and the banner appears the
+  # moment any of them does not. A filter left on from an hour ago looks
+  # exactly like a quiet board -- fewer rows, fewer plays, nothing obviously
+  # wrong -- so the tab has to say which it is without being asked. See
+  # BoardLive.Recommendations.Filters.
+  defp rec_filter_bar(assigns) do
+    assigns =
+      assigns
+      |> assign(:hours, BoardLive.Recommendations.Filters.hour_choices())
+      |> assign(:sizes, BoardLive.Recommendations.Filters.size_choices())
+      |> assign(:active, BoardLive.Recommendations.Filters.active?(assigns.filters))
+
+    ~H"""
+    <div class="border rounded p-2 mb-2 text-xs">
+      <div class="flex flex-wrap items-center gap-x-4 gap-y-1">
+        <div class="flex items-center gap-1">
+          <span class="text-gray-500 w-16">To game</span>
+          <.filter_pill key="to_game" value="any" label="any" active={@filters.to_game == :any} />
+          <.filter_pill
+            :for={h <- @hours}
+            key="to_game"
+            value={to_string(h)}
+            label={"<= #{h}h"}
+            active={@filters.to_game == h}
+          />
+        </div>
+
+        <div class="flex items-center gap-1">
+          <span class="text-gray-500 w-10">Legs</span>
+          <.filter_pill key="legs" value="any" label="any" active={@filters.legs == :any} />
+          <.filter_pill
+            :for={n <- @sizes}
+            key="legs"
+            value={to_string(n)}
+            label={"#{n}-leg"}
+            active={@filters.legs == n}
+          />
+        </div>
+
+        <div class="flex items-center gap-1">
+          <span class="text-gray-500">Correlation</span>
+          <.filter_pill
+            key="correlation"
+            value="any"
+            label="any"
+            active={@filters.correlation == :any}
+          />
+          <.filter_pill
+            key="correlation"
+            value="correlated"
+            label="correlated only"
+            active={@filters.correlation == :correlated}
+          />
+          <.filter_pill
+            key="correlation"
+            value="independent"
+            label="independent only"
+            active={@filters.correlation == :independent}
+          />
+        </div>
+      </div>
+
+      <div :if={@active} class="mt-2 flex items-center gap-2 text-amber-700">
+        <span>
+          Showing a NARROWED board: {BoardLive.Recommendations.Filters.describe(@filters)}. Plays
+          outside this are hidden, and the phone push will send what you see here.
+        </span>
+        <button phx-click="clear_rec_filters" class="px-2 py-0.5 rounded border border-amber-700">
+          show everything
+        </button>
+      </div>
+      <p :if={!@active} class="mt-1 text-gray-400">
+        No filters applied -- this is the whole board.
+      </p>
+    </div>
+    """
+  end
+
+  attr :key, :string, required: true
+  attr :value, :string, required: true
+  attr :label, :string, required: true
+  attr :active, :boolean, required: true
+
+  defp filter_pill(assigns) do
+    ~H"""
+    <button
+      phx-click="set_rec_filter"
+      phx-value-key={@key}
+      phx-value-value={@value}
+      class={[
+        "px-2 py-0.5 rounded border",
+        if(@active, do: "bg-gray-800 text-white border-gray-800", else: "border-gray-300")
       ]}
     >
       {@label}

@@ -36,7 +36,7 @@ defmodule BoardLive.Recommendations.Shortlist do
   """
 
   alias BoardLive.{Consensus, Correlation, ParlayBuilder}
-  alias BoardLive.Recommendations.{Dnp, Flash, Quotes}
+  alias BoardLive.Recommendations.{Dnp, Filters, Flash, Quotes}
 
   # 2..3, WHICH IS WHAT THE MEASURED RESULTS SUPPORT.
   #
@@ -68,6 +68,7 @@ defmodule BoardLive.Recommendations.Shortlist do
 
   # batch_pickem/daily.py: _selected_plays(n=5) and MIN_TOP_PLAYS = 3.
   @top_n 5
+  def top_n, do: @top_n
   @min_top_plays 3
 
   # Enough candidates per size that dropping overlaps still leaves a full
@@ -134,9 +135,15 @@ defmodule BoardLive.Recommendations.Shortlist do
 
   An empty list rather than an error when the board is thin: "nothing worth
   sending" is a real answer.
+
+  `filters` narrows what may be offered -- see
+  BoardLive.Recommendations.Filters. It defaults to nothing narrowed, so
+  every existing caller sees exactly what it saw before, and it is carried
+  out on the result as `:filters` so `to_message/1` can say what the numbers
+  were taken from.
   """
-  def build(matches, n \\ @top_n) when is_list(matches) do
-    ranked = ranked_plays(matches, max(n, @min_top_plays))
+  def build(matches, n \\ @top_n, filters \\ Filters.default()) when is_list(matches) do
+    ranked = ranked_plays(matches, max(n, @min_top_plays), filters)
     positive = Enum.filter(ranked, &(&1.ev > @min_parlay_ev))
 
     plays =
@@ -154,7 +161,13 @@ defmodule BoardLive.Recommendations.Shortlist do
     %{
       plays: plays,
       positive_count: length(positive),
-      single: best_single(matches),
+      # THE SINGLE OBEYS `:to_game` AND NOTHING ELSE. `:legs` and
+      # `:correlation` are statements about an ENTRY -- a lone leg has no
+      # size and no pair -- so applying them here would silently blank the
+      # "best single leg" line whenever a parlay filter was set, which reads
+      # as "there is nothing good" rather than "you asked about parlays".
+      single: best_single(Filters.legs(matches, filters)),
+      filters: filters,
       generated_at: DateTime.utc_now()
     }
   end
@@ -172,7 +185,7 @@ defmodule BoardLive.Recommendations.Shortlist do
   #
   # Cheap despite the loop: each round is a fresh combination over ~12 legs,
   # and there are at most @top_n rounds.
-  def ranked_plays(matches, n \\ @top_n) do
+  def ranked_plays(matches, n \\ @top_n, filters \\ Filters.default()) do
     # FLASH LEGS JOIN HERE, not through the matcher. No book quotes a promo
     # line, so BoardLive.Matcher never emits one and the pool could never
     # contain it -- which is why batch_pickem's +53% top play had no Elixir
@@ -192,19 +205,34 @@ defmodule BoardLive.Recommendations.Shortlist do
     # would expect late in a slate. Same shape as the single's filter-then-
     # select bug, in the half that was not fixed with it.
     take_rounds(
-      legs |> playable() |> Enum.reject(&(leg_locked?(&1) or too_far_ahead?(&1))),
+      legs
+      |> playable()
+      |> Enum.reject(&(leg_locked?(&1) or too_far_ahead?(&1)))
+      # The user's own hour cap, applied in the same place and for the same
+      # reason as @max_days_ahead above: before the builder truncates.
+      |> Filters.legs(filters),
       n,
-      []
+      [],
+      filters
     )
   end
 
-  defp take_rounds(_legs, 0, acc), do: Enum.reverse(acc)
+  defp take_rounds(_legs, 0, acc, _filters), do: Enum.reverse(acc)
 
-  defp take_rounds(legs, n, acc) do
+  defp take_rounds(legs, n, acc, filters) do
     best =
-      [legs: legs, sizes: @sizes, limit_per_size: @candidates_per_size]
+      [
+        legs: legs,
+        sizes: Filters.sizes(filters, @sizes),
+        limit_per_size: @candidates_per_size
+      ]
       |> then(&ParlayBuilder.possible_parlays([], &1))
       |> Enum.reject(&locked?/1)
+      # FILTER, THEN SELECT. Rejecting after `max_by` would take the best
+      # entry, discover it is not the kind asked for, and return nothing --
+      # while dozens of qualifying entries sat behind it. That exact
+      # inversion has cost this app a whole push twice.
+      |> Enum.filter(&Filters.keep_play?(&1, filters))
       |> Enum.max_by(&(&1.ranked_ev || &1.ev), fn -> nil end)
 
     case best do
@@ -214,7 +242,7 @@ defmodule BoardLive.Recommendations.Shortlist do
       play ->
         used = MapSet.new(play.legs, & &1.player)
         remaining = Enum.reject(legs, &MapSet.member?(used, &1.player))
-        take_rounds(remaining, n - 1, [play | acc])
+        take_rounds(remaining, n - 1, [play | acc], filters)
     end
   end
 
@@ -324,13 +352,17 @@ defmodule BoardLive.Recommendations.Shortlist do
   Plain text and narrow: this is read on a lock screen, so every line has to
   survive being truncated and still mean something.
   """
-  def to_message(%{plays: [], single: nil}) do
+  def to_message(%{plays: [], single: nil} = shortlist) do
+    # THE FILTER IS THE FIRST THING TO SAY WHEN THERE IS NOTHING. "Nothing
+    # clears a coinflip" and "nothing clears a coinflip WITHIN 3 HOURS" are
+    # different findings, and a push that gives the first when the second is
+    # true sends someone to check a board that is actually fine.
     {"No plays worth sending",
      "Nothing on the board currently clears a coinflip after devigging.
 " <>
        "That is a real answer, not a failure: on a quiet board the best
 " <>
-       "available play is routinely a losing one."}
+       "available play is routinely a losing one." <> filter_note(shortlist)}
   end
 
   def to_message(%{plays: plays} = shortlist) do
@@ -340,6 +372,15 @@ defmodule BoardLive.Recommendations.Shortlist do
       if positive == 0 and plays != [],
         do: ["!! NOTHING IS +EV RIGHT NOW -- best available only, all under breakeven.", ""],
         else: []
+
+    # AT THE TOP, NOT BURIED WITH THE CAVEATS. This changes what the entries
+    # below ARE -- they are the best of a narrowed board, not the best of the
+    # board -- so it has to be read before them, not after.
+    scope =
+      case Filters.describe(Map.get(shortlist, :filters) || Filters.default()) do
+        nil -> []
+        note -> ["[filtered: #{note}]", ""]
+      end
 
     blocks =
       plays
@@ -354,7 +395,8 @@ defmodule BoardLive.Recommendations.Shortlist do
     # push there is no surrounding page to carry it, and an EV with no caveat
     # reads as a promise.
     body =
-      (header ++
+      (scope ++
+         header ++
          blocks ++
          (if single, do: ["" | single], else: []) ++
          [
@@ -370,6 +412,13 @@ defmodule BoardLive.Recommendations.Shortlist do
 ")
 
     {title(plays, positive), body}
+  end
+
+  defp filter_note(shortlist) do
+    case Filters.describe(Map.get(shortlist, :filters) || Filters.default()) do
+      nil -> ""
+      note -> "\n\nNote that this was filtered: #{note}. The unfiltered board may have plays."
+    end
   end
 
   # ONE ENTRY, in batch_pickem/daily.py's own shape: rank, confidence, EV, the
