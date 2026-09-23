@@ -88,7 +88,7 @@ JOB_KIND = {
     "snapshot_lines": "batch", "compact_events": "batch",
     "digest": "batch", "backup": "batch", "account_batch": "batch",
     "coverage_audit": "batch", "backfill": "batch", "watchdog": "batch",
-    "sample_metrics": "batch",
+    "sample_metrics": "batch", "merge_teams": "batch",
     "stream": "stream", "collect": "stream",
 }
 
