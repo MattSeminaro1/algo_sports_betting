@@ -531,7 +531,8 @@ def check_raw_snapshots() -> Check:
 
 EXPECTED_TASKS = ["algo - coverage audit 8AM CT", "algo - account batch",
                   "algo - watchdog", "algo - compact events", "algo - sync games",
-                  "algo - settle outcomes", "algo - snapshot lines",
+                  "algo - settle outcomes", "algo - settle espn",
+                  "algo - snapshot lines",
                   "algo - digest", "algo - backup", "algo - sample metrics",
                   "algo - pulse", "algo - sync lineups"]
 # board_live is deliberately NOT here, and is not a scheduled task at all: it

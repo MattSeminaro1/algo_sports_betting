@@ -89,6 +89,7 @@ JOB_KIND = {
     "digest": "batch", "backup": "batch", "account_batch": "batch",
     "coverage_audit": "batch", "backfill": "batch", "watchdog": "batch",
     "sample_metrics": "batch", "merge_teams": "batch",
+    "settle_espn": "batch",
     "stream": "stream", "collect": "stream",
 }
 

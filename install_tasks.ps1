@@ -158,7 +158,15 @@ $Jobs = @(
      Cmd  = Join-Path $Root ".venv\Scripts\python.exe"
      Arg  = "-m run.settle_outcomes --days 2"
      At   = "10:20"
-     Desc = "Records actual stat values from final box scores -- the ground truth every hit rate is measured against" },
+     Desc = "Records actual stat values from final MLB box scores -- the ground truth every hit rate is measured against" },
+  # 10:35, after settle outcomes: the two write the same `outcomes` table from
+  # different sources (mlb_statsapi and espn), and running them apart keeps a
+  # failure in one attributable on its own runlog row.
+  @{ Name = "algo - settle espn"
+     Cmd  = Join-Path $Root ".venv\Scripts\python.exe"
+     Arg  = "-m run.settle_espn --days 2"
+     At   = "10:35"
+     Desc = "Same, for NFL / CFB / NBA / WNBA / NHL -- the leagues MLB's own API does not cover, so their props can be graded at all" },
   # 17:10, right after the 17:00 scan writes matched_latest.jsonl and while the
   # games are still ahead. linestore REFUSES a quote taken after first pitch,
   # so a run scheduled later stores nothing at all rather than storing

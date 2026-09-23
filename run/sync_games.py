@@ -5,26 +5,32 @@
     python -m run.sync_games --date 2026-09-04
     python -m run.sync_games --league NFL
 
-TWO SOURCES, BECAUSE MLB HAS A BETTER ONE
------------------------------------------
+THREE SOURCES, EACH FOR A REASON
+--------------------------------
 MLB comes from the MLB Stats API: it carries gamePk, a real status, and it is
-already the source of `outcomes`, so its game_ids MUST be the ones the box
+the source of MLB `outcomes`, so its game_ids MUST be the ones those box
 scores resolve to. Nothing else may create an MLB game.
 
-Every other league comes from ParlayAPI's `/events` and `/scores`, which give
-home_team, away_team, commence_time, a stable event id and a `completed` flag.
-Both cost 0 credits, so covering every configured league is free -- a full
-sweep of all seven moved the monthly counter by less than 400 of 1,000,000.
+UPCOMING fixtures for every other league come from ParlayAPI's `/events` and
+`/scores` -- home_team, away_team, commence_time, a stable event id and a
+`completed` flag, both at 0 credits. A full sweep of every league moved the
+monthly counter by under 400 of 1,000,000.
 
-WHY THIS WAS WORTH DOING, given ParlayAPI cannot grade anything.
-`/scores` returns TEAM scores, not player box scores, so it cannot settle a
-player prop -- `outcomes` is still MLB-only and so, therefore, is `result`.
-What the games dimension buys is LINKAGE: before this, 100% of NFL, WNBA, CFB,
-NBA and NHL board rows carried no game_id at all, which is why
-BoardLive.Recommendations.Correlations refuses to apply an opponent lift
-outside MLB ("board rows carry game_id for MLB only"), why two props on one
-player in a doubleheader could not be told apart outside MLB, and why nothing
-non-MLB could ever be graded even once an outcome feed exists.
+FINISHED games come from ESPN, because ParlayAPI cannot see them. `/events`
+lists only what is still to come, so a game that has already been played
+exists nowhere -- and a finished game is precisely the one with a box score to
+grade. Every WNBA and NHL game of 2026-09-21 was unlinkable for exactly this
+reason: ESPN had the box scores and nothing had the fixture. ESPN states
+`homeAway` per competitor, so it knows which side is home and may therefore
+create a game; where ParlayAPI already made one, `resolve_game` matches on
+teams and kickoff and returns the existing id.
+
+WHAT THE GAMES DIMENSION BUYS. Before this, 100% of NFL, WNBA, CFB, NBA and
+NHL board rows carried no game_id, which is why two props on one player could
+not be told apart outside MLB, why BoardLive.Recommendations.Correlations
+refuses an opponent lift outside MLB, and why nothing non-MLB could be graded.
+run/settle_espn.py now attaches player box scores to these fixtures, so
+`outcomes` is no longer MLB-only.
 
 A LEAGUE THAT WILL NOT MATCH STAYS UNLINKED, NEVER DUPLICATED.
 ParlayAPI names CFB teams inconsistently -- "CCAR" on one event, a full name on
@@ -207,6 +213,45 @@ def sync_parlay_league(league: str, sport_key: str | list[str], client=None,
     return res
 
 
+def sync_espn_date(league: str, date: str, client=None,
+                   verbose: bool = True) -> dict:
+    """Create/refresh one league's games on one DATE, from ESPN.
+
+    THE PAST IS THE POINT. ParlayAPI's /events lists only what is still to
+    come, so a game that has already finished exists nowhere -- and a finished
+    game is exactly the one with a box score to grade. On 2026-09-22 every
+    WNBA and NHL game played the day before was unlinkable for this reason:
+    ESPN had the box scores and nothing had the fixture.
+
+    ESPN states `homeAway` per competitor, so it knows which side is home and
+    may therefore CREATE a game -- the rule this module's docstring sets out.
+    Where ParlayAPI has already made one, `identity.resolve_game` matches on
+    teams and kickoff and returns the existing id rather than a second.
+    """
+    from shared.feeds import espn
+
+    client = client or espn.Espn()
+    res = {"league": league, "games": 0, "skipped": 0, "final": 0}
+    try:
+        games = client.final_games(league, date)
+    except (RuntimeError, KeyError) as e:
+        if verbose:
+            print(f"  {league} {date}: {e}", file=sys.stderr)
+        return res
+
+    for g in games:
+        gid = identity.resolve_game(
+            "espn", g["event_id"], league, g["commence_time"],
+            g["home"]["name"], g["away"]["name"],
+            g["home"]["abbr"], g["away"]["abbr"], status="final")
+        if gid is None:
+            res["skipped"] += 1
+            continue
+        res["games"] += 1
+        res["final"] += 1
+    return res
+
+
 def run(days: int = 3, date: str | None = None, back: int = 1,
         verbose: bool = True, league: str | None = None) -> dict:
     """Sync a window around today.
@@ -225,7 +270,8 @@ def run(days: int = 3, date: str | None = None, back: int = 1,
 
     api = MLBStats()
     want = (league or "").upper()
-    total = {"games": 0, "skipped": 0, "parlay_games": 0}
+    total = {"games": 0, "skipped": 0, "parlay_games": 0,
+             "espn_games": 0}
     with runlog.track("sync_games") as run:
         if not want or want == LEAGUE:
             for d in sorted(dates):
@@ -249,9 +295,31 @@ def run(days: int = 3, date: str | None = None, back: int = 1,
                 total["parlay_games"] += r["games"]
                 total["skipped"] += r["skipped"]
 
+        # FINISHED GAMES, WHICH PARLAYAPI CANNOT SEE. Run over the same date
+        # window as MLB, so yesterday's fixtures exist for run/settle_espn.py
+        # to attach box scores to.
+        from shared.feeds import espn as _espn
+
+        espn_leagues = [lg for lg in _espn.SPORT_PATHS
+                        if not want or lg.upper() == want]
+        if espn_leagues:
+            if verbose:
+                print("finished games (ESPN):")
+            client = _espn.Espn()
+            for lg in sorted(espn_leagues):
+                got = 0
+                for d in sorted(dates):
+                    r = sync_espn_date(lg, d, client=client, verbose=verbose)
+                    got += r["games"]
+                    total["espn_games"] += r["games"]
+                    total["skipped"] += r["skipped"]
+                if verbose:
+                    print(f"  {lg:<10s} {got} final game(s)")
+
         s = identity.stats()
         run.update(dates=len(dates), games_synced=total["games"],
                    parlay_games=total["parlay_games"],
+                   espn_games=total["espn_games"],
                    skipped=total["skipped"], games_total=s["games"],
                    teams_total=s["teams"])
     if verbose:
