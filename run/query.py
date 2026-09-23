@@ -145,6 +145,51 @@ EXAMPLES: dict[str, tuple[str, str]] = {
         GROUP BY league
         ORDER BY rows DESC
         """),
+    # EVERY PRICE WE EVER SAW FOR ONE PROP, IN ORDER, ENDING IN THE RESULT.
+    #
+    # This is the question `line_moves` exists to answer, and the reason it
+    # is INSERT-only: each row is one STATE (a price that held for a while),
+    # not a sample, so `held_minutes` is real and the series has no gaps.
+    #
+    # `series_id`, never `player` alone -- one player has several props, and
+    # on a doubleheader the same prop twice. See shared/views.py for why
+    # projection_id needs the COALESCE fallback.
+    "line_history": (
+        "Every observed price for the most-watched GRADED prop, oldest "
+        "first, ending in what actually happened",
+        """
+        SELECT observed_at, held_minutes, book, book_line, pp_line,
+               over_american, under_american, fair_prob, edge, pp_side,
+               time_to_game_hrs, result, actual_value
+        FROM v_edge
+        WHERE series_id = (
+            SELECT series_id FROM v_edge
+            WHERE result IS NOT NULL
+            GROUP BY series_id
+            ORDER BY COUNT(*) DESC
+            LIMIT 1)
+        ORDER BY observed_at, book
+        """),
+    # WHY `result` IS USUALLY NULL, as a number rather than a guess.
+    #
+    # A leg can only be graded if its board row resolved to a GAME, and
+    # `games`/`outcomes` are MLB-only (one source: mlb_statsapi). Everything
+    # else on the board is ungradeable by construction, not by accident --
+    # so a low fill here is a coverage fact to read, not a bug to chase.
+    "grading_gap": (
+        "How much of the price history can ever carry a result, and why",
+        """
+        SELECT m.league,
+               COUNT(*)                                    AS states,
+               SUM(m.projection_id IS NOT NULL)            AS has_projection_id,
+               SUM(g.projection_id IS NOT NULL)            AS graded,
+               ROUND(100.0 * SUM(g.projection_id IS NOT NULL)
+                     / COUNT(*), 2)                        AS pct_graded
+        FROM line_moves m
+        LEFT JOIN graded_legs g ON g.projection_id = m.projection_id
+        GROUP BY m.league
+        ORDER BY states DESC
+        """),
 }
 
 
