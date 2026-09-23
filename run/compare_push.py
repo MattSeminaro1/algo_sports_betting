@@ -370,7 +370,7 @@ def capture_elixir() -> dict:
     }
 
 
-def main() -> int:
+def _parse_args(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--reuse", action="store_true",
                     help="do not re-run the batch; use the last capture")
@@ -386,8 +386,11 @@ def main() -> int:
     ap.add_argument("--date", help="slate date for --from-report (YYYY-MM-DD)")
     ap.add_argument("--record", action="store_true",
                     help="store the diff in push_comparisons")
-    a = ap.parse_args()
+    return ap.parse_args(argv)
 
+
+def _compare(a) -> dict:
+    """The whole comparison. Returns the metrics for the runlog."""
     OUT.mkdir(parents=True, exist_ok=True)
     stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
     slate = a.date or datetime.date.today().isoformat()
@@ -402,12 +405,7 @@ def main() -> int:
                 # box, so "no report today" is the ordinary state and must not
                 # light up the doctor's task check every morning.
                 print(e, file=sys.stderr)
-                if a.record:
-                    from shared import runlog
-
-                    with runlog.track("push_compare") as rec:
-                        rec.update(skipped="no batch report")
-                return 0
+                return {"skipped": "no batch report"}
             slate = batch["date"]
         elif a.reuse and (OUT / "_batch.json").exists():
             batch = json.loads((OUT / "_batch.json").read_text(encoding="utf-8"))
@@ -459,16 +457,8 @@ def main() -> int:
             print(f"  E   {leg['player']} {leg['side']} {leg['line']} {leg['stat']}")
 
         if a.record:
-            from shared import comparestore, runlog
+            from shared import comparestore
 
-            with runlog.track("push_compare") as rec:
-                rec.update(slate=slate, report_age_h=age,
-                           agreed=len(d["agreed"]),
-                           conflict=len(d["conflict"]),
-                           batch_only=len(d["batch_only"]),
-                           elixir_only=len(d["elixir_only"]),
-                           batch_plays=batch["plays"],
-                           elixir_plays=elixir["plays"])
             comparestore.record({
                 "slate_date": slate,
                 "source": "live" if a.live else "tree",
@@ -487,7 +477,36 @@ def main() -> int:
             })
             print(f"\nrecorded to push_comparisons ({slate})")
 
+        metrics = {"slate": slate, "report_age_h": age, "stale": stale,
+                   "agreed": len(d["agreed"]), "conflict": len(d["conflict"]),
+                   "batch_only": len(d["batch_only"]),
+                   "elixir_only": len(d["elixir_only"]),
+                   "batch_plays": batch["plays"],
+                   "elixir_plays": elixir["plays"]}
+    else:
+        metrics = {"elixir_plays": elixir["plays"]}
+
     print(f"\nwritten to {OUT}")
+    return metrics
+
+
+def main() -> int:
+    a = _parse_args()
+    if not a.record:
+        _compare(a)
+        return 0
+
+    # THE RUNLOG MUST WRAP THE WORK, NOT THE BOOKKEEPING.
+    #
+    # It used to wrap only the final rec.update(), which measured nothing and
+    # -- far worse -- recorded nothing when the work FAILED: a live node that
+    # would not answer killed the process before the block was ever entered,
+    # so the one row built to notice a failure was never written. Found by a
+    # duration of 0.0s on a run that does an rpc to that node.
+    from shared import runlog
+
+    with runlog.track("push_compare") as rec:
+        rec.update(**_compare(a))
     return 0
 
 

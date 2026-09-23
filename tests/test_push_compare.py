@@ -208,3 +208,50 @@ def test_values_land_in_the_right_columns_after_a_late_added_column():
     got = comparestore.recent(1)[0]
     assert got["report_age_h"] == 6.2, "the age landed in the wrong column"
     assert got["legs_json"].startswith("{")
+
+
+# THE RUNLOG MUST WRAP THE WORK, NOT THE BOOKKEEPING.
+#
+# It used to wrap only the final rec.update(): the duration measured nothing,
+# and a live node that would not answer killed the process before the block
+# was ever entered -- so the one row built to notice a failure was never
+# written at all. A job that fails silently is worse than one that fails.
+def test_a_failure_in_the_work_is_recorded_as_a_failed_run(monkeypatch):
+    from run import compare_push
+    from shared import runlog
+
+    def boom(_a):
+        raise RuntimeError("could not reach the running board_live node")
+
+    monkeypatch.setattr(compare_push, "_compare", boom)
+    monkeypatch.setattr(compare_push, "_parse_args",
+                        lambda argv=None: type("A", (), {"record": True})())
+
+    with pytest.raises(RuntimeError):
+        compare_push.main()
+
+    last = runlog.last("push_compare")
+    assert last is not None, "the failure left no runlog row at all"
+    assert last["status"] != "ok"
+    assert "board_live" in (last["error"] or "")
+
+
+def test_a_successful_run_times_the_work_not_the_bookkeeping(monkeypatch):
+    from run import compare_push
+    from shared import runlog
+
+    def slow(_a):
+        import time as _t
+        _t.sleep(0.05)
+        return {"agreed": 3, "conflict": 0}
+
+    monkeypatch.setattr(compare_push, "_compare", slow)
+    monkeypatch.setattr(compare_push, "_parse_args",
+                        lambda argv=None: type("A", (), {"record": True})())
+
+    assert compare_push.main() == 0
+
+    last = runlog.last("push_compare")
+    assert last["status"] == "ok"
+    assert last["duration_s"] >= 0.05, "the runlog is not timing the work"
+    assert '"agreed": 3' in last["metrics"] or "'agreed': 3" in last["metrics"]
