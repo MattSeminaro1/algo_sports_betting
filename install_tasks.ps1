@@ -142,7 +142,7 @@ $Jobs = @(
      Cmd  = Join-Path $Root ".venv\Scripts\python.exe"
      Arg  = "-m run.sync_games --days 4"
      At   = "10:00"
-     Desc = "Creates the games dimension from MLB's schedule; the only source that knows home from away" },
+     Desc = "Creates the games dimension -- who plays whom and when -- from MLB's schedule, ParlayAPI for upcoming fixtures in every other league, and ESPN for games already played. Writes no results; nothing can be graded until the fixture exists" },
   # EVERY 30 MINUTES THROUGH THE AFTERNOON, not once. A lineup posted at noon
   # is not final -- scratches happen up to first pitch -- so a single morning
   # fetch would confirm players who are later pulled, which is worse than no
