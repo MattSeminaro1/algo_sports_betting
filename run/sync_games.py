@@ -324,8 +324,9 @@ def run(days: int = 3, date: str | None = None, back: int = 1,
                    teams_total=s["teams"])
     if verbose:
         s = identity.stats()
-        print(f"\n{total['games']} MLB + {total['parlay_games']} other "
-              f"game(s) synced, {total['skipped']} skipped")
+        print(f"\n{total['games']} MLB + {total['parlay_games']} upcoming + "
+              f"{total['espn_games']} finished game(s) synced, "
+              f"{total['skipped']} skipped")
         print(f"  games table: {s['games']}, teams: {s['teams']}")
     return total
 
