@@ -176,6 +176,21 @@ $Jobs = @(
      Arg  = "-m run.snapshot_lines"
      At   = "17:10"
      Desc = "Retains the book consensus before the next run overwrites matched_latest.jsonl" },
+  # 17:20, ten minutes after snapshot lines and twenty after the batch, so the
+  # report exists and the live node has seen the same board.
+  #
+  # READS THE BATCH'S OWN REPORT rather than re-running it. daily.py exists to
+  # PUSH, and a second run either suppresses that notification or sends it
+  # twice; the 17:00 run already wrote everything this needs.
+  #
+  # NO REPORT IS A SKIP, NOT A FAILURE. batch_pickem.daily is not registered
+  # here -- it is run by hand -- so "nothing to compare today" is the ordinary
+  # state and must not light up the doctor's task check every morning.
+  @{ Name = "algo - push compare"
+     Cmd  = Join-Path $Root ".venv\Scripts\python.exe"
+     Arg  = "-m run.compare_push --from-report --live --record"
+     At   = "17:20"
+     Desc = "Diffs what batch_pickem recommended against what the live app would push, leg by leg, into push_comparisons -- counts agreeing while the legs disagree is the failure this catches" },
   # 10:30, right after settlement, so the numbers are the freshest they will be
   # all day. Reports what the archive learned and whether the machine is well;
   # it never says "place this bet" -- that is run.alerts, which stays off until
