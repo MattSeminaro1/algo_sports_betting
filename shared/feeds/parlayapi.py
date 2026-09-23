@@ -220,6 +220,20 @@ class ParlayClient:
         data, _ = self._get(f"/sports/{sport_key}/events")
         return data if isinstance(data, list) else []
 
+    def scores(self, sport_key: str) -> list[dict]:
+        """Recent and in-progress events with TEAM scores. Costs 0 credits.
+
+        Carries `completed`, which `/events` does not -- that flag is the only
+        thing here that can mark a game final.
+
+        THESE ARE TEAM SCORES, NOT BOX SCORES. There are no player stats in
+        this payload, so it cannot settle a player prop: `outcomes` still needs
+        a per-league box-score feed. It is a schedule source, not a grading
+        one. See run/sync_games.py.
+        """
+        data, _ = self._get(f"/sports/{sport_key}/scores")
+        return data if isinstance(data, list) else []
+
     def props(self, sport_key: str, bookmaker: str) -> list[dict]:
         """Every prop row for ONE book. 3 credits.
 
