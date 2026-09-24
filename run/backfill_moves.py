@@ -17,6 +17,14 @@ IDEMPOTENT BY WATERMARK. It only inserts states newer than the newest
 first_seen already in the table, so running it twice does not double the rows.
 It is deliberately not a per-row existence check: at 6,725 rows a day that
 would be a SELECT per candidate for no benefit.
+
+THE WATERMARK ALSO MEANS THIS CANNOT UNDO A DELETION, which is deliberate.
+77,358 pre-2026-09-19 rows were deleted on 2026-09-23 because the matcher was
+not yet emitting `projection_id` (nor player_id, stat_key, or the american
+prices), so they could never be graded -- see shared/movestore.py. The archive
+still holds those days and is authoritative, but it lacks the same fields, so
+replaying them would rebuild exactly the same unusable rows. Since the
+watermark is MAX(first_seen), it will not.
 """
 
 from __future__ import annotations

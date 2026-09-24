@@ -30,6 +30,27 @@ what price -- a fact, true forever. Whether the over hit is a verdict relative
 to a line, and belongs in a view joined to `graded_legs`. That is the repo's
 first rule (store the value, not the verdict) and the reason this table never
 needs rewriting when grading changes.
+
+A ROW WITHOUT `projection_id` CANNOT BE GRADED, AND 77,358 OF THEM WERE
+DELETED ON 2026-09-23. Do not put them back.
+
+The matcher only began emitting `projection_id` on 2026-09-19. Everything
+before that -- 2026-09-12 to 09-19, 38% of the table -- also lacked
+`player_id`, `stat_key`, `board_source`, both american prices, and (for 87% of
+them) `start_time` and `secs_to_game`. So those rows could not be joined to
+`graded_legs` by projection OR by identity, could not be re-devigged or
+checked for price coherence, and carried no time-to-game. They were a book
+number with a timestamp and nothing to tie it to.
+
+THEY ARE NOT RECOVERABLE BY REPLAY, and that is the point worth knowing:
+`data/events` is authoritative and still holds those days, but the ARCHIVE
+lacks the fields too -- the matcher was not writing them yet -- so
+run/backfill_moves.py would rebuild exactly the same unusable rows. The
+watermark is MAX(first_seen), so it will not try.
+
+The deletion cost nothing that analysis could reach and returned 100 MB
+(230.8 -> 130.0). A row that cannot be tied to a projection cannot answer the
+question this table exists for.
 """
 
 from __future__ import annotations
