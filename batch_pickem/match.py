@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import statistics
+import sys
 from collections import defaultdict
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -343,11 +344,23 @@ def run_all_parlay(books: list[str] | None = None) -> list[MatchedProp]:
         # book alone first and only commit the rest once props are known to
         # exist, capping the waste on a dormant league at 3 credits.
         probe = books[0]
+        # AN ERROR AND AN EMPTY BOARD ARE DIFFERENT ANSWERS, and printing the
+        # same sentence for both is how MLB vanished silently on 2026-09-23.
+        # "no props" is the expected, cheap outcome for a dormant league; a
+        # league lost to a failed call is a GAP in the day's coverage and has
+        # to read like one. The client already retries 503s (see
+        # shared/feeds/parlayapi.py), so reaching here means it stayed broken.
+        failed = None
         try:
             rows = client.props(cfg["sport_key"], probe)
         except RuntimeError as e:
-            print(f"  {probe}: {e}")
+            failed = e
             rows = []
+        if failed is not None:
+            print(f"!! {league}: SKIPPED -- {probe} failed after retries, so "
+                  f"this league is missing from today's match entirely. "
+                  f"{failed}", file=sys.stderr)
+            continue
         if not rows:
             print(f"{league}: no props from {probe}, skipping "
                   f"(3 credits spent, {3 * (len(books) - 1)} saved)")

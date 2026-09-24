@@ -31,6 +31,7 @@ Self-test (live, ~6 credits):
 from __future__ import annotations
 
 import json
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -198,18 +199,58 @@ class ParlayClient:
         self.base = base
         self.quota = Quota()
 
+    # RETRY THE ERRORS THAT ASK TO BE RETRIED.
+    #
+    # On 2026-09-23 the 17:00 batch lost its ENTIRE MLB slate -- 7,525 board
+    # rows, plus NBA and NHL -- to this:
+    #
+    #   bet365: ParlayAPI /sports/baseball_mlb/props -> HTTP 503:
+    #     {"error":"props_temporarily_busy",
+    #      "detail":"The props board is being rebuilt under load.
+    #                Retry in a couple of seconds."}
+    #   MLB: no props from bet365, skipping (3 credits spent, 6 saved)
+    #
+    # run_all_parlay probes one book before committing to a league, so a
+    # single transient failure at one instant discards the whole sport for the
+    # day. The response literally says to retry; nothing did. Every non-MLB
+    # leg in that night's push came from the app rather than the batch, and it
+    # read as a disagreement between two systems rather than one going blind.
+    #
+    # Retried HERE, in the client, so /events, /scores and /odds get it too
+    # rather than only the one call that happened to hurt.
+    _RETRY_STATUS = frozenset({429, 500, 502, 503, 504})
+    _RETRY_ATTEMPTS = 4
+    _RETRY_BACKOFF_S = 2.0
+
     def _get(self, path: str, **params: Any) -> tuple[Any, dict[str, str]]:
         params["apiKey"] = self.api_key
         url = f"{self.base}{path}?{urllib.parse.urlencode(params)}"
         req = urllib.request.Request(url, headers={"User-Agent": "algo-scanner/1.0"})
-        try:
-            with urllib.request.urlopen(req, timeout=90) as r:
-                body, headers = r.read(), dict(r.headers)
-        except urllib.error.HTTPError as e:
-            raise RuntimeError(f"ParlayAPI {path} -> HTTP {e.code}: "
-                               f"{e.read()[:200].decode('utf-8', 'replace')}") from e
-        except urllib.error.URLError as e:
-            raise RuntimeError(f"ParlayAPI {path} unreachable: {e.reason}") from e
+
+        last = None
+        for attempt in range(self._RETRY_ATTEMPTS):
+            try:
+                with urllib.request.urlopen(req, timeout=90) as r:
+                    body, headers = r.read(), dict(r.headers)
+                break
+            except urllib.error.HTTPError as e:
+                detail = e.read()[:200].decode("utf-8", "replace")
+                last = RuntimeError(f"ParlayAPI {path} -> HTTP {e.code}: {detail}")
+                # 4xx is a refusal, not a hiccup: a bad key or an unknown sport
+                # will answer the same way however many times it is asked.
+                if e.code not in self._RETRY_STATUS:
+                    raise last from e
+            except urllib.error.URLError as e:
+                last = RuntimeError(f"ParlayAPI {path} unreachable: {e.reason}")
+
+            if attempt == self._RETRY_ATTEMPTS - 1:
+                raise last
+            # Linear, not exponential: the server says "a couple of seconds",
+            # and a props board being rebuilt is measured in seconds rather
+            # than minutes. Four tries spans ~12s, well inside the batch's
+            # tolerance and far short of a stall.
+            time.sleep(self._RETRY_BACKOFF_S * (attempt + 1))
+
         rem = headers.get("x-requests-remaining")
         if rem and rem.isdigit():
             self.quota.remaining = int(rem)
