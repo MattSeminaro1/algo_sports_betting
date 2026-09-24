@@ -62,6 +62,57 @@ defmodule BoardLive.Recommendations.Pusher do
 
   def intervals, do: @intervals
 
+  # FIXED TIMES, BECAUSE "EVERY 4 HOURS" IS NOT "AT 17:00".
+  #
+  # An interval answers "how often"; it cannot answer "when". Someone who
+  # wants the app's view beside the 17:00 batch has no interval that does it
+  # -- the phase drifts with whenever the service last restarted, so the same
+  # setting lands at 16:40 one day and 20:40 the next.
+  #
+  # LOCAL TIME, not UTC. A slate belongs to a local evening, and this is the
+  # same wall clock BoardLive.Lineups reads the board's dates on. UTC would
+  # move the push an hour twice a year, in the direction nobody wants.
+  @time_re ~r/^([01]\d|2[0-3]):([0-5]\d)$/
+
+  # A MISSED SLOT IS NOT FIRED LATE FOREVER. If the service is down at 17:00
+  # and starts at 17:20 the push is still useful; at 23:00 it is not, and
+  # would arrive looking like a recommendation for games that have finished.
+  # Beyond the grace window the slot is marked done for the day WITHOUT
+  # pushing, which is the honest outcome -- silence rather than a stale alert.
+  @grace_minutes 60
+  def grace_minutes, do: @grace_minutes
+
+  @doc """
+  Times of day to push at, as "HH:MM" strings in local time.
+
+  Independent of the interval: both may be set, either may be empty. Returns
+  `{:ok, normalised}` or `{:error, bad}` naming every value it refused --
+  silently dropping a typo would mean a push that never comes and no way to
+  see why.
+  """
+  def set_times(times) when is_list(times) do
+    {ok, bad} =
+      times
+      |> Enum.map(&String.trim(to_string(&1)))
+      |> Enum.reject(&(&1 == ""))
+      |> Enum.split_with(&Regex.match?(@time_re, &1))
+
+    if bad == [] do
+      GenServer.call(__MODULE__, {:set_times, Enum.sort(Enum.uniq(ok))})
+    else
+      {:error, bad}
+    end
+  end
+
+  @doc "Parse a comma/space separated list into times, for the UI form."
+  def parse_times(text) do
+    text
+    |> to_string()
+    |> String.split([",", " ", ";"], trim: true)
+    |> Enum.map(&String.trim/1)
+    |> Enum.reject(&(&1 == ""))
+  end
+
   def start_link(_opts), do: GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
 
   @doc "Current schedule and what it last did -- for the Control tab."
@@ -80,9 +131,15 @@ defmodule BoardLive.Recommendations.Pusher do
     Phoenix.PubSub.subscribe(BoardLive.PubSub, BoardLive.Matcher.topic())
     Process.send_after(self(), :tick, @topic_check_ms)
 
+    settings = load_settings()
+
     {:ok,
      %{
-       interval_minutes: load_interval(),
+       interval_minutes: settings.interval_minutes,
+       at_times: settings.at_times,
+       # {"HH:MM" => "YYYY-MM-DD"} of slots already handled. Persisted, so a
+       # restart at 17:05 does not re-fire a slot that already went at 17:00.
+       fired_on: settings.fired_on,
        matches: [],
        last_fingerprint: nil,
        last_push_at: nil,
@@ -97,6 +154,8 @@ defmodule BoardLive.Recommendations.Pusher do
     {:reply,
      %{
        interval_minutes: state.interval_minutes,
+       at_times: Map.get(state, :at_times) || [],
+       next_at: next_at(Map.get(state, :at_times) || []),
        last_push_at: state.last_push_at,
        last_result: state.last_result,
        sent_count: state.sent_count,
@@ -108,10 +167,28 @@ defmodule BoardLive.Recommendations.Pusher do
   def handle_call(:window_size, _from, state), do: {:reply, length(state.matches), state}
 
   def handle_call({:set_interval, minutes}, _from, state) do
-    save_interval(minutes)
+    state = %{state | interval_minutes: minutes, last_push_at: now_ms()}
+    save_settings(state)
     # The clock restarts from the change, so setting "every hour" does not fire
     # immediately because an hour happened to have passed since boot.
-    {:reply, :ok, %{state | interval_minutes: minutes, last_push_at: now_ms()}}
+    {:reply, :ok, state}
+  end
+
+  def handle_call({:set_times, times}, _from, state) do
+    # A SLOT ALREADY PAST TODAY IS MARKED DONE, NOT FIRED. Adding "17:00" at
+    # 19:00 must not push immediately -- the user asked for 17:00, and the
+    # first one they meant is tomorrow's.
+    today = local_date()
+    now = local_hhmm()
+
+    fired =
+      Enum.reduce(times, state.fired_on, fn t, acc ->
+        if t <= now, do: Map.put(acc, t, today), else: acc
+      end)
+
+    state = %{state | at_times: times, fired_on: Map.take(fired, times)}
+    save_settings(state)
+    {:reply, :ok, state}
   end
 
   @impl true
@@ -126,15 +203,101 @@ defmodule BoardLive.Recommendations.Pusher do
 
   def handle_info(_other, state), do: {:noreply, state}
 
-  defp maybe_push(%{interval_minutes: nil} = state), do: state
   defp maybe_push(%{matches: []} = state), do: state
 
   defp maybe_push(state) do
-    due? =
-      is_nil(state.last_push_at) or
-        now_ms() - state.last_push_at >= state.interval_minutes * 60_000
+    # FIXED TIMES ARE CHECKED FIRST AND ALWAYS, even when an interval is also
+    # set: "at 17:00" is a promise about a moment, and an interval that
+    # happened to fire at 16:58 must not swallow it.
+    case due_slot(state) do
+      nil -> if interval_due?(state), do: do_push(state), else: state
+      slot -> fire_slot(state, slot)
+    end
+  end
 
-    if due?, do: do_push(state), else: state
+  defp interval_due?(%{interval_minutes: nil}), do: false
+
+  defp interval_due?(state) do
+    is_nil(state.last_push_at) or
+      now_ms() - state.last_push_at >= state.interval_minutes * 60_000
+  end
+
+  @doc false
+  # The latest configured time that has come round today and not been handled.
+  # Compared as "HH:MM" strings, which sort correctly because both sides are
+  # zero-padded 24h.
+  #
+  # `Map.get` rather than `state.at_times`: a state built without the key --
+  # every test predating fixed times, and any state restored from an older
+  # settings file -- means "no fixed times", which is an answer, not a crash.
+  def due_slot(state) do
+    times = Map.get(state, :at_times) || []
+    fired = Map.get(state, :fired_on) || %{}
+
+    if times == [] do
+      nil
+    else
+      today = local_date()
+      now = local_hhmm()
+
+      times
+      |> Enum.filter(&(&1 <= now and Map.get(fired, &1) != today))
+      |> Enum.sort()
+      |> List.last()
+    end
+  end
+
+  defp fire_slot(state, slot) do
+    today = local_date()
+    fired = Map.put(Map.get(state, :fired_on) || %{}, slot, today)
+    state = Map.put(state, :fired_on, fired)
+    save_settings(state)
+
+    if within_grace?(slot) do
+      do_push(state)
+    else
+      # Marked done without pushing -- see @grace_minutes. Logged rather than
+      # silent, because "my 17:00 push never came" needs an answer.
+      Logger.info(
+        "Recommendations.Pusher: skipped #{slot} -- more than " <>
+          "#{@grace_minutes}m late, the slate it referred to has moved on"
+      )
+
+      state
+    end
+  end
+
+  defp within_grace?(slot) do
+    with [h, m] <- String.split(slot, ":"),
+         {hh, ""} <- Integer.parse(h),
+         {mm, ""} <- Integer.parse(m) do
+      now = local_now()
+      minutes_now = now.hour * 60 + now.minute
+      minutes_now - (hh * 60 + mm) <= @grace_minutes
+    else
+      _ -> false
+    end
+  end
+
+  @doc false
+  # The next time a fixed slot will fire, as "HH:MM", or nil. For the UI, so
+  # the Control tab can say when rather than only what.
+  def next_at([]), do: nil
+
+  def next_at(times) do
+    now = local_hhmm()
+    Enum.find(Enum.sort(times), &(&1 > now)) || List.first(Enum.sort(times))
+  end
+
+  defp local_now, do: BoardLive.LocalTime.to_local(DateTime.utc_now())
+
+  defp local_date, do: local_now() |> NaiveDateTime.to_date() |> Date.to_iso8601()
+
+  defp local_hhmm do
+    now = local_now()
+
+    String.pad_leading(Integer.to_string(now.hour), 2, "0") <>
+      ":" <> String.pad_leading(Integer.to_string(now.minute), 2, "0")
   end
 
   defp do_push(state) do
@@ -229,22 +392,57 @@ defmodule BoardLive.Recommendations.Pusher do
     Path.join(Application.get_env(:board_live, :repo_root, "."), "data/pusher_settings.json")
   end
 
-  defp load_interval do
-    with {:ok, body} <- File.read(settings_path()),
-         {:ok, %{"interval_minutes" => m}} <- JSON.decode(body),
-         true <- is_integer(m) do
-      m
-    else
-      _ -> nil
-    end
+  # EVERY FIELD READ SEPARATELY, so a file written before `at_times` existed
+  # still yields a usable interval instead of falling through to defaults --
+  # the settings file predates fixed times on any box that already had one.
+  defp load_settings do
+    raw =
+      case File.read(settings_path()) do
+        {:ok, body} ->
+          case JSON.decode(body) do
+            {:ok, %{} = m} -> m
+            _ -> %{}
+          end
+
+        _ ->
+          %{}
+      end
+
+    interval = raw["interval_minutes"]
+
+    times =
+      case raw["at_times"] do
+        list when is_list(list) -> Enum.filter(list, &(is_binary(&1) and Regex.match?(@time_re, &1)))
+        _ -> []
+      end
+
+    fired =
+      case raw["fired_on"] do
+        %{} = m -> for {k, v} <- m, is_binary(k) and is_binary(v), into: %{}, do: {k, v}
+        _ -> %{}
+      end
+
+    %{
+      interval_minutes: if(is_integer(interval), do: interval),
+      at_times: Enum.sort(times),
+      fired_on: fired
+    }
   rescue
-    _ -> nil
+    _ -> %{interval_minutes: nil, at_times: [], fired_on: %{}}
   end
 
-  defp save_interval(minutes) do
+  defp save_settings(state) do
     path = settings_path()
     File.mkdir_p!(Path.dirname(path))
-    File.write!(path, JSON.encode!(%{interval_minutes: minutes}))
+
+    File.write!(
+      path,
+      JSON.encode!(%{
+        interval_minutes: Map.get(state, :interval_minutes),
+        at_times: Map.get(state, :at_times) || [],
+        fired_on: Map.get(state, :fired_on) || %{}
+      })
+    )
   rescue
     e -> Logger.warning("Recommendations.Pusher: could not save settings (#{Exception.message(e)})")
   end

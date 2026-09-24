@@ -781,6 +781,11 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     # thinks the controls are cosmetic will widen `legs` past the measured
     # 2..3, and one who does not know the ordering rule will "simplify" the
     # correlation test to run after max_by and empty the push again.
+    # THE TWO SCHEDULES. A reader who thinks an interval can land at a fixed
+    # time will "simplify" the fixed times away, and the push drifts again.
+    assert html =~ "BoardLive.Recommendations.Pusher"
+    assert html =~ "&quot;Every&quot; answers how often"
+    assert html =~ "at most\n        once a day" or html =~ "once a day"
     assert html =~ "BoardLive.Recommendations.Filters"
     assert html =~ "narrow and never widen"
     assert html =~ "filter before the entries"

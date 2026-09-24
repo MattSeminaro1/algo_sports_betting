@@ -1121,6 +1121,38 @@ defmodule BoardLiveWeb.DocsPanel do
         still requires two distinct teams.
       </p>
 
+      <h2 class="text-lg font-semibold">When the push actually goes out</h2>
+      <p>
+        <code>BoardLive.Recommendations.Pusher</code>
+        has two independent schedules, and the distinction is the whole reason
+        the second exists: <strong>"Every" answers how often, "At" answers
+        when.</strong>
+        An interval's phase is set by whenever the service last restarted, so
+        "every 4 hours" lands at 16:40 one day and 20:40 the next and can never
+        be relied on to arrive beside the 17:00 batch. A fixed time can. Both
+        may be on at once; either may be empty, and empty is the default --
+        the app has pushed nothing on its own unless a schedule was set.
+      </p>
+      <p>
+        Times are <strong>LOCAL</strong>, the same wall clock
+        <code>BoardLive.Lineups</code>
+        reads the board's dates on, because a slate belongs to a local evening
+        and UTC would move the push an hour twice a year. A slot fires at most
+        once a day: the tick runs every 60 seconds, so without that a 17:00
+        time would fire every minute until midnight. Adding a time that has
+        already passed marks it done rather than firing immediately -- asking
+        for 17:00 at 19:00 means tomorrow's 17:00. And a slot more than
+        <code>@grace_minutes</code>
+        late, because the service was down, is skipped rather than sent: a
+        17:00 recommendation delivered at 23:00 describes games that have
+        finished. The skip is logged, because "my 17:00 push never came" needs
+        an answer.
+      </p>
+      <p>
+        The suppression rule still applies to both: a run that would repeat the
+        previous shortlist sends nothing. An unchanged board stays quiet.
+      </p>
+
       <h2 class="text-lg font-semibold">Narrowing what the tab offers</h2>
       <p>
         <code>BoardLive.Recommendations.Filters</code>

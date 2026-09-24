@@ -82,6 +82,7 @@ defmodule BoardLiveWeb.DashboardLive do
      |> assign(:rec_filters, BoardLive.Recommendations.Filters.default())
      |> assign(:push_result, nil)
      |> assign(:pusher, pusher_status())
+     |> assign(:push_times_error, nil)
      |> assign(:reconcile_request, nil)
      |> assign_performance()
      |> assign_history_placeholder()}
@@ -203,6 +204,24 @@ defmodule BoardLiveWeb.DashboardLive do
 
     BoardLive.Recommendations.Pusher.set_interval(parsed)
     {:noreply, assign(socket, :pusher, pusher_status())}
+  end
+
+  # A TYPO MUST SAY SO. Silently dropping "7:00" would leave the user with a
+  # schedule they believe is set and a push that never comes, and no way to
+  # tell the two apart -- so the refused values are named back at them.
+  def handle_event("set_push_times", %{"times" => text}, socket) do
+    alias BoardLive.Recommendations.Pusher
+
+    case Pusher.set_times(Pusher.parse_times(text)) do
+      :ok ->
+        {:noreply,
+         socket
+         |> assign(:pusher, pusher_status())
+         |> assign(:push_times_error, nil)}
+
+      {:error, bad} ->
+        {:noreply, assign(socket, :push_times_error, Enum.join(bad, ", "))}
+    end
   end
 
   # Sends the Recommendations shortlist to the phone. Kept with the other
@@ -582,8 +601,13 @@ defmodule BoardLiveWeb.DashboardLive do
     BoardLive.Recommendations.Pusher.status()
   catch
     :exit, _ ->
+      # EVERY KEY THE TEMPLATE READS, including the fixed-time ones. This
+      # clause exists for the case where the Pusher is down, which is exactly
+      # when a missing key would take the whole Control tab with it.
       %{
         interval_minutes: nil,
+        at_times: [],
+        next_at: nil,
         last_push_at: nil,
         last_result: nil,
         sent_count: 0,
@@ -1220,7 +1244,8 @@ defmodule BoardLiveWeb.DashboardLive do
             shortlist sends nothing instead</strong>, so an unchanged board stays
             quiet. The manual button still works and is unaffected.
           </p>
-          <form phx-change="set_push_interval" class="flex items-center gap-3">
+          <form id="push-interval" phx-change="set_push_interval" class="flex items-center gap-3">
+            <label class="text-xs text-gray-500 w-20">Every</label>
             <select name="minutes" class="border rounded px-2 py-1 text-sm">
               <option
                 :for={{label, value} <- BoardLive.Recommendations.Pusher.intervals()}
@@ -1234,6 +1259,35 @@ defmodule BoardLiveWeb.DashboardLive do
               {@pusher.window} matches held · {@pusher.sent_count} sent · {@pusher.suppressed_count} suppressed
             </span>
           </form>
+
+          <form id="push-at" phx-submit="set_push_times" class="flex items-center gap-3 mt-2">
+            <label class="text-xs text-gray-500 w-20">At</label>
+            <input
+              type="text"
+              name="times"
+              value={Enum.join(@pusher.at_times, ", ")}
+              placeholder="17:00, 09:30"
+              class="border rounded px-2 py-1 text-sm font-mono w-40"
+            />
+            <button type="submit" class="px-2 py-1 rounded border text-xs">set</button>
+            <span :if={@pusher.next_at} class="text-xs text-gray-500">
+              next at {@pusher.next_at} local
+            </span>
+            <span :if={@pusher.at_times == []} class="text-xs text-gray-400">
+              no fixed times
+            </span>
+          </form>
+          <p class="text-xs text-gray-500 mt-1">
+            <strong>"Every" answers how often; "At" answers when.</strong>
+            An interval drifts with whenever the service last restarted, so it
+            cannot land beside the 17:00 batch -- set a time for that. Both may
+            be on at once, times are LOCAL, and a time more than
+            {BoardLive.Recommendations.Pusher.grace_minutes()}m late (service
+            was down) is skipped rather than sent for a slate that has moved on.
+          </p>
+          <div :if={@push_times_error} class="text-xs text-red-600 mt-1">
+            not a 24h HH:MM time: {@push_times_error}
+          </div>
           <div :if={@pusher.last_result} class="text-xs text-gray-500 mt-1">
             last: {@pusher.last_result}
           </div>
