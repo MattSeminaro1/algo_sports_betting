@@ -355,4 +355,110 @@ defmodule BoardLive.Recommendations.PusherTest do
   test "the grace window is stated, not implied" do
     assert Pusher.grace_minutes() == 60
   end
+
+  # ---------------------------------------------------------------------
+  # PAUSE.
+  #
+  # A MASTER SWITCH, NOT A SETTING TO RETYPE. Clearing the times to go quiet
+  # for an evening means typing them back from memory afterwards, and a
+  # schedule reconstructed from memory is one that quietly loses a slot.
+  # ---------------------------------------------------------------------
+  describe "pause" do
+    test "pausing keeps the schedule it silences" do
+      isolated(fn ->
+        s = state(%{at_times: [], fired_on: %{}})
+        {:reply, :ok, a} = Pusher.handle_call({:set_interval, 60}, nil, s)
+        {:reply, :ok, b} = Pusher.handle_call({:set_times, ["23:59"]}, nil, a)
+        {:reply, :ok, c} = Pusher.handle_call({:set_paused, true}, nil, b)
+        {:reply, status, _} = Pusher.handle_call(:status, nil, c)
+
+        assert status.paused
+        assert status.interval_minutes == 60, "pausing cleared the interval"
+        assert status.at_times == ["23:59"], "pausing cleared the times"
+      end)
+    end
+
+    test "an interval does not fire while paused" do
+      isolated(fn ->
+        with_working_notifier()
+        s = state(%{interval_minutes: 30, paused: true, at_times: [],
+                    fired_on: %{}, matches: board()})
+
+        {:noreply, ticked} = Pusher.handle_info(:tick, s)
+
+        assert ticked.sent_count == 0
+      end)
+    end
+
+    # A SLOT THAT COMES DUE WHILE PAUSED IS CONSUMED, NOT QUEUED. Resuming at
+    # 17:30 must not immediately fire the 17:00 that was deliberately
+    # silenced -- the next one you get is the next one that comes round.
+    test "a time that passes while paused is skipped, not queued" do
+      isolated(fn ->
+        with_working_notifier()
+        s = state(%{paused: true, at_times: ["00:00"], fired_on: %{},
+                    matches: board()})
+
+        {:noreply, ticked} = Pusher.handle_info(:tick, s)
+
+        assert ticked.sent_count == 0, "a paused schedule pushed"
+        assert Pusher.due_slot(ticked) == nil,
+               "the slot was left queued and will fire the moment we resume"
+
+        # Resuming must not then fire it.
+        {:reply, :ok, resumed} = Pusher.handle_call({:set_paused, false}, nil, ticked)
+        {:noreply, after_resume} = Pusher.handle_info(:tick, resumed)
+        assert after_resume.sent_count == 0, "resuming fired a silenced slot"
+      end)
+    end
+
+    test "resuming restarts the interval clock rather than firing at once" do
+      isolated(fn ->
+        with_working_notifier()
+        s = state(%{interval_minutes: 30, paused: true, at_times: [],
+                    fired_on: %{}, matches: board(), last_push_at: nil})
+
+        {:reply, :ok, resumed} = Pusher.handle_call({:set_paused, false}, nil, s)
+        {:noreply, ticked} = Pusher.handle_info(:tick, resumed)
+
+        refute resumed.paused
+        assert ticked.sent_count == 0,
+               "an interval fired immediately on resume because the clock kept running"
+      end)
+    end
+
+    test "pause survives a restart" do
+      isolated(fn ->
+        s = state(%{at_times: [], fired_on: %{}})
+        {:reply, :ok, a} = Pusher.handle_call({:set_times, ["23:59"]}, nil, s)
+        {:reply, :ok, _} = Pusher.handle_call({:set_paused, true}, nil, a)
+
+        {:ok, loaded} = Pusher.init(%{})
+
+        assert loaded.paused
+        assert loaded.at_times == ["23:59"]
+      end)
+    end
+
+    # A MISSING KEY IS AN OLDER FILE, not a pause. Defaulting the other way
+    # would silently stop a schedule that was working.
+    test "a settings file without the key is not paused" do
+      isolated(fn ->
+        path = Path.join(Application.get_env(:board_live, :repo_root), "data/pusher_settings.json")
+        File.mkdir_p!(Path.dirname(path))
+        File.write!(path, ~s({"interval_minutes":60,"at_times":["17:00"]}))
+
+        {:ok, loaded} = Pusher.init(%{})
+
+        refute loaded.paused
+        assert loaded.interval_minutes == 60
+      end)
+    end
+
+    test "a state predating pause is treated as running" do
+      assert Pusher.due_slot(%{at_times: [], fired_on: %{}}) == nil
+      s = state(%{interval_minutes: 30, matches: board()})
+      refute Map.get(s, :paused, false)
+    end
+  end
 end

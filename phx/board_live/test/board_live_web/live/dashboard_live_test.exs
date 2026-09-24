@@ -424,6 +424,32 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     assert cleared =~ "No filters applied -- this is the whole board."
   end
 
+  # THE PUSHER IS NOT STARTED IN TESTS (config/test.exs: it would subscribe to
+  # the match topic and persist into the REAL data/ directory), so this cannot
+  # exercise the paused STATE -- pusher_test.exs does that against the
+  # callbacks directly. What it can and must cover is the wiring: a dead
+  # scheduler must not take the Control tab down when you touch the very
+  # control meant to turn it off. Before the setters caught :exit, this click
+  # killed the LiveView.
+  test "the pause control survives a scheduler that is not running", %{conn: conn} do
+    {:ok, view, _html} = live(conn, "/")
+    html = view |> element("button", "Control") |> render_click()
+
+    assert html =~ "Scheduled push to phone"
+    # The attribute, not the label: HEEx renders button text with surrounding
+    # whitespace, so matching ">pause<" fails for a reason unrelated to the
+    # control being present.
+    assert html =~ "phx-click=\"toggle_push_paused\"",
+           "no pause control on the Control tab"
+
+    after_click =
+      view |> element("button[phx-click='toggle_push_paused']") |> render_click()
+
+    assert after_click =~ "scheduler is not running",
+           "a dead scheduler was not reported"
+    assert render(view) =~ "Scheduled push to phone", "the LiveView went down"
+  end
+
   test "the leg and correlation filters are offered and selectable", %{conn: conn} do
     {:ok, view, _html} = live(conn, "/")
     html = view |> element("button", "Recommendations") |> render_click()
@@ -786,6 +812,10 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     assert html =~ "BoardLive.Recommendations.Pusher"
     assert html =~ "&quot;Every&quot; answers how often"
     assert html =~ "at most\n        once a day" or html =~ "once a day"
+    # Pause keeps the schedule; a reader who thinks it clears the times will
+    # "simplify" it into set_times([]) and lose them.
+    assert html =~ "master switch"
+    assert html =~ "CONSUMED, not queued"
     assert html =~ "BoardLive.Recommendations.Filters"
     assert html =~ "narrow and never widen"
     assert html =~ "filter before the entries"

@@ -98,10 +98,37 @@ defmodule BoardLive.Recommendations.Pusher do
       |> Enum.split_with(&Regex.match?(@time_re, &1))
 
     if bad == [] do
-      GenServer.call(__MODULE__, {:set_times, Enum.sort(Enum.uniq(ok))})
+      try do
+        GenServer.call(__MODULE__, {:set_times, Enum.sort(Enum.uniq(ok))})
+      catch
+        :exit, _ -> {:error, :unavailable}
+      end
     else
       {:error, bad}
     end
+  end
+
+  @doc """
+  Pause or resume every scheduled push, keeping the schedule itself.
+
+  A MASTER SWITCH, NOT A SETTING TO RETYPE. Clearing the times to go quiet for
+  an evening means typing them back from memory afterwards -- and a schedule
+  reconstructed from memory is one that silently loses a slot. Pausing keeps
+  both the interval and the times exactly as they are.
+
+  A SLOT THAT COMES DUE WHILE PAUSED IS CONSUMED, NOT QUEUED. Resuming at
+  17:30 must not immediately fire the 17:00 you deliberately silenced; the
+  next one you get is the next one that comes round. Same reasoning as the
+  grace window.
+  """
+  def set_paused(paused) when is_boolean(paused) do
+    GenServer.call(__MODULE__, {:set_paused, paused})
+  catch
+    # THE DASHBOARD MUST SURVIVE A DEAD PUSHER. `status/0` has always caught
+    # this; the setters did not, so a crashed scheduler would have taken the
+    # Control tab down with it the moment anyone touched the control meant to
+    # turn it off.
+    :exit, _ -> {:error, :unavailable}
   end
 
   @doc "Parse a comma/space separated list into times, for the UI form."
@@ -121,6 +148,8 @@ defmodule BoardLive.Recommendations.Pusher do
   @doc "nil to disable, or minutes between pushes. Persists across restarts."
   def set_interval(minutes) when is_nil(minutes) or is_integer(minutes) do
     GenServer.call(__MODULE__, {:set_interval, minutes})
+  catch
+    :exit, _ -> {:error, :unavailable}
   end
 
   @doc "How many matches the scheduler is currently holding -- for the UI."
@@ -137,6 +166,7 @@ defmodule BoardLive.Recommendations.Pusher do
      %{
        interval_minutes: settings.interval_minutes,
        at_times: settings.at_times,
+       paused: settings.paused,
        # {"HH:MM" => "YYYY-MM-DD"} of slots already handled. Persisted, so a
        # restart at 17:05 does not re-fire a slot that already went at 17:00.
        fired_on: settings.fired_on,
@@ -155,6 +185,7 @@ defmodule BoardLive.Recommendations.Pusher do
      %{
        interval_minutes: state.interval_minutes,
        at_times: Map.get(state, :at_times) || [],
+       paused: Map.get(state, :paused, false),
        next_at: next_at(Map.get(state, :at_times) || []),
        last_push_at: state.last_push_at,
        last_result: state.last_result,
@@ -171,6 +202,15 @@ defmodule BoardLive.Recommendations.Pusher do
     save_settings(state)
     # The clock restarts from the change, so setting "every hour" does not fire
     # immediately because an hour happened to have passed since boot.
+    {:reply, :ok, state}
+  end
+
+  def handle_call({:set_paused, paused}, _from, state) do
+    state = Map.put(state, :paused, paused)
+    save_settings(state)
+    # Resuming restarts the interval clock, so unpausing does not fire
+    # immediately because four hours happened to pass while silenced.
+    state = if paused, do: state, else: %{state | last_push_at: now_ms()}
     {:reply, :ok, state}
   end
 
@@ -206,13 +246,38 @@ defmodule BoardLive.Recommendations.Pusher do
   defp maybe_push(%{matches: []} = state), do: state
 
   defp maybe_push(state) do
-    # FIXED TIMES ARE CHECKED FIRST AND ALWAYS, even when an interval is also
-    # set: "at 17:00" is a promise about a moment, and an interval that
-    # happened to fire at 16:58 must not swallow it.
-    case due_slot(state) do
-      nil -> if interval_due?(state), do: do_push(state), else: state
-      slot -> fire_slot(state, slot)
+    cond do
+      Map.get(state, :paused, false) ->
+        # CONSUME THE SLOT, DO NOT QUEUE IT. Resuming at 17:30 must not
+        # immediately fire the 17:00 that was deliberately silenced, so a slot
+        # that comes round while paused is marked done without pushing --
+        # exactly what the grace window does to a slot that is merely late.
+        case due_slot(state) do
+          nil -> state
+          slot -> consume_slot(state, slot)
+        end
+
+      true ->
+        # FIXED TIMES ARE CHECKED FIRST AND ALWAYS, even when an interval is
+        # also set: "at 17:00" is a promise about a moment, and an interval
+        # that happened to fire at 16:58 must not swallow it.
+        case due_slot(state) do
+          nil -> if interval_due?(state), do: do_push(state), else: state
+          slot -> fire_slot(state, slot)
+        end
     end
+  end
+
+  defp consume_slot(state, slot) do
+    Logger.info("Recommendations.Pusher: #{slot} passed while paused -- not sent")
+    mark_fired(state, slot)
+  end
+
+  defp mark_fired(state, slot) do
+    fired = Map.put(Map.get(state, :fired_on) || %{}, slot, local_date())
+    state = Map.put(state, :fired_on, fired)
+    save_settings(state)
+    state
   end
 
   defp interval_due?(%{interval_minutes: nil}), do: false
@@ -248,10 +313,7 @@ defmodule BoardLive.Recommendations.Pusher do
   end
 
   defp fire_slot(state, slot) do
-    today = local_date()
-    fired = Map.put(Map.get(state, :fired_on) || %{}, slot, today)
-    state = Map.put(state, :fired_on, fired)
-    save_settings(state)
+    state = mark_fired(state, slot)
 
     if within_grace?(slot) do
       do_push(state)
@@ -425,10 +487,15 @@ defmodule BoardLive.Recommendations.Pusher do
     %{
       interval_minutes: if(is_integer(interval), do: interval),
       at_times: Enum.sort(times),
+      # NOT paused unless the file says so. A missing key is an older file,
+      # and defaulting to paused would silently stop a schedule that was
+      # working -- the failure nobody notices until they wonder why it is
+      # quiet.
+      paused: raw["paused"] == true,
       fired_on: fired
     }
   rescue
-    _ -> %{interval_minutes: nil, at_times: [], fired_on: %{}}
+    _ -> %{interval_minutes: nil, at_times: [], paused: false, fired_on: %{}}
   end
 
   defp save_settings(state) do
@@ -440,6 +507,7 @@ defmodule BoardLive.Recommendations.Pusher do
       JSON.encode!(%{
         interval_minutes: Map.get(state, :interval_minutes),
         at_times: Map.get(state, :at_times) || [],
+        paused: Map.get(state, :paused, false),
         fired_on: Map.get(state, :fired_on) || %{}
       })
     )

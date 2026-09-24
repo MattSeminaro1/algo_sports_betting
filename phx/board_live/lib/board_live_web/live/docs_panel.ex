@@ -1152,6 +1152,17 @@ defmodule BoardLiveWeb.DocsPanel do
         The suppression rule still applies to both: a run that would repeat the
         previous shortlist sends nothing. An unchanged board stays quiet.
       </p>
+      <p>
+        <strong>Pause is a master switch, not a setting to retype.</strong>
+        Going quiet for an evening by clearing the times means typing them back
+        from memory afterwards, and a schedule reconstructed from memory is one
+        that quietly loses a slot -- so pausing keeps the interval and the
+        times exactly as they are and simply sends nothing. A time that comes
+        round while paused is CONSUMED, not queued: resuming at 17:30 must not
+        fire the 17:00 that was deliberately silenced, and resuming also
+        restarts the interval clock so four hours of silence do not cash in at
+        once. The state persists, so a restart does not quietly un-pause.
+      </p>
 
       <h2 class="text-lg font-semibold">Narrowing what the tab offers</h2>
       <p>

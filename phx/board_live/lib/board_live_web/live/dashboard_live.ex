@@ -213,14 +213,30 @@ defmodule BoardLiveWeb.DashboardLive do
     alias BoardLive.Recommendations.Pusher
 
     case Pusher.set_times(Pusher.parse_times(text)) do
-      :ok ->
+      {:error, :unavailable} ->
+        {:noreply, assign(socket, :push_times_error, "scheduler is not running")}
+
+      {:error, bad} ->
+        {:noreply, assign(socket, :push_times_error, Enum.join(bad, ", "))}
+
+      _ok ->
         {:noreply,
          socket
          |> assign(:pusher, pusher_status())
          |> assign(:push_times_error, nil)}
+    end
+  end
 
-      {:error, bad} ->
-        {:noreply, assign(socket, :push_times_error, Enum.join(bad, ", "))}
+  def handle_event("toggle_push_paused", _params, socket) do
+    case BoardLive.Recommendations.Pusher.set_paused(not socket.assigns.pusher.paused) do
+      {:error, :unavailable} ->
+        {:noreply, assign(socket, :push_times_error, "scheduler is not running")}
+
+      _ok ->
+        {:noreply,
+         socket
+         |> assign(:pusher, pusher_status())
+         |> assign(:push_times_error, nil)}
     end
   end
 
@@ -607,6 +623,7 @@ defmodule BoardLiveWeb.DashboardLive do
       %{
         interval_minutes: nil,
         at_times: [],
+        paused: false,
         next_at: nil,
         last_push_at: nil,
         last_result: nil,
@@ -1236,7 +1253,26 @@ defmodule BoardLiveWeb.DashboardLive do
         </p>
 
         <div class="border rounded p-3 mb-4">
-          <div class="font-medium text-sm mb-1">Scheduled push to phone</div>
+          <div class="flex items-center justify-between mb-1">
+            <div class="font-medium text-sm">Scheduled push to phone</div>
+            <button
+              phx-click="toggle_push_paused"
+              class={[
+                "px-2 py-0.5 rounded border text-xs",
+                if(@pusher.paused,
+                  do: "bg-amber-100 border-amber-500 text-amber-800",
+                  else: "border-gray-300 text-gray-600"
+                )
+              ]}
+            >
+              {if @pusher.paused, do: "PAUSED -- resume", else: "pause"}
+            </button>
+          </div>
+          <p :if={@pusher.paused} class="text-xs text-amber-700 mb-1">
+            Paused. The schedule below is kept, and nothing is sent -- a time
+            that comes round while paused is skipped, not queued, so resuming
+            will not fire one you already silenced.
+          </p>
           <p class="text-xs text-gray-500 mb-2">
             Sends the same top-3 shortlist the Recommendations tab pushes, on a
             timer, with no browser open -- it keeps its own match window rather
@@ -1286,7 +1322,9 @@ defmodule BoardLiveWeb.DashboardLive do
             was down) is skipped rather than sent for a slate that has moved on.
           </p>
           <div :if={@push_times_error} class="text-xs text-red-600 mt-1">
-            not a 24h HH:MM time: {@push_times_error}
+            {if @push_times_error == "scheduler is not running",
+              do: "the scheduler is not running -- nothing was changed",
+              else: "not a 24h HH:MM time: #{@push_times_error}"}
           </div>
           <div :if={@pusher.last_result} class="text-xs text-gray-500 mt-1">
             last: {@pusher.last_result}
