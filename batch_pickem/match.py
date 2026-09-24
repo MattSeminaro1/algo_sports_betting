@@ -301,13 +301,19 @@ def run_all(cheap: bool = True, limit_events: int | None = None) -> list[Matched
 
 # Books used for the daily consensus. Chosen for two-sided coverage (devig
 # needs both prices) rather than brand: on a full MLB board these quote both
-# sides on ~99% of rows. Each book costs 3 credits per league, so this list
-# length IS the daily spend -- 3 books x 2 live leagues = 18 credits/day, which
-# fits the 1000/month free tier with room to spare.
+# sides on ~99% of rows. Each costs 3 credits per league.
 #
-# ORDER MATTERS: books[0] is the probe book in run_all_parlay, so the widest
-# coverage goes first. Measured over the 8135 matched props of 2026-08-25:
-# bet365 89.4%, draftkings 53.2%, fanatics 35.0%, hardrock 5.5%.
+# ORDER NO LONGER MATTERS. It used to: books[0] was the probe that decided
+# whether run_all_parlay looked at a league at all, so the widest coverage had
+# to go first. That gate is gone (see run_all_parlay) and every book is asked
+# for every league, which is what stops one book's bad minute from discarding
+# a sport.
+#
+# The ordering rationale had also gone stale. "bet365 89.4%, draftkings 53.2%"
+# was measured on MLB on 2026-08-25; by 2026-09-23 draftkings led on MLB
+# (4,881 vs 4,642) and WNBA (466 vs 268) and was the only one of the three
+# carrying NBA or NHL at all. A probe book chosen once and never re-measured
+# is a coverage decision nobody is making any more.
 #
 # hardrock dropped 2026-08-25 -- 5.5% coverage costs the same 3 credits as
 # bet365's 89.4%, and it rarely supplied the SECOND opinion on a prop that
@@ -337,37 +343,72 @@ def run_all_parlay(books: list[str] | None = None) -> list[MatchedProp]:
         if not client.list_events(cfg["sport_key"]):
             print(f"{league}: no upcoming events, skipping (0 credits)")
             continue
-        # The events check is necessary but NOT sufficient: ParlayAPI lists
-        # NBA events in August that no book actually prices, so on 2026-08-25
-        # the gate passed and the full fan-out spent 12 credits to learn there
-        # were no props -- a third of that day's total spend. Probe the widest
-        # book alone first and only commit the rest once props are known to
-        # exist, capping the waste on a dormant league at 3 credits.
-        probe = books[0]
+        # The free /events check above is necessary but NOT sufficient:
+        # ParlayAPI lists NBA events in August that no book actually prices,
+        # so a league can pass it and still cost credits to learn there are no
+        # props. That waste was the reason for the single-book probe, and is
+        # now simply accepted -- see below.
+        #
+        # EVERY BOOK, NOT A PROBE. This used to ask books[0] alone and skip
+        # the league entirely if that one call came back empty or failed --
+        # one book deciding whether a whole sport got looked at.
+        #
+        # It cost real coverage twice over. On 2026-09-23 a single 503 on
+        # bet365 discarded MLB's 7,525 board rows for the day (now also
+        # retried, in shared/feeds/parlayapi.py). And measured across every
+        # configured league the same evening:
+        #
+        #     league  bet365  draftkings  fanatics
+        #     MLB       4642        4881      1764
+        #     WNBA       268         466         0
+        #     NBA          0          41         0   <- skipped daily
+        #     NHL          0           7        -1   <- skipped daily
+        #
+        # NBA and NHL were being dropped every day because the probe book had
+        # nothing while another book did. The comment justifying the order
+        # ("bet365 89.4%, draftkings 53.2%") was measured on MLB in August and
+        # is no longer true even there.
+        #
+        # THE THRIFT IT BOUGHT IS OBSOLETE. Probing capped a dormant league at
+        # 3 credits instead of 9, sized for the 1,000/month free tier this was
+        # written against. On the current 1,000,000/month plan the whole daily
+        # match is ~45 credits, so the saving is noise and the single point of
+        # failure was the entire cost. The free /events check above still
+        # skips genuinely dormant leagues for nothing.
+        rows: list[dict] = []
+        failures: list[tuple[str, Exception]] = []
+        for book in books:
+            try:
+                rows.extend(client.props(cfg["sport_key"], book))
+            except RuntimeError as e:
+                failures.append((book, e))
+
         # AN ERROR AND AN EMPTY BOARD ARE DIFFERENT ANSWERS, and printing the
-        # same sentence for both is how MLB vanished silently on 2026-09-23.
-        # "no props" is the expected, cheap outcome for a dormant league; a
-        # league lost to a failed call is a GAP in the day's coverage and has
-        # to read like one. The client already retries 503s (see
-        # shared/feeds/parlayapi.py), so reaching here means it stayed broken.
-        failed = None
-        try:
-            rows = client.props(cfg["sport_key"], probe)
-        except RuntimeError as e:
-            failed = e
-            rows = []
-        if failed is not None:
-            print(f"!! {league}: SKIPPED -- {probe} failed after retries, so "
-                  f"this league is missing from today's match entirely. "
-                  f"{failed}", file=sys.stderr)
+        # same sentence for both is how MLB vanished silently. "no props" is
+        # the expected outcome for a dormant league; a league lost to failed
+        # calls is a GAP in the day's coverage and has to read like one. The
+        # client already retries 503s, so reaching here means it stayed broken.
+        if failures and not rows:
+            names = ", ".join(b for b, _ in failures)
+            print(f"!! {league}: SKIPPED -- every book failed after retries "
+                  f"({names}), so this league is missing from today's match "
+                  f"entirely. {failures[0][1]}", file=sys.stderr)
             continue
         if not rows:
-            print(f"{league}: no props from {probe}, skipping "
-                  f"(3 credits spent, {3 * (len(books) - 1)} saved)")
+            print(f"{league}: no props from any of {len(books)} book(s), "
+                  f"skipping ({3 * len(books)} credits spent)")
             continue
-        print(f"{league}: {len(pp_rows)} board rows | {len(books)} books "
+        if failures:
+            # Partial coverage is still coverage, but say which book is
+            # missing -- a thinner consensus changes what Consensus can
+            # corroborate, and silently is the wrong way to learn that.
+            names = ", ".join(b for b, _ in failures)
+            print(f"  {league}: continuing WITHOUT {names} (failed after "
+                  f"retries)", file=sys.stderr)
+
+        print(f"{league}: {len(pp_rows)} board rows | "
+              f"{len(books) - len(failures)}/{len(books)} books "
               f"| cost {3 * len(books)} credits")
-        rows.extend(client.props_multi(cfg["sport_key"], books[1:]))
         matched = match_board(pp_rows, index_props(rows))
         print(f"{league}: matched {len(matched)} props "
               f"(credits remaining: {client.quota})")
