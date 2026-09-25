@@ -11,7 +11,10 @@ nothing, and a filter that returns nothing reads as broken rather than as
 honest.
 """
 
+import contextlib
 import datetime
+import os
+import time
 
 import pytest
 
@@ -60,13 +63,45 @@ def test_december_rolls_into_the_next_year():
     assert end == A.range_bounds("2027-01")[0]
 
 
-def test_a_month_boundary_survives_a_daylight_saving_change():
-    """Every month must be a whole number of local days.
+@contextlib.contextmanager
+def _tz(name):
+    """Run under a specific timezone, where the platform allows it.
 
-    Stamping a fixed offset taken from today would apply summer time to a
-    winter month, putting its edges an hour out -- and the edge is exactly
-    where a transaction lands in the wrong bucket.
+    THE TEST BELOW USED TO DEPEND ON WHERE IT RAN. `range_bounds` converts
+    naive datetimes with .timestamp(), which applies the HOST's local offset --
+    correct, and the whole point. But the assertion "at least one month is not
+    a whole number of days" is only true in a zone that observes daylight
+    saving, so it passed on the America/Chicago dev box and failed on CI, whose
+    runners are UTC. The code was right; the test was reading the environment.
+
+    time.tzset() is POSIX-only, so on Windows this yields without changing
+    anything and the caller falls back to the host zone.
     """
+    if not hasattr(time, "tzset"):
+        yield False
+        return
+    prev = os.environ.get("TZ")
+    os.environ["TZ"] = name
+    time.tzset()
+    try:
+        yield True
+    finally:
+        if prev is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = prev
+        time.tzset()
+
+
+def _observes_dst(year=2026):
+    """Does the CURRENT local zone change its offset during the year?"""
+    jan = datetime.datetime(year, 1, 15).astimezone().utcoffset()
+    jul = datetime.datetime(year, 7, 15).astimezone().utcoffset()
+    return jan != jul
+
+
+def _check_month_spans():
+    """Every month a whole number of local days, tiling the year."""
     spans = {}
     for mo in range(1, 13):
         start, end = A.range_bounds(f"2026-{mo:02d}")
@@ -80,14 +115,39 @@ def test_a_month_boundary_survives_a_daylight_saving_change():
 
     # The invariant that actually matters: the months tile the year with no
     # gap and no overlap, so no transaction can fall between two filters or
-    # into both.
+    # into both. True in EVERY zone, DST or not.
     for mo in range(1, 12):
         assert A.range_bounds(f"2026-{mo:02d}")[1] == \
             A.range_bounds(f"2026-{mo + 1:02d}")[0]
+    return spans
 
-    # And at least one month is NOT a whole number of days, which is the
-    # daylight-saving change being handled rather than flattened.
-    assert any(s % 24 != 0 for s in spans.values())
+
+def test_a_month_boundary_survives_a_daylight_saving_change():
+    """Every month must be a whole number of local days.
+
+    Stamping a fixed offset taken from today would apply summer time to a
+    winter month, putting its edges an hour out -- and the edge is exactly
+    where a transaction lands in the wrong bucket.
+    """
+    # FORCED INTO A DST ZONE WHERE THE PLATFORM ALLOWS IT, so the clock-change
+    # behaviour is actually exercised on a UTC CI runner rather than silently
+    # skipped there.
+    with _tz("America/Chicago") as forced:
+        spans = _check_month_spans()
+        if forced or _observes_dst():
+            assert any(s % 24 != 0 for s in spans.values()), \
+                "no month absorbed a clock change -- the DST handling was flattened"
+
+
+# The tiling invariant holds in every zone, including one with no DST at all.
+# UTC is what CI runs, so this is the case that used to fail.
+def test_months_tile_the_year_in_a_zone_with_no_dst():
+    with _tz("UTC") as forced:
+        if not forced:
+            pytest.skip("timezone cannot be forced on this platform")
+        spans = _check_month_spans()
+        assert all(s % 24 == 0 for s in spans.values()), \
+            "UTC has no clock changes, so every month must be whole days"
 
 
 def test_trailing_windows_stay_open_ended():
