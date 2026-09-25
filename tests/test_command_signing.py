@@ -14,6 +14,25 @@ import pytest
 from shared import notify
 
 
+# A SECURITY TEST THAT ONLY RUNS ON ONE MACHINE IS NOT MUCH OF A TEST.
+#
+# These read `ntfy_command_secret` out of config.local.json, which is
+# gitignored because it holds API keys -- so on a clean checkout every one of
+# them errored with "no ntfy_command_secret in config.local.json" rather than
+# checking anything. Found by standing the suite up the way CI would.
+#
+# The properties here are about HMAC over canonical JSON; they do not care
+# which secret, only that signer and verifier share one. Supplying a fixed
+# test secret makes them hermetic AND keeps the real one out of the assertions.
+_TEST_SECRET = "test-secret-not-the-real-one"
+
+
+@pytest.fixture(autouse=True)
+def _fixed_secret(monkeypatch):
+    monkeypatch.setattr(notify, "_load_local",
+                        lambda: {"ntfy_command_secret": _TEST_SECRET})
+
+
 class TestCommandSigning:
     """A public topic carrying signed messages. Each property below is the
     only thing standing between a guessed topic name and a push to main."""

@@ -417,6 +417,21 @@ def _app_leg(side: str, player: str, stat: str, line, team: str = "",
 
 
 def _load_board() -> list[dict]:
+    """The scraped board, or [] when there is not one.
+
+    NO BOARD IS AN ANSWER, NOT A CRASH. This raised FileNotFoundError on a
+    missing file, which every caller inherited -- including
+    `_format_fair_pairs_mlb`, whose job is to format a HEADER and which
+    therefore could not run at all without a scrape sitting on disk. Found by
+    standing the test suite up on a clean checkout, where `data/` is
+    gitignored and nothing exists yet.
+
+    Callers already treat an empty board as "nothing to say" (`_flash_info`
+    returns None, `_model_legs` returns []), so [] is the shape they want.
+    Freshness is a separate question and stays with `_board_fresh`.
+    """
+    if not BOARD.exists():
+        return []
     with BOARD.open(encoding="utf-8") as f:
         return [json.loads(l) for l in f]
 

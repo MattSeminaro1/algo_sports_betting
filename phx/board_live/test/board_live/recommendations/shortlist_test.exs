@@ -185,6 +185,10 @@ defmodule BoardLive.Recommendations.ShortlistTest do
     # therefore return a NON-EMPTY list whose every member is of its kind --
     # a weaker assertion (one side empty) would pass even if the filter were
     # rejecting everything.
+    # SMOKE TEST AGAINST THIS BOX'S REAL data/ DIRECTORY, so it cannot run on a
+    # clean checkout -- data/ is gitignored. Excluded in CI with
+    # `--exclude real_data`; still runs by default for anyone with the data.
+    @tag :real_data
     test "correlation narrows to its kind without emptying what qualifies" do
       corr = Shortlist.build(board(), 5, %{Filters.default() | correlation: :correlated}).plays
       indep = Shortlist.build(board(), 5, %{Filters.default() | correlation: :independent}).plays

@@ -116,6 +116,10 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     assert html_all =~ "MLB Player"
   end
 
+  # SMOKE TEST AGAINST THIS BOX'S REAL data/ DIRECTORY, so it cannot run on a
+  # clean checkout -- data/ is gitignored. Excluded in CI with
+  # `--exclude real_data`; still runs by default for anyone with the data.
+  @tag :real_data
   test "coverage tab explains the real matching join, not coverage_audit.py's output", %{
     conn: conn
   } do
@@ -174,6 +178,10 @@ defmodule BoardLiveWeb.DashboardLiveTest do
            "no league grouping rendered at all"
   end
 
+  # SMOKE TEST AGAINST THIS BOX'S REAL data/ DIRECTORY, so it cannot run on a
+  # clean checkout -- data/ is gitignored. Excluded in CI with
+  # `--exclude real_data`; still runs by default for anyone with the data.
+  @tag :real_data
   test "performance tab reads the real data/board.db without crashing", %{conn: conn} do
     {:ok, view, _html} = live(conn, "/")
     html = view |> element("button", "Performance") |> render_click()
@@ -200,6 +208,10 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     assert html =~ ~r/id="perf-how-computed"[^>]*phx-mounted=/
   end
 
+  # SMOKE TEST AGAINST THIS BOX'S REAL data/ DIRECTORY, so it cannot run on a
+  # clean checkout -- data/ is gitignored. Excluded in CI with
+  # `--exclude real_data`; still runs by default for anyone with the data.
+  @tag :real_data
   test "the Performance tab updates live on :transactions_updated, no reload", %{conn: conn} do
     {:ok, view, _html} = live(conn, "/")
     view |> element("button", "Performance") |> render_click()
@@ -222,6 +234,10 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     assert html =~ "September 2026"
   end
 
+  # SMOKE TEST AGAINST THIS BOX'S REAL data/ DIRECTORY, so it cannot run on a
+  # clean checkout -- data/ is gitignored. Excluded in CI with
+  # `--exclude real_data`; still runs by default for anyone with the data.
+  @tag :real_data
   test "the Performance tab re-reads on :performance_updated from the Watcher", %{conn: conn} do
     {:ok, view, _html} = live(conn, "/")
     view |> element("button", "Performance") |> render_click()
@@ -447,6 +463,7 @@ defmodule BoardLiveWeb.DashboardLiveTest do
 
     assert after_click =~ "scheduler is not running",
            "a dead scheduler was not reported"
+
     assert render(view) =~ "Scheduled push to phone", "the LiveView went down"
   end
 

@@ -58,6 +58,10 @@ defmodule BoardLive.BoardTest do
     assert index["aaron judge"] |> hd() |> Map.get(:line_score) === 1.0
   end
 
+  # SMOKE TEST AGAINST THIS BOX'S REAL data/ DIRECTORY, so it cannot run on a
+  # clean checkout -- data/ is gitignored. Excluded in CI with
+  # `--exclude real_data`; still runs by default for anyone with the data.
+  @tag :real_data
   test "rows_for/1 reads the live ETS table maintained by the running Board process" do
     # BoardLive.Board is already running as part of the app's supervision
     # tree, loaded from data/board.db or data/board_latest.jsonl on this
@@ -165,8 +169,15 @@ defmodule BoardLive.BoardTest do
     # not even SELECT the status column, so live quotes were matched against
     # finished games and ranked next to real opportunities.
     defp row(status) do
-      %{player: "A Player", stat: "Hits", line: 1.5, team: "AAA",
-        league: "MLB", tier: "standard", status: status}
+      %{
+        player: "A Player",
+        stat: "Hits",
+        line: 1.5,
+        team: "AAA",
+        league: "MLB",
+        tier: "standard",
+        status: status
+      }
     end
 
     test "finished, suspended and removed rows never reach the index" do
@@ -198,8 +209,15 @@ defmodule BoardLive.BoardTest do
   describe "flash sales and time to game" do
     defp flash_row(attrs) do
       Map.merge(
-        %{player: "A Player", stat: "Hits", line: 57.5, team: "AAA",
-          league: "MLB", tier: "standard", status: "pre_game"},
+        %{
+          player: "A Player",
+          stat: "Hits",
+          line: 57.5,
+          team: "AAA",
+          league: "MLB",
+          tier: "standard",
+          status: "pre_game"
+        },
         attrs
       )
     end
