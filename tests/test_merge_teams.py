@@ -209,3 +209,117 @@ def test_running_twice_changes_nothing_the_second_time(split_identity):
     merges, _skipped = merge_teams.plan(MLB)
 
     assert merges == []
+
+
+# ---------------------------------------------------------------------------
+# BOTH HALVES SCHEDULED -- the shape MLB never had.
+#
+# `plan` defines a duplicate as "not referenced by games", which was exactly
+# right for MLB. College football grew THREE naming conventions (nickname
+# buckets, abbreviations, full names) and ParlayAPI and ESPN put several of
+# each into `games`, so both halves looked canonical and nothing merged: the
+# run reported "CFB: 0 duplicate(s)" while 28 rows covered 14 schools.
+# ---------------------------------------------------------------------------
+CFB = "CFB"
+
+
+def _cfb(team_id, name, abbr, norm):
+    db.connect().execute("INSERT INTO teams VALUES(?,?,?,?,?,?)",
+                         (team_id, CFB, name, abbr, norm, time.time()))
+
+
+def _cfb_game(gid, home, away):
+    db.connect().execute(
+        "INSERT INTO games VALUES(?,?,?,?,?,?,?)",
+        (gid, CFB, "2026-09-26T23:00:00Z", home, away, "scheduled", time.time()))
+
+
+@pytest.fixture
+def cfb_split():
+    """An empty full-name stub beside a populated abbreviation row."""
+    identity.stats()
+    con = db.connect()
+    con.execute("DELETE FROM teams")
+    con.execute("DELETE FROM games")
+    con.execute("DELETE FROM players")
+
+    _cfb("cfb:ariz", "Arizona Wildcats", "ariz", "arizona wildcats")
+    _cfb("cfb:arizona_wildcats", "Arizona Wildcats", None, "arizona wildcats")
+    _cfb("cfb:other", "Other Team", "oth", "other team")
+    con.execute("INSERT INTO players VALUES(?,?,?,?,?,?)",
+                ("cfb:a_player", "A Player", "a player", CFB, "cfb:ariz",
+                 time.time()))
+    # BOTH are scheduled, which is what defeated the original rule.
+    _cfb_game("cfb:g1", "cfb:ariz", "cfb:other")
+    _cfb_game("cfb:g2", "cfb:arizona_wildcats", "cfb:other")
+    con.commit()
+    return con
+
+
+def test_a_duplicate_is_found_even_when_both_sides_are_scheduled(cfb_split):
+    merges, _skipped = merge_teams.plan(CFB)
+
+    pair = [(m[0], m[1]) for m in merges]
+    assert len(pair) == 1
+    assert set(pair[0]) == {"cfb:ariz", "cfb:arizona_wildcats"}
+
+
+# GAMES MUST BE REPOINTED, which the MLB pass never needed: there a duplicate
+# was by definition absent from `games`. Deleting a scheduled row without this
+# leaves fixtures pointing at a team that no longer exists, and link_game
+# matches on team id -- so every board row for those games stops linking.
+def test_games_are_repointed_not_orphaned(cfb_split):
+    merges, _ = merge_teams.plan(CFB)
+    merge_teams.apply_merges(merges)
+
+    con = db.connect()
+    live = {r["team_id"] for r in con.execute("SELECT team_id FROM teams")}
+    referenced = set()
+    for r in con.execute("SELECT home_team_id, away_team_id FROM games"):
+        referenced.update([r["home_team_id"], r["away_team_id"]])
+
+    assert referenced <= live, f"games point at deleted teams: {referenced - live}"
+    assert con.execute("SELECT COUNT(*) c FROM games").fetchone()["c"] == 2
+
+
+# ---------------------------------------------------------------------------
+# THE REFUSAL THAT MATTERS MOST.
+#
+# A bare nickname is not a duplicate of a school, it is a BUCKET holding every
+# school that shares the nickname. Measured live: cfb:tigers ("Clemson Tigers")
+# held LSU 13, AUB 11, MIZZ 10, CLEM 6. Merging it into Clemson would weld four
+# schools into one and nothing could separate them again.
+# ---------------------------------------------------------------------------
+def test_a_populated_nickname_bucket_is_never_merged(cfb_split):
+    con = db.connect()
+    _cfb("cfb:tigers", "Clemson Tigers", "mizz", "clemson tigers")
+    _cfb("cfb:clem", "Clemson Tigers", "clem", "clemson tigers")
+    for i, tid in enumerate(["cfb:tigers"] * 3 + ["cfb:clem"] * 2):
+        con.execute("INSERT INTO players VALUES(?,?,?,?,?,?)",
+                    (f"cfb:p{i}", f"P{i}", f"p{i}", CFB, tid, time.time()))
+    _cfb_game("cfb:g3", "cfb:tigers", "cfb:clem")
+    con.commit()
+
+    merges, skipped = merge_teams.plan(CFB)
+
+    touched = {m[0] for m in merges} | {m[1] for m in merges}
+    assert "cfb:tigers" not in touched, "a mixed nickname bucket was merged"
+    assert "cfb:clem" not in touched
+    assert any("clemson tigers" in str(s[1]) for s in skipped), \
+        "the bucket was skipped silently instead of being reported"
+
+
+def test_the_bucket_refusal_names_the_player_counts(cfb_split):
+    con = db.connect()
+    _cfb("cfb:tigers", "Clemson Tigers", "mizz", "clemson tigers")
+    _cfb("cfb:clem", "Clemson Tigers", "clem", "clemson tigers")
+    for i, tid in enumerate(["cfb:tigers", "cfb:clem"]):
+        con.execute("INSERT INTO players VALUES(?,?,?,?,?,?)",
+                    (f"cfb:q{i}", f"Q{i}", f"q{i}", CFB, tid, time.time()))
+    con.commit()
+
+    _merges, skipped = merge_teams.plan(CFB)
+    entry = [s for s in skipped if "clemson tigers" in str(s[1])][0]
+
+    assert any("players" in str(x) for x in entry[2]), \
+        "the refusal did not say why -- a reader cannot act on it"
