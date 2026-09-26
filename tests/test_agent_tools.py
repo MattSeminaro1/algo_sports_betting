@@ -15,6 +15,42 @@ import pytest
 from agents import tools
 
 
+@pytest.fixture(autouse=True)
+def archive():
+    """A throwaway archive with enough rows to make truncation fire.
+
+    These tests used to read data/board.db -- the real one. They passed here
+    and failed in CI with "unable to open database file", which is the same
+    fault wearing two hats: the tools held their own path constant and so
+    escaped the suite's `isolated_db` fixture. That fixture exists because a
+    test once wrote credit=41.5 into the live balance series.
+
+    300 rows because the truncation guard cuts at 200 AND at 20,000 characters,
+    and both limits need to fire.
+    """
+    # The imports are the schema registration -- shared.db applies only what
+    # has been registered, so a bare db.connect() yields a database with no
+    # graded_legs in it. `views` brings the v_ views the tools prefer.
+    from shared import db, outcomestore, views  # noqa: F401
+
+    con = db.connect()
+    # No `OR IGNORE`. The first version of this had it, and graded_legs has
+    # nine NOT NULL columns, so every insert failed and was swallowed -- the
+    # truncation tests then read "(no rows)" from a table the fixture believed
+    # it had filled. A schema change should break this loudly.
+    con.executemany(
+        "INSERT INTO graded_legs (projection_id, game_id, player_id, "
+        "stat_key, line, value, over_hit, is_push, board_seen_ts, graded_ts, "
+        "league, player, stat, tier) "
+        "VALUES (?, ?, ?, ?, 0.5, 1.0, ?, 0, 1.0, 2.0, "
+        "'MLB', 'Fixture Player', 'strikeouts', 'standard')",
+        [(f"fixture-{i}", f"g{i % 7}", f"p{i}", "strikeouts", i % 2)
+         for i in range(300)])
+    con.commit()
+    assert con.execute("SELECT COUNT(*) FROM graded_legs").fetchone()[0] == 300
+    yield
+
+
 # THE WHOLE POINT. If this ever passes a write, the fence is decorative.
 @pytest.mark.parametrize("stmt", [
     "DELETE FROM graded_legs",

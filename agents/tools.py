@@ -29,8 +29,22 @@ from pathlib import Path
 
 from crewai.tools import tool
 
+from shared import db as _db
+
 ROOT = Path(__file__).resolve().parent.parent
-DB = ROOT / "data" / "board.db"
+
+
+def _db_path() -> Path:
+    """Resolved per call, from shared.db, NOT captured at import.
+
+    A module-level `DB = ROOT / "data" / "board.db"` is what this was, and it
+    quietly opted the agent tools out of the suite's `isolated_db` fixture --
+    which exists because a test fixture once wrote credit=41.5 into the real
+    balance series. So the agent tests were reading the production archive on
+    the dev box, and failing in CI with "unable to open database file" because
+    there is no archive there. Both symptoms, one cause.
+    """
+    return Path(_db.DB_PATH)
 
 # A runaway `SELECT *` on line_moves would put 128k rows into the context and
 # cost more than the question was worth. Truncated with a visible notice --
@@ -92,7 +106,7 @@ def _deny_attach(action, *_args):
 
 
 def _connect() -> sqlite3.Connection:
-    con = sqlite3.connect(f"file:{DB.as_posix()}?mode=ro", uri=True)
+    con = sqlite3.connect(f"file:{_db_path().as_posix()}?mode=ro", uri=True)
     con.row_factory = sqlite3.Row
     con.set_authorizer(_deny_attach)
     return con
