@@ -167,6 +167,27 @@ $Jobs = @(
      Arg  = "-m run.settle_espn --days 2"
      At   = "10:35"
      Desc = "Same, for NFL / CFB / NBA / WNBA / NHL -- the leagues MLB's own API does not cover, so their props can be graded at all" },
+  # 10:50, after BOTH settle jobs.
+  #
+  # WITHOUT THIS THE ARCHIVE STARVES, and it did. `materialize_graded` builds
+  # graded_legs by joining `outcomes` to the live `board` table -- but every
+  # scrape prunes the board past ~36h, so by 10:20 the next morning the rows
+  # the join needs are already gone. Measured 2026-09-26:
+  #
+  #     slate    graded_legs before    after this backfill
+  #     09-23         1,170                  9,155
+  #     09-24           277                  6,224
+  #     09-25           143                  6,464
+  #
+  # settle_outcomes wrote 10,255 outcome rows that morning and captured 233
+  # legs from them. data/raw still holds the boards, so replaying them
+  # recovers what the prune removed. Cheap: 6 snapshots, no network beyond
+  # the free schedule and box-score calls both settle jobs already make.
+  @{ Name = "algo - backfill graded"
+     Cmd  = Join-Path $Root ".venv\Scripts\python.exe"
+     Arg  = "-m run.backfill --all-leagues --limit 6"
+     At   = "10:50"
+     Desc = "Replays the recent raw board snapshots so yesterday's props can still be graded -- the live board is pruned before the settle jobs run, and without this the archive records a few hundred legs a day instead of several thousand" },
   # 17:10, right after the 17:00 scan writes matched_latest.jsonl and while the
   # games are still ahead. linestore REFUSES a quote taken after first pitch,
   # so a run scheduled later stores nothing at all rather than storing
