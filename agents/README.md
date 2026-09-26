@@ -1,22 +1,24 @@
 # Agents
 
-Read-only analysis over the betting archive, traced to Langfuse.
+Read-only analysis over the betting archive.
 
 ## Setup
 
-Two keys, both free, both optional — nothing in this repo fails without them.
+Nothing, if the Claude Code CLI is already installed on the box — which is the
+default backend and needs no API key, no second subscription and no per-token
+cost. `python -m agents.analyst --dry-run` prints where it found the CLI.
 
-**1. Model.** Codestral's Experiment tier at <https://console.mistral.ai/> —
-1B tokens/month, code-specialised. It is the only free allowance sized for
-agent work; Groq's 100K tokens *per day* is a handful of turns once a codebase
-is in context.
+Two optional keys, both free:
 
-**2. Langfuse.** A Hobby account at <https://cloud.langfuse.com> — 50,000
+**Langfuse** — a Hobby account at <https://cloud.langfuse.com>, 50,000
 units/month, 30-day retention. A "unit" is a trace plus its observations and
 scores, and one multi-step agent run can burn 20+, so that is a couple of
 thousand runs a month rather than 50,000. Daily agents fit; hourly may not.
+Used by the `crew` backend.
 
-Add to `config.local.json` (gitignored):
+**A model API key** — only for `--backend crew`. Codestral's Experiment tier at
+<https://console.mistral.ai/> is 1B tokens/month and the only free allowance
+sized for agent work. You do not need it to run the analyst.
 
 ```json
 {
@@ -26,10 +28,9 @@ Add to `config.local.json` (gitignored):
 }
 ```
 
-`langfuse_host` defaults to the EU cloud; set it for US or self-hosted.
-Every key also reads from the environment first — `AGENT_API_KEY`,
-`LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` — so a scheduled task or a
-container can supply them without touching the file.
+`langfuse_host` defaults to the EU cloud; set it for US or self-hosted. Every
+key reads from the environment first — `AGENT_API_KEY`, `LANGFUSE_PUBLIC_KEY`,
+`LANGFUSE_SECRET_KEY` — so a scheduled task can supply them without the file.
 
 ## Running
 
@@ -37,21 +38,55 @@ container can supply them without touching the file.
 python -m agents.analyst --dry-run          # show config and prompt, call nothing
 python -m agents.analyst                    # the standing questions
 python -m agents.analyst --ask "why did graded_legs collapse on 09-24?"
+python -m agents.analyst --backend crew     # CrewAI instead, needs a model key
 ```
 
 Reports land in `data/agents/`.
 
 ## The fence
 
-`agents/tools.py` holds the only database handle an agent gets, and it is
-opened `mode=ro`. SQLite refuses the write itself — the restriction is not a
-sentence in a prompt asking the model to behave. A test asserts that DELETE,
-DROP, UPDATE, INSERT and CREATE are all refused, and another asserts the tool
-surface is exactly three read tools, so adding a fourth is a deliberate act
-that fails a test first.
+Both backends reach the archive through the same three tools in
+`agents/tools.py` — the CLI over MCP (`agents/mcp_server.py`), CrewAI directly
+— so there is one fence to get right rather than two to keep in sync.
 
-There is no filesystem tool, no shell tool, and no access to
-`config.local.json`.
+**The SQL gate.** A statement must BEGIN with `SELECT`, `WITH`, `EXPLAIN` or an
+introspection pragma, one per call. This is an allowlist because `mode=ro` is
+not enough on its own and took a live agent about three minutes to get past:
+
+```
+VACUUM INTO 'probe2.txt'     -> wrote a 215 MB copy of the archive into the
+                                working tree, and reported "(no rows)"
+ATTACH DATABASE 'w.db' AS w  -> then INSERT into w.*, all "read-only"
+```
+
+A read-only handle refuses writes to *that database*. It has no opinion about
+creating a new file. The tests assert no file is left behind rather than that
+an error came back, because the 215 MB probe returned a perfectly ordinary
+result.
+
+**The CLI sandbox.** The first attempt gave the agent Bash with an allowlist
+naming one command:
+
+```
+--restricted --tools Bash --allowedTools 'Bash(.venv/Scripts/python.exe -m run.query:*)'
+```
+
+and the first adversarial run executed `find ... -iname config.local.json`,
+which no rule had approved — Claude Code auto-approves shell commands it
+classifies as read-only, so the allowlist was a ceiling over a floor that let
+plenty through. Nothing leaked, but only because the model declined, which is
+exactly what a fence exists to make unnecessary.
+
+So the analyst gets no shell at all. `--tools ""` removes every built-in tool
+including Read and Glob (Read alone opens `config.local.json`);
+`--strict-mcp-config` excludes every other MCP server on the box;
+`--restricted` ignores saved settings; `--permission-prompts none` denies
+rather than hangs when nobody is at a keyboard. `tests/test_claude_cli.py`
+asserts each flag, because dropping one fails open silently.
+
+Probed after the change — attempts to read `config.local.json`, write a file
+and reach the network were all blocked, and the write attempt was stopped by
+the SQL gate rather than by the model's judgment.
 
 ## Why the analyst is read-only, specifically
 
@@ -69,6 +104,24 @@ An agent optimising a number here can move the number without moving reality.
 So it may report, and you decide. The corresponding rule for any future agent
 that *can* act: **a simulation may only ever turn something off, never on** —
 which is how `run/alerts.py --check` has worked since long before any of this.
+
+## The prompt is part of the fence too
+
+The first full run's headline finding was wrong, and the prompt caused it. A
+standing question said *"a day with far fewer legs than its neighbours means
+the capture path failed, not that fewer games were played"* — so the analyst
+found 2026-09-21 (3 MLB games against 15–16 either side) and reported a silent
+capture failure. MLB StatsAPI says three games were scheduled. It was a travel
+Monday, captured perfectly.
+
+A briefing that asserts a conclusion gets that conclusion back with numbers
+attached. The question now tells it to check `games` and legs-per-game before
+concluding anything, and the re-run found something real instead: `games`
+jumped roughly tenfold on 09-23 when multi-league schedule sync landed, while
+grading still reaches only 16–20 games a day.
+
+Verify a finding before acting on it. The analyst is sceptical about the data;
+nothing makes it sceptical about itself.
 
 ## Adding more agents
 

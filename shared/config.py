@@ -80,10 +80,13 @@ def get_langfuse_keys() -> tuple[str | None, str | None, str]:
 
 
 def get_agent_model() -> str:
-    """LiteLLM model id the agents call. Codestral's free Experiment tier by
-    default -- 1B tokens/month, code-specialised, which is the only free
-    allowance sized for agent work (Groq's 100K tokens/DAY is a handful of
-    turns once a codebase is in context).
+    """LiteLLM model id for the `crew` backend ONLY.
+
+    The analyst defaults to `--backend cli`, which drives the Claude Code
+    install already on this box and needs neither this nor a key. This is the
+    fallback path, so the default is the largest free allowance available:
+    Codestral's Experiment tier, 1B tokens/month (Groq's 100K tokens/DAY is a
+    handful of turns once a codebase is in context).
     """
     return (os.environ.get("AGENT_MODEL")
             or _load_local().get("agent_model")
