@@ -57,6 +57,13 @@ TOOLS = ["mcp__archive__run_sql", "mcp__archive__list_schema",
 # follow one up, and not enough to grind in a loop overnight.
 MAX_TURNS = 40
 
+# What the last run under each trace name cost, so the caller can record it
+# without re-parsing the envelope. Langfuse holds the history; this is for the
+# local budget in agents/budget.py, which has to work when Langfuse is not
+# configured -- and must keep working, because it is what stops unattended
+# agents eating the session quota their owner needs.
+LAST_COST: dict[str, float | None] = {}
+
 
 def find_cli() -> str | None:
     """The claude executable, or None.
@@ -163,6 +170,12 @@ def _trace(name: str, prompt: str, result: str, doc: dict | None,
     swallowed, because a Langfuse outage taking down the nightly analyst would
     be a worse outcome than a missing trace.
     """
+    # RECORDED BEFORE THE LANGFUSE GUARD, deliberately. The budget must know
+    # what the team has spent whether or not tracing is configured; tying the
+    # spend figure to an optional integration is how the cap silently stops
+    # applying the day someone's keys expire.
+    LAST_COST[name] = (doc or {}).get("total_cost_usd")
+
     public, secret, host = get_langfuse_keys()
     if not (public and secret):
         return

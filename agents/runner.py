@@ -1,0 +1,281 @@
+"""One way to run an agent, so five agents are not five sets of bugs.
+
+WHAT A RUN IS
+
+    budget -> prompt -> model -> (if it wrote code) fence -> tests -> commit
+                                                          \\-> revert + park
+
+The shape is not new: run/coverage_audit.py and run/agent_daemon.py both
+already refuse a dirty tree, gate the patch on the test suite, and reset when
+it fails. What is new is that it is written once, so a sixth agent inherits the
+gate rather than reimplementing three quarters of it.
+
+ASKING IS NOT RUNNING, and the difference is enforced rather than documented.
+`ask()` uses the SEALED profile for every agent, including the ones whose
+scheduled runs may rewrite the repository. Asking the SRE why a job failed must
+not be a way to get the SRE to patch something -- a question is a question, and
+an agent that can answer one by editing a file has turned a read into a write.
+
+THE ORDER OF THE GATES MATTERS. Scope is checked BEFORE the tests, because the
+test suite is not an authority on remit: a patch that rewrites the payout table
+can pass every test in this repo and still be exactly the change no agent is
+allowed to make. Tests catch broken; the fence catches out-of-bounds.
+"""
+
+from __future__ import annotations
+
+import datetime
+import json
+import sys
+import time
+from pathlib import Path
+
+from agents import budget, fence
+from agents.registry import HOUSE_RULES, Agent
+
+ROOT = Path(__file__).resolve().parent.parent
+OUT_DIR = ROOT / "data" / "agents"
+
+EXPECTED_OUTPUT = (
+    "A short report. Each finding on its own line, with the numbers and the "
+    "sample size (legs AND distinct games) behind it. Say plainly where the "
+    "sample is too small to conclude anything. End with the single thing most "
+    "worth a human's attention.")
+
+
+def _system(agent: Agent) -> str:
+    return f"{HOUSE_RULES}\n\n{agent.briefing}".strip()
+
+
+def _context(agent: Agent) -> str:
+    """Facts injected into the prompt for sealed agents.
+
+    A sealed agent has SQL and nothing else -- no Read, no Glob -- so it cannot
+    open another agent's report. Rather than widen the fence to let the PM read
+    files, the runner fetches what it needs and pastes it in. Bounded, cheap,
+    and it cannot be turned into a way to read config.local.json.
+    """
+    parts = []
+    if "reports" in agent.context:
+        parts.append("=== the team's latest reports ===")
+        for other in sorted(OUT_DIR.glob("*_2*.md"))[-12:]:
+            body = other.read_text(encoding="utf-8", errors="replace")
+            parts.append(f"\n--- {other.name} ---\n{body[:2500]}")
+    if "jobs" in agent.context:
+        from shared import runlog
+
+        parts.append("\n=== job health (14d) ===")
+        for s in runlog.summary(days=14.0):
+            parts.append(f"{s['job']:<18} runs={s['runs']} "
+                         f"failures={s['failures']} age_h={s['age_h']}")
+    return "\n".join(parts)
+
+
+def ask(agent: Agent, question: str, force: bool = False) -> str:
+    """Put a question to an agent. ALWAYS read-only, whatever the agent is.
+
+    See the module docstring: a question that can edit a file is not a
+    question. This is the only entry point a human uses interactively, so it is
+    the one that most needs to be incapable of surprising them.
+    """
+    from agents import claude_cli
+
+    ok, why = budget.may_run(force)
+    print(f"budget: {why}", file=sys.stderr)
+    if not ok:
+        raise SystemExit(1)
+
+    prompt = question
+    ctx = _context(agent)
+    if ctx:
+        prompt = f"{question}\n\n{ctx}"
+    return claude_cli.ask(prompt, system=_system(agent),
+                          trace_name=f"{agent.name}.ask")
+
+
+def run(agent: Agent, force: bool = False, dry_run: bool = False) -> dict:
+    """Run an agent's standing task. Returns a result dict for the caller."""
+    if agent.module:
+        raise SystemExit(
+            f"{agent.name} has its own entry point: python -m {agent.module}")
+
+    if dry_run:
+        print(f"agent   : {agent.name} -- {agent.role}")
+        print(f"profile : {agent.profile}"
+              + ("  (docs-only)" if agent.docs_only else ""))
+        print(f"writes  : {', '.join(agent.writes) or '(nothing)'}")
+        print(f"budget  : {budget.may_run(force)[1]}")
+        print(f"\n--- system ---\n{_system(agent)}")
+        print(f"\n--- task ---\n{agent.goal}")
+        return {"dry_run": True}
+
+    ok, why = budget.may_run(force)
+    print(f"budget: {why}", file=sys.stderr)
+    if not ok:
+        return {"ok": False, "why": why, "skipped": True}
+
+    from shared import runlog
+
+    with runlog.track(agent.name) as rec:
+        result = (_run_writer(agent, rec) if agent.writes_code
+                  else _run_reader(agent, rec))
+    _write_report(agent, result.get("said", ""))
+    return result
+
+
+def _run_reader(agent: Agent, rec) -> dict:
+    from agents import claude_cli
+
+    prompt = f"{agent.goal}\n\n{EXPECTED_OUTPUT}"
+    ctx = _context(agent)
+    if ctx:
+        prompt = f"{prompt}\n\n{ctx}"
+    started = time.time()
+    said = claude_cli.ask(prompt, system=_system(agent),
+                          trace_name=agent.name)
+    rec.update(profile="sql", chars=len(said),
+               cost_usd=claude_cli.LAST_COST.get(agent.name))
+    print(said)
+    return {"ok": True, "said": said, "seconds": round(time.time() - started)}
+
+
+def _run_writer(agent: Agent, rec) -> dict:
+    """Let the agent change the repo, then decide whether to keep it."""
+    from agents import claude_cli
+
+    # A DIRTY TREE IS A REFUSAL, not something to work around. Otherwise an
+    # unattended commit sweeps up whatever a human left half-finished, and the
+    # revert path would throw that away too.
+    if fence.git("status", "--porcelain").stdout.strip():
+        why = "working tree is dirty; refusing to patch on top of it"
+        rec.update(refused=why)
+        return {"ok": False, "why": why}
+
+    head = fence.git("rev-parse", "HEAD").stdout.strip()
+    prompt = f"{agent.goal}\n\n{EXPECTED_OUTPUT}"
+
+    ok_call, said = claude_cli.ask_privileged(
+        prompt, trace_name=agent.name, timeout=25 * 60)
+    rec.update(profile="write", cost_usd=claude_cli.LAST_COST.get(agent.name))
+    print(said)
+
+    changed = fence.changed_paths()
+    if not changed:
+        # Not a failure. "I looked and there was nothing to fix" is the correct
+        # outcome most days, and an agent that felt obliged to produce a diff
+        # every run would be actively dangerous.
+        rec.update(changed=0)
+        return {"ok": ok_call, "said": said, "changed": [],
+                "why": "no change was needed"}
+
+    violations = fence.check_scope(changed, agent.writes)
+    if agent.docs_only and not violations:
+        violations = fence.check_docs_only(changed)
+    if violations:
+        branch = _park(agent, f"out of scope: {violations[0]}")
+        rec.update(changed=len(changed), rejected="scope",
+                   violations=len(violations))
+        return {"ok": False, "said": said, "why": "went outside its scope",
+                "violations": violations, "branch": branch}
+
+    ok_tests, test_out = _run_tests()
+    if not ok_tests:
+        branch = _park(agent, "tests failed")
+        rec.update(changed=len(changed), rejected="tests")
+        return {"ok": False, "said": said, "why": "the test suite failed",
+                "tests": test_out, "branch": branch}
+
+    sha = _commit(agent, changed, said)
+    rec.update(changed=len(changed), commit=sha)
+    return {"ok": True, "said": said, "changed": changed, "commit": sha}
+
+
+def _park(agent: Agent, reason: str) -> str:
+    branch = (f"agent-rejected/{agent.name}-"
+              f"{datetime.datetime.now():%Y%m%d-%H%M%S}")
+    fence.park(branch, f"{agent.name}: {reason}")
+    print(f"REJECTED ({reason}); parked on {branch}", file=sys.stderr)
+    return branch
+
+
+def _run_tests(timeout: int = 900) -> tuple[bool, str]:
+    """The gate. A MISSING suite is not a pass.
+
+    Returning ok when pytest is absent would mean deleting tests/ silently
+    restores no-gate behaviour, which is the failure this exists to prevent.
+    """
+    import subprocess
+
+    exe = str(ROOT / ".venv" / "Scripts" / "python.exe")
+    try:
+        p = subprocess.run([exe, "-m", "pytest", "tests/", "-q", "--no-header"],
+                           cwd=ROOT, capture_output=True, text=True,
+                           timeout=timeout)
+    except FileNotFoundError:
+        return False, "python not found; cannot run tests"
+    except subprocess.TimeoutExpired:
+        return False, f"tests timed out after {timeout // 60} min"
+    out = ((p.stdout or "") + (p.stderr or "")).strip()
+    if p.returncode == 5:
+        return False, "no tests were collected -- refusing to commit blind"
+    return p.returncode == 0, "\n".join(out.splitlines()[-20:])
+
+
+def _commit(agent: Agent, changed: list[str], said: str) -> str:
+    fence.git("add", "-A")
+    fence.git("commit", "-m",
+              f"[{agent.name}] {said.splitlines()[0][:60] if said else 'changes'}"
+              f"\n\n{said[:3000]}\n\n"
+              f"Decided unattended by the {agent.name} agent. "
+              f"NOT REVIEWED BY A HUMAN.\n"
+              f"Scope-checked by agents/fence.py; full test suite green.\n"
+              f"Files: {', '.join(changed[:20])}")
+    sha = fence.git("rev-parse", "--short", "HEAD").stdout.strip()
+    push = fence.git("push", "origin", "HEAD")
+    print(f"committed {sha}; push "
+          f"{'ok' if push.returncode == 0 else 'FAILED'}", file=sys.stderr)
+    return sha
+
+
+def _write_report(agent: Agent, said: str) -> Path:
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    path = OUT_DIR / f"{agent.name}_{stamp}.md"
+    path.write_text(f"# {agent.name} -- {stamp}\n\n{said}\n", encoding="utf-8")
+    print(f"\nwritten to {path}", file=sys.stderr)
+    return path
+
+
+def latest_report(name: str) -> Path | None:
+    reports = sorted(OUT_DIR.glob(f"{name}_2*.md"))
+    return reports[-1] if reports else None
+
+
+def status() -> list[dict]:
+    """One row per agent: did it run, when, what did it cost, what happened."""
+    from shared import runlog
+
+    from agents.registry import AGENTS
+
+    out = []
+    for name, agent in sorted(AGENTS.items()):
+        last = runlog.last(name) or {}
+        try:
+            metrics = json.loads(last.get("metrics") or "{}")
+        except (TypeError, ValueError):
+            metrics = {}
+        rep = latest_report(name)
+        out.append({
+            "name": name,
+            "role": agent.role,
+            "profile": ("write/docs" if agent.docs_only
+                        else agent.profile),
+            "schedule": agent.schedule,
+            "status": last.get("status") or "never run",
+            "age_h": (round((time.time() - last["started_ts"]) / 3600, 1)
+                      if last.get("started_ts") else None),
+            "cost_usd": metrics.get("cost_usd"),
+            "error": (last.get("error") or "")[:80],
+            "report": rep.name if rep else None,
+        })
+    return out
