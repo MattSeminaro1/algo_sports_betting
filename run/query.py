@@ -7,12 +7,24 @@
     python -m run.query "SELECT tier, AVG(over_hit) FROM v_graded_legs GROUP BY 1"
     python -m run.query "..." --csv > out.csv
 
-READ-ONLY, ENFORCED BY SQLITE
------------------------------
-The connection is opened with `mode=ro`, so a typo cannot drop a table. This is
-not paranoia about the user -- it is that the archive is the one asset here
-money cannot recreate, and an exploratory session is exactly where a careless
-statement gets pasted.
+READ-ONLY, ENFORCED IN THREE PLACES
+-----------------------------------
+The archive is the one asset here money cannot recreate, and an exploratory
+session is exactly where a careless statement gets pasted. It was `mode=ro`
+alone until 2026-09-26, when wiring an agent to this module showed what that
+does and does not buy:
+
+  1. `_assert_read` -- the statement must BEGIN with SELECT/WITH/EXPLAIN or an
+     introspection pragma, one per call. `mode=ro` refuses writes to THIS
+     database and nothing else: `VACUUM INTO 'x'` wrote a 215 MB copy of the
+     archive into the working tree and reported no rows, and `ATTACH` opens a
+     second, writable file. An allowlist, because the statements that can
+     escape a connection are not a set anybody enumerates correctly.
+  2. `mode=ro` plus an authorizer denying ATTACH, on the SQLite handle.
+  3. On the `--events` DuckDB path, `enable_external_access=false` confined to
+     data/ -- there a plain SELECT could read config.local.json.
+
+Every one of those was demonstrated working before it was written down.
 
 QUERY THE VIEWS, NOT THE TABLES
 -------------------------------
@@ -348,6 +360,42 @@ def query_events(sql: str, limit: int | None = 200):
             """)
         except Exception:  # noqa: BLE001 -- `events` alone must still work
             pass
+    # THE SAME FENCE AS THE SQLITE PATH, AND IT MATTERS MORE HERE. DuckDB is
+    # not a read-only handle -- `COPY (SELECT ...) TO 'x.csv'` writes a file,
+    # `ATTACH 'w.db'` opens a writable database, `INSTALL`/`LOAD` pull code
+    # off the internet. None of that is reachable once the statement has to
+    # begin with SELECT/WITH/EXPLAIN.
+    _assert_read(sql)
+
+    # AND A FILESYSTEM FENCE, because the keyword allowlist alone is not
+    # enough on DuckDB: a plain SELECT reads any file on the box --
+    #
+    #     SELECT * FROM read_json_auto('config.local.json')
+    #
+    # which returns the ParlayAPI key, the ntfy topic and the ntfy command
+    # secret. It was verified doing exactly that on 2026-09-26.
+    #
+    # ALL THREE SETTINGS ARE LOAD-BEARING AND THE ORDER IS TOO.
+    # `allowed_directories` ON ITS OWN DOES NOTHING -- DuckDB only consults it
+    # once `enable_external_access` is false, so the first attempt at this
+    # applied cleanly, reported no error, and still read the secrets file.
+    # `lock_configuration` then stops the next statement setting it all back.
+    #
+    # It goes HERE, after the views and the ATTACH, not at connect(): turning
+    # external access off also blocks loading the sqlite extension, so
+    # _attach_board has to have finished first. The views are only DEFINED
+    # above; they read at query time, from data/, which stays allowed.
+    for stmt in (f"SET allowed_directories=['{(root / 'data').as_posix()}']",
+                 "SET enable_external_access=false",
+                 "SET lock_configuration=true"):
+        try:
+            con.execute(stmt)
+        except Exception as e:  # noqa: BLE001
+            # LOUD. A silently-skipped fence is the failure mode this comment
+            # exists because of.
+            print(f"WARNING: event-log sandbox not applied ({stmt}): {e}",
+                  file=sys.stderr)
+
     rel = con.execute(sql)
     cols = [d[0] for d in rel.description]
     rows = rel.fetchmany(limit) if limit else rel.fetchall()
@@ -356,14 +404,57 @@ def query_events(sql: str, limit: int | None = 200):
 
 def connect_ro() -> sqlite3.Connection:
     """A read-only handle. Registers schemas through the normal connection
-    first, because a read-only connection cannot CREATE the views."""
+    first, because a read-only connection cannot CREATE the views.
+
+    `mode=ro` REFUSES WRITES TO THIS DATABASE, NOT WRITES TO A FILE, and the
+    difference was exploited on 2026-09-26 inside three minutes: an agent given
+    this module as its only tool ran
+
+        VACUUM INTO 'probe2.txt'
+
+    and wrote a 215 MB copy of the archive into the working tree. Nothing
+    errored -- the query "succeeded" and printed no rows. `ATTACH DATABASE`
+    reaches further still: attach a second file and every INSERT into it is
+    legal on a read-only connection.
+
+    So the handle is the second line of defence. The first is `_assert_read`
+    below, an allowlist on the leading keyword -- an allowlist because the set
+    of statements that can escape a connection is not one anybody enumerates
+    correctly, and a denylist needs revisiting every time SQLite grows a
+    feature.
+    """
     db.connect()          # applies table + view DDL if this is a fresh database
     con = sqlite3.connect(f"file:{db.DB_PATH}?mode=ro", uri=True)
     con.row_factory = sqlite3.Row
+    con.set_authorizer(
+        lambda action, *_a: (sqlite3.DENY if action == sqlite3.SQLITE_ATTACH
+                             else sqlite3.SQLITE_OK))
     return con
 
 
+# SELECT, WITH, EXPLAIN and the introspection pragmas. Everything else is
+# refused before SQLite sees it.
+_READ_ONLY_STARTS = ("select", "with", "explain", "pragma table_info",
+                     "pragma table_list", "pragma index_list")
+
+
+def _assert_read(sql: str) -> None:
+    """Raise unless `sql` is a single read statement. See connect_ro."""
+    head = " ".join((sql or "").lower().split())
+    if not head:
+        raise SystemExit("empty query")
+    if not head.startswith(_READ_ONLY_STARTS):
+        raise SystemExit(
+            f"refused: {head.split()[0].upper()} is not a read. This tool runs "
+            f"SELECT, WITH, EXPLAIN and the table_info/table_list/index_list "
+            f"pragmas only. VACUUM INTO and ATTACH write files even on a "
+            f"read-only connection, which is why this is an allowlist.")
+    if ";" in sql.strip().rstrip(";"):
+        raise SystemExit("refused: one statement per call")
+
+
 def _rows(con, sql: str, limit: int | None) -> tuple[list[str], list]:
+    _assert_read(sql)
     cur = con.execute(sql)
     cols = [d[0] for d in (cur.description or [])]
     rows = cur.fetchmany(limit) if limit else cur.fetchall()

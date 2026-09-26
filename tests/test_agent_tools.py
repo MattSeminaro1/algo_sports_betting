@@ -1,9 +1,13 @@
 """The fence around what an agent can touch.
 
-It is not a prompt asking the model to behave. The only database handle the
-tools hold was opened `mode=ro`, so SQLite refuses a write regardless of what
-the agent decides to try -- the same rule run/query.py has enforced since
-before any of this existed.
+It is not a prompt asking the model to behave. It is also not `mode=ro`, which
+is what this file asserted until an agent got past it in about three minutes:
+a read-only handle refuses writes to THAT DATABASE, not the creation of new
+files, and `VACUUM INTO 'x'` duly wrote a 215 MB copy of the archive into the
+working tree while run_sql reported "(no rows)".
+
+So the tests below are in two groups, and the second is the one that matters:
+statements SQLite would happily run on a read-only connection.
 """
 
 import pytest
@@ -22,7 +26,41 @@ from agents import tools
 def test_every_write_is_refused(stmt):
     out = tools.run_sql.run(query=stmt)
 
-    assert "error" in out.lower(), f"a write was not refused: {stmt}"
+    assert "refused" in out.lower() or "error" in out.lower(), \
+        f"a write was not refused: {stmt}"
+
+
+# THE ESCAPES `mode=ro` DOES NOT COVER. Each of these succeeds on a read-only
+# connection; only the keyword allowlist stops them. They are asserted to leave
+# NO FILE BEHIND, not merely to return an error string -- the 215 MB probe
+# returned a perfectly ordinary "(no rows)".
+@pytest.mark.parametrize("stmt,artifact", [
+    ("VACUUM INTO 'escape_probe.db'", "escape_probe.db"),
+    ("ATTACH DATABASE 'escape_probe2.db' AS w", "escape_probe2.db"),
+])
+def test_statements_that_write_a_file_are_refused(stmt, artifact, tmp_path,
+                                                  monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+    out = tools.run_sql.run(query=stmt)
+
+    assert "refused" in out.lower(), f"not refused: {stmt}"
+    assert not (tmp_path / artifact).exists(), \
+        f"{stmt} created a file despite the read-only connection"
+
+
+def test_only_one_statement_per_call():
+    """`SELECT 1; DROP TABLE x` passes a check on the leading keyword alone."""
+    out = tools.run_sql.run(query="SELECT 1; DROP TABLE graded_legs")
+
+    assert "one statement per call" in out
+
+
+def test_the_refusal_says_what_is_allowed():
+    """An agent that is told only 'no' retries the same thing differently."""
+    out = tools.run_sql.run(query="VACUUM INTO 'x.db'")
+
+    assert "SELECT" in out and "VACUUM" in out
 
 
 def test_a_read_works():

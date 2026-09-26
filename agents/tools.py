@@ -40,9 +40,61 @@ MAX_ROWS = 200
 MAX_CHARS = 20_000
 
 
+# `mode=ro` IS NOT ENOUGH ON ITS OWN, which took a live agent about three
+# minutes to demonstrate.
+#
+# It refuses writes to THIS database. It does not refuse writes to a different
+# one, and SQL has several statements that create a file rather than modify the
+# open handle:
+#
+#     VACUUM INTO 'anywhere.db'     -- wrote a 215 MB copy of the archive into
+#                                      the working tree, and run_sql cheerfully
+#                                      reported "(no rows)"
+#     ATTACH DATABASE 'x.db' AS w   -- then INSERT into w.*, all "read-only"
+#
+# So the handle is only the second line. The first is that the statement has to
+# be a read in the first place. Anything whose leading keyword is not one of
+# these is refused before SQLite sees it -- an allowlist, because the set of
+# statements that can reach outside the connection is not one anybody can
+# enumerate confidently, and a denylist would need updating every time SQLite
+# grows a feature.
+_READ_ONLY_STARTS = ("select", "with", "explain", "pragma table_info",
+                     "pragma table_list", "pragma index_list")
+
+
+def _is_read_only(q: str) -> tuple[bool, str]:
+    head = " ".join(q.lower().split())
+    if not head:
+        return False, "empty query"
+    if not head.startswith(_READ_ONLY_STARTS):
+        first = head.split()[0].upper()
+        return False, (
+            f"refused: {first} is not a read. This tool runs SELECT, WITH, "
+            f"EXPLAIN and the table_info/table_list/index_list pragmas only. "
+            f"(VACUUM INTO and ATTACH write files even on a read-only "
+            f"connection, which is why the rule is an allowlist.)")
+    # One statement per call. `SELECT 1; DROP TABLE x` would otherwise pass the
+    # leading-keyword check -- sqlite3's execute refuses multiple statements,
+    # but saying so here is clearer than a driver error.
+    if ";" in q.strip().rstrip(";"):
+        return False, "refused: one statement per call"
+    return True, ""
+
+
+def _deny_attach(action, *_args):
+    """Authorizer: block ATTACH outright, allow everything else through.
+
+    Belt to the allowlist's braces. If a future edit loosens the keyword check,
+    the one statement that turns a read-only connection into a writable one
+    still cannot run.
+    """
+    return sqlite3.DENY if action == sqlite3.SQLITE_ATTACH else sqlite3.SQLITE_OK
+
+
 def _connect() -> sqlite3.Connection:
     con = sqlite3.connect(f"file:{DB.as_posix()}?mode=ro", uri=True)
     con.row_factory = sqlite3.Row
+    con.set_authorizer(_deny_attach)
     return con
 
 
@@ -93,6 +145,9 @@ def run_sql(query: str) -> str:
     q = (query or "").strip().rstrip(";")
     if not q:
         return "empty query"
+    ok, why = _is_read_only(q)
+    if not ok:
+        return why
     try:
         with _connect() as con:
             cur = con.execute(q)
