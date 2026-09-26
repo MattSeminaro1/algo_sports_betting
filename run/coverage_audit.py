@@ -334,11 +334,33 @@ def main() -> None:
                     help="write the evidence packet, do not call Claude")
     args = ap.parse_args()
 
+    # A SCHEDULED JOB THAT LEAVES NO RUNLOG ROW IS INVISIBLE. This job was
+    # registered in runlog.JOB_KIND but never called track(), so it was
+    # declared and not wired: v_job_health listed thirteen jobs and none of the
+    # three agents. That is how `agent daemon` stayed dead for eleven days with
+    # nothing noticing. An unattended job that commits to main is the last one
+    # that should be unobservable.
+    #
+    # A dry run is somebody at a keyboard, so it is not recorded -- otherwise
+    # the run log says the audit ran daily when it only ever previewed.
+    if args.dry_run or args.no_apply:
+        return _main(args)
+
+    from shared import runlog
+
+    with runlog.track("coverage_audit") as rec:
+        _main(args, rec)
+
+
+def _main(args, rec=None) -> None:
     print("gathering evidence (0 credits: /sports and /props/markets)…")
     packet = gather()
     EVIDENCE.parent.mkdir(parents=True, exist_ok=True)
     EVIDENCE.write_text(json.dumps(packet, indent=2), encoding="utf-8")
     before = packet["board_mapped_rows"] / max(packet["board_total_rows"], 1)
+    if rec:
+        rec.update(board_rows=packet["board_total_rows"],
+                   mapped_before=round(before, 4))
     print(f"  {packet['board_total_rows']} board rows, "
           f"{before*100:.1f}% mapped")
     for lg in packet["leagues"]:
@@ -373,6 +395,8 @@ def main() -> None:
         raise SystemExit(1)
 
     after = coverage_now()
+    if rec:
+        rec.update(mapped_after=round(after, 4))
     summary_path = ROOT / "data" / "coverage_summary.txt"
     summary = (summary_path.read_text(encoding="utf-8").strip()
                if summary_path.exists() else said[-800:])
@@ -400,6 +424,8 @@ def main() -> None:
     files = [ln[3:].strip() for ln in
              git("show", "--stat", "--format=", "--name-only", sha)
              .stdout.splitlines() if ln.strip()]
+    if rec:
+        rec.update(commit=sha, pushed=push.returncode == 0, files=len(files))
     print(f"committed {sha}; push {'ok' if push.returncode == 0 else 'FAILED'}")
     _notify_done(sha, before, after, summary, push.returncode == 0, files)
 

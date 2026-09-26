@@ -98,6 +98,14 @@ $Jobs = @(
      Cmd  = Join-Path $Root "run_account.cmd"
      At   = "09:00"
      Desc = "Balances, entries, two live ledger months, then mine wagers" },
+  # 10:05, ahead of the 10:30 digest that quotes its closing line. Later would
+  # read a fuller archive -- settle_outcomes is 10:20, backfill 10:50 -- but
+  # the digest would then quote YESTERDAY's report as today's. A slightly
+  # staler read that is actually delivered beats a fresher one nobody sees.
+  @{ Name = "algo - analyst"
+     Cmd  = Join-Path $Root "run_analyst.cmd"
+     At   = "10:05"
+     Desc = "Read-only agent: audits the archive for what looks wrong, into the digest" },
   # Through a wrapper, so its findings reach data\logs rather than a discarded
   # pipe. The alerts table belongs to another path, so before this the only
   # record of an 18:30 push was the phone that received it.
@@ -268,13 +276,36 @@ foreach ($t in $Tasks) {
   # subscription changes and refusal messages were unreadable.
   $exe = if ($t.Cmd) { $t.Cmd } else { $Py }
   $action = New-ScheduledTaskAction -Execute $exe -Argument $t.Args -WorkingDirectory $Root
-  $trigger = New-ScheduledTaskTrigger -AtLogOn -User $User
-  # RestartCount/Interval is the supervision: the agent daemon replaces itself
-  # with execv after patching its own code, and a patch bad enough to fail at
-  # import would otherwise leave it dead until someone noticed.
+
+  # TWO TRIGGERS, AND THE SECOND ONE IS THE LESSON FROM 2026-09-15.
+  #
+  # At-logon alone is not supervision. `algo - agent daemon` was killed that
+  # day by a Ctrl-C (exit 0xC000013A), burned its three restarts, and then sat
+  # dead for ELEVEN DAYS because the only thing that would start it again was
+  # signing in -- and the box had not been signed out. Every check passed the
+  # whole time; the daemon simply was not there.
+  #
+  # So a keepalive repetition fires every 15 minutes forever. With
+  # MultipleInstances = IgnoreNew, starting an already-running task is a no-op,
+  # which makes this cheap to run constantly and correct to run blindly: the
+  # scheduler does not need to know whether the process is alive.
+  #
+  # The heartbeat in run/agent_daemon.py and check_missing_jobs in
+  # run/watchdog.py are the other two layers -- this one restarts it, those two
+  # notice if the restart is not working.
+  $atLogon = New-ScheduledTaskTrigger -AtLogOn -User $User
+  $keepAlive = New-ScheduledTaskTrigger -Once -At (Get-Date).Date.AddMinutes(1) `
+      -RepetitionInterval (New-TimeSpan -Minutes 15)
+  $trigger = @($atLogon, $keepAlive)
+
+  # RestartCount/Interval is the supervision WITHIN a start: the agent daemon
+  # replaces itself with execv after patching its own code, and a patch bad
+  # enough to fail at import would otherwise leave it dead until someone
+  # noticed. The keepalive above is what covers running out of restarts.
   $settings = New-ScheduledTaskSettingsSet `
       -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
       -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) `
+      -MultipleInstances IgnoreNew `
       -ExecutionTimeLimit (New-TimeSpan -Days 0)
   $principal = New-ScheduledTaskPrincipal -UserId $User -LogonType Interactive -RunLevel Limited
 

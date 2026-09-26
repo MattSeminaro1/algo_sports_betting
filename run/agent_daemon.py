@@ -305,6 +305,39 @@ def handle(payload: dict) -> None:
     log(f"ignored unknown action {action!r}")
 
 
+# How often the listener records that it is still alive. A daemon cannot use
+# runlog.track: the row would sit in `running` for as long as the process lives
+# and check_orphan_runs would report it stuck after three hours. So it writes a
+# short completed run instead, and absence of those is what means dead.
+#
+# Ten minutes because the check that reads them allows two hours of silence --
+# enough margin that a slow reconnect is never mistaken for a death.
+HEARTBEAT_S = 600
+
+
+def heartbeat(state: dict) -> None:
+    """Record that the listener is alive, at most every HEARTBEAT_S.
+
+    THIS EXISTS BECAUSE THE DAEMON DIED ON 2026-09-15 AND NOBODY NOTICED FOR
+    ELEVEN DAYS. It was killed by a Ctrl-C (exit 0xC000013A) and its trigger is
+    at-logon, so it never came back. Every other job's death is visible in
+    v_job_health; this one wrote nothing there, so there was nothing to be
+    missing. A dead repair agent is worse than no repair agent -- you stop
+    checking by hand because you believe something else is.
+    """
+    now = time.time()
+    if now - state.get("last", 0.0) < HEARTBEAT_S:
+        return
+    state["last"] = now
+    try:
+        from shared import runlog
+
+        with runlog.track("agent_daemon") as rec:
+            rec.update(commands=state.get("commands", 0), alive=True)
+    except Exception:  # noqa: BLE001 -- bookkeeping must never kill the listener
+        pass
+
+
 def listen(once: bool = False) -> None:
     """Subscribe to the command topic and handle what arrives."""
     topic = notify.command_topic()
@@ -327,11 +360,17 @@ def listen(once: bool = False) -> None:
 
     from curl_cffi import requests as _rq
 
+    # Heartbeat state, threaded through the loop rather than global so
+    # --self-test and --once do not leave a stale timestamp behind.
+    hb: dict = {"last": 0.0, "commands": 0}
+    heartbeat(hb)          # one immediately, so a restart is visible at once
+
     while True:
         try:
             # Long-lived streaming GET; ntfy emits one JSON object per line.
             r = _rq.get(url, stream=True, timeout=None)
             for line in r.iter_lines():
+                heartbeat(hb)
                 if not line:
                     continue
                 try:
@@ -347,6 +386,7 @@ def listen(once: bool = False) -> None:
                     # line between a notification and remote code execution.
                     log(f"REFUSED a command: {why}")
                     continue
+                hb["commands"] = hb.get("commands", 0) + 1
                 handle(payload)
                 if once:
                     return

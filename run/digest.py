@@ -22,10 +22,14 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import time
+from pathlib import Path
 
 from batch_pickem.payouts import IMPLIED_GOBLIN_PROB
 from batch_pickem.pushes import outcome
 from shared import db, identity, linestore, outcomestore, runlog
+
+ROOT = Path(__file__).resolve().parent.parent
 
 STALE_JOB_H = 30.0
 
@@ -51,6 +55,44 @@ def _tiers(legs) -> dict:
         if r == "win":
             b[0] += 1
     return out
+
+
+AGENT_DIR = ROOT / "data" / "agents"
+# Older than this and the analyst did not run last night, which is itself the
+# thing to say. Set past a day so a late run is not reported as a missing one.
+ANALYST_STALE_H = 30.0
+
+
+def _analyst_lines() -> list[str]:
+    """The analyst's closing line, or why there isn't one.
+
+    SILENCE IS NOT A PASS. If the analyst has not run, this says so rather than
+    omitting the section -- an absent section reads as "nothing found", which
+    is the same mistake that let a dead daemon look healthy for eleven days.
+    """
+    reports = sorted(AGENT_DIR.glob("analyst_*.md"))
+    if not reports:
+        return ["ANALYST  no report yet (python -m agents.analyst)"]
+
+    latest = reports[-1]
+    age_h = (time.time() - latest.stat().st_mtime) / 3600.0
+    if age_h > ANALYST_STALE_H:
+        return [f"ANALYST  STALE -- last report {age_h / 24:.1f}d ago "
+                f"({latest.name}); the daily run is not firing"]
+
+    text = latest.read_text(encoding="utf-8", errors="replace")
+    # The analyst is instructed to end with the one thing most worth attention.
+    # Take the last non-empty line, stripped of the markdown emphasis it tends
+    # to arrive wrapped in.
+    tail = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    line = tail[-1] if tail else "(empty report)"
+    for mark in ("**Most worth attention:**", "**Most worth attention**:",
+                 "Most worth attention:"):
+        if mark in line:
+            line = line.split(mark, 1)[1].strip()
+            break
+    line = line.replace("**", "").strip()
+    return [f"ANALYST  ({age_h:.0f}h ago) {line[:400]}"]
 
 
 def build(days: float = 1.0) -> tuple[str, str]:
@@ -172,6 +214,22 @@ def build(days: float = 1.0) -> tuple[str, str]:
         L.append(f"ALERTS   {'ENABLED' if alerts.enabled() else 'off'}; "
                  f"{len(ready)} rule(s) backtest as ready")
     except Exception:  # noqa: BLE001
+        pass
+
+    # --- what the analyst found overnight ---
+    #
+    # THE ANALYST WROTE TO data/agents/*.md AND NOBODY EVER OPENED IT. A daily
+    # report nobody reads is worse than no report: it costs a run and creates
+    # the belief that the data is being watched. The digest is already the one
+    # thing read every morning, so the finding goes where the attention is.
+    #
+    # Only the closing line -- the analyst is told to end with the single thing
+    # most worth a human's attention, and pasting the whole report here would
+    # bury the pipeline status this digest exists for.
+    try:
+        L.append("")
+        L.extend(_analyst_lines())
+    except Exception:  # noqa: BLE001 -- never fail the digest over a report
         pass
 
     head = problems[0] if problems else f"{len(legs):,} legs, all green"

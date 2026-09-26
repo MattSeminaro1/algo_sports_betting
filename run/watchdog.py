@@ -539,6 +539,57 @@ def check_orphan_runs() -> dict | None:
                      f"awake (Settings > Power > sleep: Never).")}
 
 
+# Jobs that must have reported in recently, and how long is too long. An
+# ABSENT job is invisible to every other check here: check_orphan_runs needs a
+# run that started, check_job_failures needs a run that failed, and a job that
+# simply never fires does neither. That gap is not hypothetical -- `agent
+# daemon` was killed on 2026-09-15 and its at-logon trigger never re-fired, so
+# it was dead for eleven days while every check on this page passed.
+#
+# Only jobs with a known cadence belong here, because the alert is "this should
+# have happened and did not" and a job with no schedule cannot be late. The
+# windows are deliberately loose: roughly one and a half missed runs, so a
+# single slow night is not an alert and two in a row is.
+EXPECTED_JOBS = {
+    "coverage_audit": 36.0,   # daily, 8:00 CT
+    "analyst": 36.0,          # daily, 10:00 CT
+    "agent_daemon": 2.0,      # heartbeats every 10 min while listening
+    "sync_games": 36.0,       # daily, 10:00
+    "settle_outcomes": 36.0,  # daily, 10:20
+    "backfill": 36.0,         # daily, 10:50
+}
+
+
+def check_missing_jobs() -> dict | None:
+    """A job that should have run and did not -- including never at all.
+
+    The distinction from every other check here is that there is nothing to
+    look at: no failure, no orphan row, no error in a log. The evidence is an
+    absence, so it has to be checked for deliberately against a list of what is
+    expected.
+    """
+    from shared import runlog
+
+    now = time.time()
+    late = []
+    for job, max_h in sorted(EXPECTED_JOBS.items()):
+        row = runlog.last(job)
+        if row is None:
+            late.append(f"{job} (never)")
+            continue
+        age_h = (now - (row.get("started_ts") or 0)) / 3600.0
+        if age_h > max_h:
+            late.append(f"{job} ({age_h:.0f}h ago, expected within {max_h:.0f}h)")
+    if not late:
+        return None
+    return {"issue": "job_missing", "action": "none",
+            "title": f"{len(late)} scheduled job(s) have not run",
+            "body": ("Not a failure -- these did not run at all, which no "
+                     "other check sees: " + "; ".join(late) + ". Check Task "
+                     "Scheduler; an at-logon task does not re-fire after the "
+                     "process is killed.")}
+
+
 def check_job_failures() -> dict | None:
     """A job failing repeatedly, which a single-run check would miss."""
     from shared import runlog
@@ -587,7 +638,7 @@ def check_flatlined() -> dict | None:
 CHECKS = (check_task_ran, check_board, check_settlement, check_credits,
           check_account, check_outcomes, check_identity_conflicts,
           check_closing_lines, check_live_feeds, check_orphan_runs,
-          check_job_failures, check_flatlined)
+          check_job_failures, check_missing_jobs, check_flatlined)
 
 
 def run_checks() -> list[dict]:
@@ -677,7 +728,31 @@ def main() -> None:
     if args.setup:
         return setup()
 
+    # A dry run is somebody at a keyboard; recording it would make the run log
+    # claim the watchdog fired nightly when it was only ever previewed.
+    if args.dry_run:
+        return _main(args)
+
+    from shared import runlog
+
+    with runlog.track("watchdog") as rec:
+        findings = _main(args, rec)
+
+    # OUTSIDE the `with`, deliberately. Exit 1 means FOUND SOMETHING -- it is a
+    # report, not a crash (see _NONZERO_IS_A_REPORT in run/doctor.py and the
+    # comment in run_watchdog.cmd). Raised inside the context manager it would
+    # be recorded as a failed run, so the one job whose purpose is noticing
+    # breakage would look permanently broken itself, and check_job_failures
+    # would then alert on the watchdog every night for doing its job.
+    if findings:
+        raise SystemExit(1)
+
+
+def _main(args, rec=None):
     found = run_checks()
+    if rec:
+        rec.update(findings=len(found),
+                   issues=",".join(sorted(f["issue"] for f in found)) or None)
 
     # WHAT STOPPED BEING WRONG, said once. Computed before anything else is
     # pushed so a run that both fixes one thing and finds another reports both,
@@ -700,7 +775,7 @@ def main() -> None:
             alert({"issue": "ok", "action": "none", "title": "All clear",
                    "body": "board fresh, settlement current, batch ran, "
                            "credits fine."}, args.dry_run)
-        return
+        return []
 
     print(f"{len(found)} finding(s):")
     for f in found:
@@ -717,7 +792,7 @@ def main() -> None:
             alert(f, args.dry_run)
         if not args.dry_run:
             alertstate.record_seen(f["issue"], send)
-    raise SystemExit(1)
+    return found
 
 
 if __name__ == "__main__":

@@ -155,9 +155,32 @@ def run(question: str | None = None, dry_run: bool = False,
         _dry_run(prompt, backend)
         return ""
 
-    result = _run_cli(prompt) if backend == "cli" else _run_crew(prompt)
+    # RECORDED IN THE RUN LOG, because "did the analyst run last night" has to
+    # be answerable from the same place as every other job. Langfuse holds what
+    # it thought and what it cost; v_job_health holds whether it ran at all,
+    # and those are different questions -- a run that never started leaves no
+    # trace in Langfuse by definition.
+    #
+    # An --ask is a person at a keyboard and is not recorded: it would make the
+    # log claim a daily cadence the schedule does not have, and mixing the two
+    # is how a job looks healthy because somebody ran it by hand on the day it
+    # failed.
+    if question:
+        result = _ask(prompt, backend)
+        print(result)
+        return _write_report(prompt, result)
+
+    from shared import runlog
+
+    with runlog.track("analyst") as rec:
+        result = _ask(prompt, backend)
+        rec.update(backend=backend, chars=len(result))
     print(result)
     return _write_report(prompt, result)
+
+
+def _ask(prompt: str, backend: str) -> str:
+    return _run_cli(prompt) if backend == "cli" else _run_crew(prompt)
 
 
 def _dry_run(prompt: str, backend: str) -> None:

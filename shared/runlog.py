@@ -87,9 +87,10 @@ JOB_KIND = {
     "sync_games": "batch", "settle_outcomes": "batch",
     "snapshot_lines": "batch", "compact_events": "batch",
     "digest": "batch", "backup": "batch", "account_batch": "batch",
-    "coverage_audit": "batch", "backfill": "batch", "watchdog": "batch",
+    "coverage_audit": "agent", "backfill": "batch", "watchdog": "batch",
     "sample_metrics": "batch", "merge_teams": "batch",
     "settle_espn": "batch", "push_compare": "batch",
+    "analyst": "agent", "agent_daemon": "agent",
     "stream": "stream", "collect": "stream",
 }
 
