@@ -37,7 +37,7 @@ defmodule BoardLiveWeb.DashboardLive do
   # re-send after the board moves is not blocked.
   @push_cooldown_ms 10_000
 
-  @tabs ~w(live matched recommendations performance coverage control history docs)
+  @tabs ~w(live matched recommendations performance coverage control history agents docs)
 
   @impl true
   def mount(_params, _session, socket) do
@@ -54,6 +54,14 @@ defmodule BoardLiveWeb.DashboardLive do
     {:ok,
      socket
      |> assign(:tab, "live")
+     # Agents tab. Loaded lazily in select_tab/2, like history -- reading the
+     # run log and scanning data/agents at mount would cost every visitor a
+     # SQLite open and a directory listing for a tab most never open.
+     |> assign(:agents, [])
+     |> assign(:agent_answers, %{})
+     |> assign(:agent_busy, nil)
+     |> assign(:agent_open_report, nil)
+     |> assign(:agent_report_body, nil)
      |> assign(:tick_count, 0)
      |> assign(:rows, [])
      |> assign(:match_count, 0)
@@ -156,6 +164,53 @@ defmodule BoardLiveWeb.DashboardLive do
     # Marks it loaded too, so leaving the tab and coming back does not throw
     # away the query the user just ran and re-scan the archive behind them.
     {:noreply, socket |> assign_history(params) |> assign(:history_loaded?, true)}
+  end
+
+  # ------------------------------------------------------------------ agents
+  #
+  # ASK IS SAFE TO EXPOSE AS A TEXT BOX and `run` is not the same thing.
+  # agents/runner.py routes every question through the sealed read-only profile
+  # whichever agent it names, so the worst a crafted question can produce is a
+  # SELECT. `run` can rewrite the repository and commit to main, so the name is
+  # dispatched from BoardLive.Agents.known/0 and never from the request --
+  # exactly as run/agent_daemon.py dispatches from its TARGETS table.
+
+  def handle_event("agent_ask", %{"name" => name, "question" => q}, socket) do
+    q = String.trim(q)
+
+    cond do
+      q == "" -> {:noreply, socket}
+      not BoardLive.Agents.known?(name) -> {:noreply, put_flash(socket, :error, "unknown agent")}
+      true ->
+        BoardLive.Agents.ask(name, q, self())
+        {:noreply, assign(socket, :agent_busy, name)}
+    end
+  end
+
+  def handle_event("agent_run", %{"name" => name}, socket) do
+    if BoardLive.Agents.known?(name) do
+      BoardLive.Agents.run(name, self())
+
+      # Status refreshed immediately so the row flips to RUNNING rather than
+      # waiting for the next poll. A button that appears to do nothing gets
+      # pressed again, and the second run would refuse on a dirty tree and read
+      # as the agent failing rather than the button being slow.
+      {:noreply,
+       socket
+       |> assign(:agent_busy, name)
+       |> assign(:agents, BoardLive.Agents.status())}
+    else
+      {:noreply, put_flash(socket, :error, "unknown agent")}
+    end
+  end
+
+  def handle_event("agent_report", %{"name" => name}, socket) do
+    if socket.assigns.agent_open_report == name do
+      {:noreply, socket |> assign(:agent_open_report, nil) |> assign(:agent_report_body, nil)}
+    else
+      body = name |> BoardLive.Agents.latest_report() |> BoardLive.Agents.read_report()
+      {:noreply, socket |> assign(:agent_open_report, name) |> assign(:agent_report_body, body)}
+    end
   end
 
   def handle_event("compact_lake_now", _params, socket) do
@@ -438,6 +493,23 @@ defmodule BoardLiveWeb.DashboardLive do
   # The buffer lives in the process dictionary rather than an assign precisely
   # BECAUSE an assign would defeat the purpose -- assigning is the thing being
   # avoided. It is process-local to this LiveView and dies with it.
+  # An agent finished. For a privileged run this can be twenty-five minutes
+  # after the click, so the page has been reading status/0 in the meantime and
+  # this only carries the final text.
+  def handle_info({:agent_answer, name, result}, socket) do
+    text =
+      case result do
+        {:ok, out} -> out
+        {:error, out} -> "FAILED\n" <> out
+      end
+
+    {:noreply,
+     socket
+     |> assign(:agent_busy, nil)
+     |> assign(:agent_answers, Map.put(socket.assigns.agent_answers, name, text))
+     |> assign(:agents, BoardLive.Agents.status())}
+  end
+
   def handle_info({:tick, quote_}, socket) do
     if buffer_stream?() do
       Process.put(:tick_buf, [quote_ | Process.get(:tick_buf, [])])
@@ -644,6 +716,7 @@ defmodule BoardLiveWeb.DashboardLive do
       # History is loaded HERE, on first open, not at mount -- see
       # assign_history_lazily/1 for the 2.5 seconds that bought back.
       "history" -> assign_history_lazily(socket)
+      "agents" -> assign(socket, :agents, BoardLive.Agents.status())
       _ -> socket
     end
   end
@@ -723,6 +796,7 @@ defmodule BoardLiveWeb.DashboardLive do
         <.tab_button tab="coverage" current={@tab} label="Coverage" />
         <.tab_button tab="control" current={@tab} label="Control" />
         <.tab_button tab="history" current={@tab} label="History" />
+        <.tab_button tab="agents" current={@tab} label="Agents" />
         <.tab_button tab="docs" current={@tab} label="Docs" />
       </div>
 
@@ -1679,6 +1753,15 @@ defmodule BoardLiveWeb.DashboardLive do
           no rows for that date and filter combination
         </p>
       </div>
+      <BoardLiveWeb.AgentsPanel.panel
+        :if={@tab == "agents"}
+        agents={@agents}
+        answers={@agent_answers}
+        busy={@agent_busy}
+        open_report={@agent_open_report}
+        report_body={@agent_report_body}
+      />
+
       <BoardLiveWeb.DocsPanel.panel :if={@tab == "docs"} />
     </div>
     """
