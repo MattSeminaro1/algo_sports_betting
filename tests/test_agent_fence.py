@@ -76,6 +76,105 @@ def test_no_agent_claims_a_protected_path():
                 pytest.fail(f"{name} claims the protected path {denied}")
 
 
+# A SCOPE CHECK THAT REFUSES WRONGLY IS NOT THE SAFE KIND OF WRONG. The
+# writer's first live run edited CLAUDE.md and README.md -- squarely inside its
+# remit -- and the fence called both out of scope, because plain fnmatch reads
+# `**/*.md` as "something, a slash, then *.md" and a root-level file has no
+# slash. Being wrong in this direction trains you to override the fence, and an
+# override habit is how a fence stops meaning anything.
+@pytest.mark.parametrize("path", ["CLAUDE.md", "README.md", "docs/GUIDE.md",
+                                  "agents/README.md"])
+def test_a_double_star_pattern_also_matches_the_repository_root(path):
+    assert fence.check_scope([path], allow=("**/*.md",)) == []
+
+
+def test_the_root_fix_did_not_widen_anything_else():
+    """`**/*.md` must still refuse a file that is not markdown at all."""
+    assert fence.check_scope(["setup.py"], allow=("**/*.md",))
+    assert fence.check_scope(["shared/devig.py"], allow=("**/*.md", "**/*.py"))
+
+
+# ----------------------------------------------- parking is surgical, not -A
+
+def test_parking_reverts_only_what_the_agent_touched(monkeypatch):
+    """It used `git add -A` and `reset --hard`, and inside an hour that
+    committed a human's concurrent edit to the rejection branch and wiped it
+    from main. The runner refusing to START on a dirty tree says nothing about
+    what appears DURING a twenty-minute run."""
+    calls = []
+    monkeypatch.setattr(fence, "git",
+                        lambda *a, **k: calls.append(a) or
+                        type("R", (), {"returncode": 0, "stdout": ""})())
+
+    fence.park("agent-rejected/x", "why", ["run/a.py", "run/b.py"])
+
+    assert ("add", "-A") not in calls, "the whole tree was staged"
+    assert ("reset", "--hard", "HEAD") not in calls, "the whole tree was reset"
+    assert ("clean", "-fd") not in calls, "untracked files were destroyed"
+    assert ("add", "--", "run/a.py", "run/b.py") in calls
+    assert ("checkout", "HEAD", "--", "run/a.py") in calls
+
+
+def test_a_file_the_agent_created_is_deleted_not_checked_out(monkeypatch):
+    """A new file has no HEAD version, so `git checkout` fails and it has to
+    be removed -- but only that file, never a blanket `clean -fd`."""
+    removed = []
+    monkeypatch.setattr(fence, "git",
+                        lambda *a, **k: type("R", (), {
+                            "returncode": 1 if a[:1] == ("checkout",)
+                            and "HEAD" in a else 0, "stdout": ""})())
+    monkeypatch.setattr("pathlib.Path.unlink",
+                        lambda self, missing_ok=False: removed.append(self.name))
+
+    fence.park("agent-rejected/x", "why", ["shared/brand_new.py"])
+
+    assert "brand_new.py" in removed
+
+
+def test_parking_without_a_path_list_says_so_on_the_branch(monkeypatch):
+    """The fallback still reverts everything, so it must be labelled."""
+    msgs = []
+    monkeypatch.setattr(fence, "git",
+                        lambda *a, **k: msgs.append(a) or
+                        type("R", (), {"returncode": 0, "stdout": ""})())
+
+    fence.park("agent-rejected/x", "why", None)
+
+    commit = [a for a in msgs if a[:1] == ("commit",)][0]
+    assert "whole-tree fallback" in commit[-1]
+
+
+# ------------------------------------------- SQL comments inside a py string
+
+def test_a_sql_comment_change_inside_a_string_is_documentation():
+    """shared/views.py is mostly SQL in Python strings, and it is the most
+    documentation-dense file here. At the AST level a string is a string, so
+    without this the writer can never touch the file that needs it most."""
+    s = fence.strip_sql_comments
+
+    assert s("SELECT 1 -- old note") == s("SELECT 1 -- a new, longer note")
+    assert s("SELECT 1") == s("-- a freshly added line\nSELECT 1")
+
+
+def test_a_predicate_hidden_after_a_quote_is_still_caught():
+    """The quote tracking is the whole point. A naive split on '--' would
+    truncate inside a literal, and `name = 'x--y'` vs `'x--z'` -- a real
+    change -- would normalise to the same text and pass as a comment edit."""
+    s = fence.strip_sql_comments
+
+    assert s("WHERE name = 'x--y'") != s("WHERE name = 'x--z'")
+    assert s("WHERE name = 'x--y'") == "WHERE name = 'x--y'"
+
+
+@pytest.mark.parametrize("before,after", [
+    ("SELECT a, b FROM t", "SELECT a FROM t"),
+    ("WHERE tier = 'standard'", "WHERE tier = 'demon'"),
+    ("GROUP BY game_id", "GROUP BY player_id"),
+])
+def test_real_sql_changes_survive_comment_stripping(before, after):
+    assert fence.strip_sql_comments(before) != fence.strip_sql_comments(after)
+
+
 # --------------------------------------------------------- the docs-only gate
 
 def _ast_equal(before: str, after: str) -> bool:

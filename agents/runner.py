@@ -172,7 +172,7 @@ def _run_writer(agent: Agent, rec) -> dict:
     if agent.docs_only and not violations:
         violations = fence.check_docs_only(changed)
     if violations:
-        branch = _park(agent, f"out of scope: {violations[0]}")
+        branch = _park(agent, f"out of scope: {violations[0]}", changed)
         rec.update(changed=len(changed), rejected="scope",
                    violations=len(violations))
         return {"ok": False, "said": said, "why": "went outside its scope",
@@ -180,7 +180,7 @@ def _run_writer(agent: Agent, rec) -> dict:
 
     ok_tests, test_out = _run_tests()
     if not ok_tests:
-        branch = _park(agent, "tests failed")
+        branch = _park(agent, "tests failed", changed)
         rec.update(changed=len(changed), rejected="tests")
         return {"ok": False, "said": said, "why": "the test suite failed",
                 "tests": test_out, "branch": branch}
@@ -190,10 +190,16 @@ def _run_writer(agent: Agent, rec) -> dict:
     return {"ok": True, "said": said, "changed": changed, "commit": sha}
 
 
-def _park(agent: Agent, reason: str) -> str:
+def _park(agent: Agent, reason: str, paths: list[str]) -> str:
+    """Preserve the rejected work and restore ONLY the files it touched.
+
+    `paths` is passed explicitly rather than recomputed inside fence.park,
+    because by the time park runs the answer must be the set the gates
+    actually judged -- not whatever the tree looks like a moment later.
+    """
     branch = (f"agent-rejected/{agent.name}-"
               f"{datetime.datetime.now():%Y%m%d-%H%M%S}")
-    fence.park(branch, f"{agent.name}: {reason}")
+    fence.park(branch, f"{agent.name}: {reason}", paths)
     print(f"REJECTED ({reason}); parked on {branch}", file=sys.stderr)
     return branch
 

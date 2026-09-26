@@ -34,13 +34,25 @@ import datetime
 import json
 import time
 
-# Roughly a day of the whole team running its scheduled work, with headroom.
-# Measured: the analyst's standing run is ~$0.14 notional over 15 turns; a
-# privileged run that loads the repo is ~$0.20 and up. Six agents at a couple
-# of runs each lands near $2, so $6 is generous without being unbounded -- the
-# point is to catch an agent that has started LOOPING, where the number goes to
-# twenty and the cause is a retry with no exit.
-DAILY_CAP_USD = 6.0
+# MEASURED, NOT ESTIMATED, and the first measurement was thirty times the
+# estimate. A sealed agent reading SQL is cheap; an agent that reads the
+# REPOSITORY is not, because the codebase goes into context:
+#
+#     analyst (sealed, standing questions)   ~$0.14   15 turns   ~110s
+#     analyst --ask (one question)           ~$0.01    2 turns    ~18s
+#     writer (privileged, repo-wide pass)     $5.83   many turns  ~25min
+#
+# The cap was $6 on the guess that a privileged run cost ~$0.20. The writer's
+# first real run spent $5.83 and would have blocked every other agent for the
+# rest of the day.
+#
+# $25 is four repo-reading agents plus the cheap ones, with room for one to go
+# wrong. THE NUMBER IS STILL NOT A BILL -- these run on the subscription. What
+# it stands in for is session quota, and the honest reading of $5.83 per
+# repo-wide run is that FOUR WRITE AGENTS ON A DAILY SCHEDULE WILL COMPETE WITH
+# THEIR OWNER for a Pro plan's 5-hour window. Staggering them (see the
+# schedules in agents/registry.py) matters more than the cap does.
+DAILY_CAP_USD = 25.0
 
 # How long to stay quiet after being throttled. Pro session windows reset on a
 # clock rather than a sliding window, so this is a back-off, not a wait for the

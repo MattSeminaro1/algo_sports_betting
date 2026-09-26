@@ -12,9 +12,9 @@ follow the market", which is where a real edge would live.
 
 WHY NOT SQL. The obvious place to look is `v_board_vs_books`, which joins the
 board to `quotes` -- but nothing has written `quotes` since run/stream.py was
-retired on 2026-09-15, so its newest row is over a week old and every game in
-it has already started. The view is silently useless rather than erroring,
-which is worse.
+retired on 2026-09-15, and the table was emptied outright on 2026-09-19, so it
+now holds zero rows. The view is a LEFT JOIN, so it still returns one row per
+board line with every book column NULL rather than erroring, which is worse.
 
 The live equivalent is the event archive, written by BoardLive.Archive: one
 JSONL line per match, carrying pp_line, book_line, the devigged probability,

@@ -111,7 +111,7 @@ SRE = Agent(
     name="sre",
     role="Fixes failures and alerts, with full authority to change code",
     profile="write",
-    schedule="on a watchdog finding, plus a daily sweep",
+    schedule="on a watchdog finding (no daily sweep)",
     writes=("run/**", "shared/**", "batch_pickem/**", "prediction/**",
             "scripts/**", "tests/**", "*.cmd", "*.ps1", "phx/**"),
     goal="""
@@ -152,7 +152,7 @@ WRITER = Agent(
     role="Keeps the documentation honest about what the code actually does",
     profile="write",
     docs_only=True,
-    schedule="daily 11:30",
+    schedule="weekly Sun 06:00",
     writes=("**/*.md", "**/*.py"),   # .py further restricted to docstrings
     goal="""
 Find documentation that CONTRADICTS the code, and fix it.
@@ -197,7 +197,7 @@ STREAMING = Agent(
     name="streaming",
     role="Gets every PrizePicks board row matched to something to price it against",
     profile="write",
-    schedule="daily 09:30",
+    schedule="daily 06:30",
     writes=("shared/feeds/**", "shared/identity*.py", "shared/boardstore.py",
             "batch_pickem/league_markets.py", "batch_pickem/parse.py",
             "run/sync_games.py", "run/coverage_audit.py", "run/stream*.py",
@@ -248,7 +248,7 @@ PM = Agent(
     name="pm",
     role="Ranks what the team should do next, and notices what nobody is doing",
     profile="sql",
-    schedule="daily 12:00",
+    schedule="daily 10:20",
     context=("reports", "jobs"),
     goal="""
 You coordinate a team of agents: analyst (read-only), sre (fixes failures),

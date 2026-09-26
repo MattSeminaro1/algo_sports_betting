@@ -67,9 +67,15 @@ shared/            <- USED BY EVERYTHING PYTHON. Never imports its siblings.
   accountstore.py    balances, entries, transactions (the Performance data)
 
 run/               <- the jobs. See docs/PIPELINE.md for the ORDER.
-  sync_games.py      MLB schedule -> games (the only creator of a game)
+  sync_games.py      games, from three sources: MLB StatsAPI (MLB only, and
+                     nothing else may create an MLB game), ParlayAPI /events
+                     for upcoming fixtures in every other league, ESPN for
+                     games already played
   snapshot_lines.py  retains the book consensus BEFORE first pitch
-  settle_outcomes.py final box scores -> outcomes
+  settle_outcomes.py final MLB box scores -> outcomes
+  settle_espn.py     the same for NFL / CFB / NBA / WNBA / NHL
+  backfill.py        replays data/raw so yesterday's props can still be
+                     graded -- the live board is pruned before settlement
   watchdog.py        daily: notices when any of the above goes quiet
   pulse.py           every 5 min: is the live feed actually producing?
   digest.py          the morning push: what the archive learned
@@ -168,7 +174,9 @@ sportsbooks — the sharp signal the entry optimizer turns into EV. Modules:
   and the same feed `phx/board_live` streams over a websocket
 - `shared/feeds/oddsapi.py` — The Odds API v4 client. **Fallback only**, reached
   solely via `--odds-api`, kept for the day ParlayAPI is down
-- `batch_pickem/mlb_markets.py` — PrizePicks stat → book market map (unmapped stats skipped)
+- `batch_pickem/league_markets.py` — PrizePicks stat → book market map for
+  **every** league (`LEAGUES`), and the file the coverage audit rewrites. It
+  imports `batch_pickem/mlb_markets.py`, which is only the MLB table
 - `shared/names.py` — player-name normalization + fuzzy match across sources
 - `batch_pickem/match.py` — joins board ↔ book props, devigs at the matched line
 
@@ -291,10 +299,11 @@ where both exist — which is exactly why it finds **no** standard-tier edge
 
 ## League coverage (auto-activating)
 
-Section 1 (vs sharps) covers every league in `league_markets.LEAGUES`:
-MLB, WNBA, WORLD CUP (Over-only markets use a flagged vig-haircut estimate,
-not a true devig), plus **NFL, NBA, NHL configured dormant** — they activate
-automatically when their seasons start (board rows + upcoming events appear).
+Section 1 (vs sharps) covers every league in `league_markets.LEAGUES`, which
+is seven: MLB, WNBA, WORLD CUP (Over-only markets use a flagged vig-haircut
+estimate, not a true devig), NFL, NBA, NHL and CFB. A league is configured
+before its season and activates automatically when board rows and upcoming
+events appear, so the list does not change when a season starts.
 Only games within 36h are probed (books don't post props earlier).
 
 Section 2 (fair-line correlation) runs one provider per sport

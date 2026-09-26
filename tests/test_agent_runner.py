@@ -75,7 +75,7 @@ def test_out_of_scope_changes_are_parked_and_never_tested(monkeypatch):
                         lambda *a, **k: (True, "I improved the payouts"))
     monkeypatch.setattr("agents.fence.changed_paths",
                         lambda: ["batch_pickem/payouts.py"])
-    monkeypatch.setattr("agents.fence.park", lambda b, r: b)
+    monkeypatch.setattr("agents.fence.park", lambda b, r, paths=None: b)
     monkeypatch.setattr(runner, "_run_tests",
                         lambda **k: tested.update(ran=True) or (True, ""))
 
@@ -94,7 +94,7 @@ def test_a_failing_suite_is_parked(monkeypatch):
                         lambda *a, **k: (True, "fixed it"))
     monkeypatch.setattr("agents.fence.changed_paths",
                         lambda: ["shared/feeds/espn.py"])
-    monkeypatch.setattr("agents.fence.park", lambda b, r: b)
+    monkeypatch.setattr("agents.fence.park", lambda b, r, paths=None: b)
     monkeypatch.setattr(runner, "_run_tests", lambda **k: (False, "1 failed"))
 
     r = runner._run_writer(_writer_agent(), _Rec())
@@ -145,7 +145,7 @@ def test_the_writer_is_held_to_docs_only(monkeypatch):
     monkeypatch.setattr("agents.fence.changed_paths", lambda: ["run/digest.py"])
     monkeypatch.setattr("agents.fence.check_docs_only",
                         lambda paths: ["run/digest.py: the code changed"])
-    monkeypatch.setattr("agents.fence.park", lambda b, r: b)
+    monkeypatch.setattr("agents.fence.park", lambda b, r, paths=None: b)
     monkeypatch.setattr(runner, "_run_tests", lambda **k: (True, "ok"))
 
     r = runner._run_writer(get("writer"), _Rec())

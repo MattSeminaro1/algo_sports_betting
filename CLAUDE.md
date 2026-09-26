@@ -27,7 +27,9 @@ committing, not after being asked.
 
 ## phx/board_live specifically: the Docs tab has TWO representations that drift independently
 
-`lib/board_live_web/live/dashboard_live.ex`'s `docs_panel/1` has both prose
+`lib/board_live_web/live/docs_panel.ex` -- `BoardLiveWeb.DocsPanel.panel/1`,
+split out of `dashboard_live.ex` on 2026-09-17, which now only renders
+`<BoardLiveWeb.DocsPanel.panel :if={@tab == "docs"} />` -- has both prose
 paragraphs AND a separate SVG architecture diagram (under "How it fits
 together"). **Fixing the prose does not fix the diagram, and vice versa --
 they are two separate pieces of text that happened to describe the same
@@ -37,13 +39,16 @@ missing the other, or fixing both narrative English but leaving a stale
 
 Concrete checklist for any change touching `lib/board_live/**`:
 
-1. Grep `dashboard_live.ex` for every module, file path, and function name
+1. Grep `docs_panel.ex` for every module, file path, and function name
    the change touches (e.g. `grep -n "BoardLive.Thing\|data/thing"`).
+   `dashboard_live.ex` is NOT the Docs tab any more and grepping it alone
+   finds nothing -- which is the failure mode this line exists to prevent.
 2. Re-read each paragraph AND diagram label that grep turns up. Fix anything
    that no longer matches reality -- including a paragraph that was already
    "fixed" once before for a different reason and just happens to also
    mention the thing you're changing now.
-3. Add a regression-guard assertion in `dashboard_live_test.exs` for new or
+3. Add a regression-guard assertion in `dashboard_live_test.exs` -- still the
+   right file, it renders the live view with `?tab=docs` -- for new or
    changed Docs-tab text (prose and diagram both -- see the existing
    `assert html =~ "pickem_bridge.py"` / `assert html =~ "db preferred when
    populated"` style assertions), so future drift fails a test instead of

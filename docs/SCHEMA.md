@@ -36,7 +36,7 @@ written by two different producers:
 | View | Written by | One row is |
 |---|---|---|
 | `matched` | `phx/board_live` (Elixir) | a PrizePicks line matched to a book quote — **this is the live one** |
-| `events` | `run/ingest` | a raw feed tick, wrapped in a `payload` struct |
+| `events` | `run/stream.py` (**retired 2026-09-15**) | a raw feed tick, wrapped in a `payload` struct |
 
 They are deliberately separate rather than unioned: their columns have almost
 nothing in common, so `SELECT *` over a union would be mostly NULL either way.
@@ -232,7 +232,7 @@ over the same data gave a subtly wrong answer.
 | `v_games`, `v_players` | Readable dimensions with names joined in |
 | `v_job_health` | Per-job: last run, failures, how late |
 | `v_runs` | Individual job executions |
-| `v_stream_health` | Per-sport live feed freshness |
+| `v_stream_health` | ⚠ **Frozen.** Per-sport live feed freshness, but its `stream_rows.*` / `stream_useful_pct.*` inputs were written by `run/stream.py` and stop at 2026-09-11 — the 35 rows it returns are that day's, with `age_m` in the tens of thousands. The live reading is `/api/health` and the Control tab |
 
 ---
 

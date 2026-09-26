@@ -18,7 +18,7 @@ A read-only SQL shell over `data/board.db`, with the correct joins already made.
 
 ```powershell
 python -m run.query --list                  # views and tables, with counts
-python -m run.query --examples              # 11 canned analyses
+python -m run.query --examples              # 14 canned analyses
 python -m run.query --example tier_rates    # run one
 python -m run.query "SELECT ..."            # anything
 python -m run.query "..." --csv > out.csv
@@ -124,7 +124,8 @@ scheduled task run, and was it killed mid-flight."
 
 ### `python -m run.doctor`
 
-Fifteen preflight checks. Written for the day the box arrives, when a fresh
+Twenty-two preflight checks (`doctor.CHECKS` is the list). Written for the day
+the box arrives, when a fresh
 machine fails invisibly: the 5PM task exits 0, the report says "no edge today",
 and nothing tells you the browser profile never came across.
 
@@ -224,15 +225,27 @@ woken.
 
 | time | job | writes |
 |---|---|---|
+| every 5 min | pulse | the dead man's switch ping; alerts on a dead live feed |
+| hourly | sample metrics | `metrics` — the series every Grafana panel reads |
 | 03:00 | compact events | gzips finished partitions **and aged `data/raw` snapshots (27x)** |
+| 04:00 | backup | a verified copy of raw, events and the database |
 | 08:00 | coverage audit | mapping changes, commits |
 | 09:00 | account batch | balances, ledger |
 | 10:00 | sync games | games + teams |
-| 10:20 | settle outcomes | outcomes |
+| 10:05 | analyst | a report in `data/agents/`, quoted by the 10:30 digest |
+| 10:20 | settle outcomes | outcomes (MLB) |
 | **10:30** | **digest** | **the morning push** |
+| 10:35 | settle espn | outcomes (NFL / CFB / NBA / WNBA / NHL) |
+| 10:50 | backfill graded | `graded_legs`, replayed from `data/raw` |
+| 11:00, every 30 min | sync lineups | confirmed lineups, probable pitchers |
 | 17:00 | daily scan | board + matched |
 | 17:10 | snapshot lines | closing lines |
+| 17:20 | push compare | `push_comparisons` |
 | 18:30 | watchdog | alerts on anything quiet |
+
+Every row but the 17:00 scan is registered by `install_tasks.ps1`; the scan
+predates it and runs as `PrizePicks Daily 5PM CT`. `run/doctor.py`'s
+`EXPECTED_TASKS` is the authoritative list of the sixteen it does register.
 
 Ordering constraints are in [`PIPELINE.md`](PIPELINE.md) — they are not
 stylistic.

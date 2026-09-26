@@ -293,13 +293,22 @@ GROUP BY pp_tier, disagreement;
 
 -- run.stream's per-sport self-report, at each sport's own latest window.
 --
--- check_collector (run/doctor.py) and the UI's Streams card both judge the
--- collector as ONE thing: "X/Y sockets carrying", "parlayapi: live". Both
--- share the blind spot the venue check was already retired for -- one busy
--- sport hides every silent one behind an aggregate. This is the same
--- question asked per socket: rows, closes, refused, resyncs, and the two
--- numbers that say whether the slot is EARNING its place (player_rows,
--- onboard) rather than just busy.
+-- FROZEN, AND KEPT FOR THE SHAPE OF THE QUESTION. run.stream wrote every
+-- `stream_rows.*` / `stream_useful_pct.*` series this view reads, and it
+-- retired 2026-09-14; the newest sample is 2026-09-11, so the 35 rows below
+-- are that day's and `age_m` runs to five figures. Nothing writes them now --
+-- shared/metrics.py samples `stream_age_h.<venue>` off the event log instead,
+-- which is a different question. Read /api/health or the Control tab for the
+-- live answer, and do not build a check on this view without a writer first.
+--
+-- It was written against check_collector (run/doctor.py) and the UI's Streams
+-- card, which judged the collector as ONE thing: "X/Y sockets carrying",
+-- "parlayapi: live". Both shared the blind spot the venue check was already
+-- retired for -- one busy sport hides every silent one behind an aggregate.
+-- check_collector itself was removed 2026-09-14 with run.stream. The question
+-- this asks per socket is still the right one: rows, closes, refused, resyncs,
+-- and the two numbers that say whether the slot is EARNING its place
+-- (player_rows, onboard) rather than just busy.
 --
 -- Each sport's OWN latest ts, not one shared ts for all: a sport the
 -- collector dropped or benched stops getting new rows, and `age_m` on a
@@ -341,10 +350,15 @@ __MARKET_STAT_SEED__
 
 -- The board against real book prices, LIVE -- not PrizePicks' own re-quote
 -- (that comparison, against a DFS flat-payout feed with no odds to devig, is
--- run.query --events' v_board_vs_stream). `quotes` is populated continuously
--- by run.stream (shared.quotestore, real books only) and on-demand by
--- pickem_ui.py's live-pricing sessions; both write the same table so this
--- view sees whichever kept a player's price current.
+-- run.query --events' v_board_vs_stream). RETURNS NO BOOK COLUMNS TODAY:
+-- `quotes` had two writers, run.stream (shared.quotestore, real books only)
+-- and pickem_ui.py's live-pricing sessions, and both retired within a day of
+-- each other -- run.stream 2026-09-14, pickem_ui 2026-09-16. The table was
+-- emptied 2026-09-19 (docs/SCHEMA.md records where the pre-purge copy went),
+-- so the LEFT JOIN below still yields a row per board line with every `q.`
+-- column NULL. `v_edge`, off the event archive BoardLive.Archive writes, is
+-- what this was reaching for; run/line_history.py explains why that is a
+-- module rather than a view.
 --
 -- Only board.stat needs translating (stat_map, seeded above from
 -- batch_pickem.league_markets.LEAGUES): shared.quotestore rows already carry
@@ -374,7 +388,7 @@ WHERE b.player_key IS NOT NULL;
 --
 -- This is what v_board_vs_books above was reaching for and could not be: that
 -- view joins `board` (current state, pruned every 36h) to `quotes` (whose
--- writer retired 2026-09-15, leaving it empty), so it describes a moment,
+-- writer retired 2026-09-14, leaving it empty), so it describes a moment,
 -- from a dead feed. This reads `line_moves`, which is append-only history
 -- written by the Elixir matcher at the instant each quote was true.
 --

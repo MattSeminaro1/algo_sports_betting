@@ -1,6 +1,7 @@
 # Agents
 
-Read-only analysis over the betting archive.
+A team of six over the betting archive and this repository: two that can only
+read, four that can change code, and one fence they all pass through.
 
 ## Setup
 
@@ -17,12 +18,14 @@ units/month with 30-day retention; a "unit" is a trace plus its observations,
 and one multi-step run can burn 20+, so that is a couple of thousand runs a
 month rather than 50,000. Daily agents fit; hourly may not.
 
-**All three agents trace**, under the names `analyst`, `coverage_audit` and
-`agent_daemon_autofix`, so Langfuse is the one place to see what every agent
-was asked, what it answered and what it cost. Until 2026-09-26 only the analyst
-did: the other two shelled out to `claude.exe` directly, which meant the agent
-that can only READ was the one you could watch, while the two that write code
-and push to main left no record at all. Both now go through
+**Every agent traces**, so Langfuse is the one place to see what any of them
+was asked, what it answered and what it cost. The trace name is the agent's own
+name for a scheduled run (`analyst`, `sre`, `writer`, `streaming`, `pm`) and
+`<name>.ask` for a question; the two that predate the registry keep their own
+names, `coverage_audit` and `agent_daemon_autofix`. Until 2026-09-26 only the
+analyst traced: the other two shelled out to `claude.exe` directly, which meant
+the agent that can only READ was the one you could watch, while the two that
+write code and push to main left no record at all. Both now go through
 `claude_cli.ask_privileged`, with the same permissions as before and a trace.
 
 The CLI is a subprocess, so there is nothing to instrument from the inside — no
@@ -49,6 +52,7 @@ that an agent has started looping.
 | `analyst` (standing questions) | ~$0.14, 15 turns, ~110s |
 | `analyst --ask` (one question) | ~$0.01, 2 turns, ~18s |
 | `coverage_audit` / `agent_daemon_autofix` | higher — they load the repo and use Opus |
+| `sre` / `writer` / `streaming` | measured as they run; budget on the privileged figure, ~$0.20 and up |
 
 Failed runs are traced too, at `level="ERROR"`, with the reason as the output.
 A trace covering only the runs that worked answers the least interesting
@@ -77,6 +81,24 @@ key reads from the environment first — `AGENT_API_KEY`, `LANGFUSE_PUBLIC_KEY`,
 
 ## Running
 
+The team, from one command:
+
+```
+python -m agents                            # who is on the team, and state
+python -m agents status                     # same, with detail
+python -m agents ask analyst "..."          # a question -- ALWAYS read-only
+python -m agents run writer                 # its standing task
+python -m agents run sre --dry-run          # show the brief, call nothing
+python -m agents report pm                  # the last thing it wrote
+```
+
+`ask` uses the sealed read-only profile for EVERY agent, including the ones
+whose scheduled runs rewrite this repository -- asking the SRE why a job failed
+must not be a way to make it patch something. `run` is the verb that lets an
+agent act, and it is the one the scheduler uses.
+
+The analyst also keeps its own entry point, which is what the 10:05 task runs:
+
 ```
 python -m agents.analyst --dry-run          # show config and prompt, call nothing
 python -m agents.analyst                    # the standing questions
@@ -86,27 +108,59 @@ python -m agents.analyst --backend crew     # CrewAI instead, needs a model key
 
 Reports land in `data/agents/`.
 
+## Who is on the team
+
+Six entries in `agents/registry.py`, one runner. The schedule column is the
+agent's own description of when it should run; `install_tasks.ps1` owns reality,
+and today it registers tasks for **only two of them** -- `algo - coverage audit
+8AM CT` and `algo - analyst`. `sre`, `writer`, `streaming` and `pm` are run by
+hand until someone adds them.
+
+| agent | profile | what it does |
+|---|---|---|
+| `analyst` | sealed SQL | reads the archive, says what is wrong or surprising |
+| `pm` | sealed SQL | ranks what the team should do next, cannot dispatch anyone |
+| `sre` | write | fixes failing and absent jobs |
+| `writer` | write, docs-only | keeps documentation honest about the code |
+| `streaming` | write | gets board rows matched to something that can price them |
+| `coverage_audit` | write | maps PrizePicks stats to book markets (its own prompt, in `run/coverage_audit.py`) |
+
+`run/agent_daemon.py` also drives the CLI privileged and traces as
+`agent_daemon_autofix`, but it is not a registry entry: it is triggered by a
+signed alert button rather than a schedule, and it has its own service task.
+
 ## Two permission profiles, and they are not the same fence
 
-Everything below about sandboxing describes **the analyst**, which can only
-read. The other two agents exist to change this repository — `coverage_audit`
-rewrites `league_markets.py`, `agent_daemon` patches whatever is failing — and
-neither can do that through a `SELECT`. They run with
+Everything below about sandboxing describes the **sealed** profile: the analyst
+and the PM, which can only read. The agents that exist to change this
+repository — `sre`, `writer`, `streaming`, `coverage_audit`, plus
+`agent_daemon` — cannot do that through a `SELECT`. They run with
 `--dangerously-skip-permissions`.
 
 That is deliberate, and their safety does not come from the permission model.
-It comes from the gate on the other side: **a patch must prove itself.** The
-failing thing has to pass afterwards AND the full test suite has to stay green,
-or the working tree is reset and the attempt parked on an `autofix-failed/`
-branch. The bypass buys capability; the test gate is what makes it safe to
-leave running overnight.
+It comes from two gates on the other side. First **scope**: `agents/fence.py`
+checks every file that actually changed against the agent's `writes` allowlist
+and against `DENY_ALWAYS` — pricing, devig, payouts, tiers, correlation — and
+reverts the patch whole if it reached outside. Scope is checked BEFORE the
+tests, because the test suite is not an authority on remit: a patch rewriting
+the payout table can pass every test here and still be the one change no agent
+may make. Then **a patch must prove itself**: the failing thing has to pass
+afterwards AND the full test suite has to stay green, or the working tree is
+reset and the attempt parked on an `autofix-failed/` branch. The bypass buys
+capability; the two gates are what make it safe to leave running overnight.
+
+There is a third enforcement mode layered on the second, not a third profile:
+`writer` is `docs_only`, so after its run `agents/fence.py` parses every Python
+file it touched before and after, strips docstrings, and compares the syntax
+trees. A single renamed variable reverts the whole patch. It cannot edit Elixir
+at all, because there is no parser here to prove it only touched prose.
 
 `build_command` (sealed) and `build_privileged_command` (not) are separate
 functions rather than one with a flag, so an edit widening the second cannot
 reach the first. `tests/test_claude_cli.py` asserts both independently —
 including that the sealed profile has never acquired the bypass.
 
-## The fence (the analyst)
+## The fence (the sealed profile)
 
 Both backends reach the archive through the same three tools in
 `agents/tools.py` — the CLI over MCP (`agents/mcp_server.py`), CrewAI directly

@@ -28,18 +28,36 @@ If all three look fine, there's nothing to do. The system runs itself.
 
 ## Every day (automatic — you don't run these)
 
+Sixteen registered tasks. `run/doctor.py`'s `EXPECTED_TASKS` is the list of
+record and `tests/test_doctor.py` holds it equal to `install_tasks.ps1`, so if
+this table and that list ever disagree, the list is right.
+
 | time | job | what it does |
 |---|---|---|
+| every 5 min | pulse | live-feed check, and the dead man's switch ping |
+| hourly | sample metrics | the time series Grafana draws |
 | 03:00 | compact events | gzips finished tick partitions (14.5x) and aged `data/raw` board snapshots (27x) |
 | 04:00 | **backup** | verified copy of raw, events, database |
 | 08:00 | coverage audit | studies mappings, commits its own changes |
 | 09:00 | account batch | balances, entries, ledger |
-| 10:00 | **sync games** | schedule → games. Nothing links before this |
-| 10:20 | **settle outcomes** | box scores → what actually happened |
+| 10:00 | **sync games** | MLB StatsAPI + ParlayAPI + ESPN → games. Nothing links before this |
+| 10:05 | analyst | read-only agent: what looks wrong in the archive, into the digest |
+| 10:20 | **settle outcomes** | MLB box scores → what actually happened |
 | 10:30 | **digest** | pushes the morning summary to your phone |
-| 17:00 | daily scan | scrape the board, match against books, report |
+| 10:35 | **settle espn** | the same for NFL / CFB / NBA / WNBA / NHL |
+| 10:50 | **backfill graded** | replays `data/raw` so yesterday's props can still be graded |
+| 11:00, every 30 min | sync lineups | confirmed MLB batting orders and probable pitchers |
 | 17:10 | **snapshot lines** | book consensus. **Must be pre-game** |
+| 17:20 | push compare | diffs what batch_pickem recommended against what the live app would push |
 | 18:30 | watchdog | alerts if anything has gone quiet |
+
+The 17:00 board scan is scheduled too, as `PrizePicks Daily 5PM CT`, but it was
+registered before `install_tasks.ps1` existed and that script leaves it alone —
+so it is not in `EXPECTED_TASKS` and `doctor` does not check it.
+
+`backfill graded` looks like a recovery tool and is not one: the live `board`
+table is pruned past ~36h, so without it the archive records a few hundred legs
+a day instead of several thousand.
 
 The order matters and is not stylistic — see `PIPELINE.md`.
 
@@ -77,7 +95,7 @@ problem, that problem is the first line of the body too.
 ### From a terminal
 
 ```powershell
-python -m run.query --examples            # 11 canned analyses
+python -m run.query --examples            # 14 canned analyses
 python -m run.query --example tier_rates  # run one
 python -m run.query --list                # every view and table
 python -m run.query "SELECT ..."          # anything
@@ -156,7 +174,7 @@ to `data/pickem_slips/`.
 ## When something's wrong
 
 ```powershell
-python -m run.doctor              # 16 checks, each with its own fix line
+python -m run.doctor              # 22 checks, each with its own fix line
 python -m run.watchdog --dry-run  # what's gone quiet
 python -m run.query --example failures
 python -m run.query --example orphans   # jobs killed mid-run
@@ -190,8 +208,10 @@ sleeping (Power → sleep → **Never**).
 ### Rebuild everything from scratch
 
 ```powershell
-python -m run.backfill      # rebuilds from data/raw
+python -m run.backfill --all-leagues     # rebuilds from data/raw
 ```
+
+Without `--all-leagues` it replays MLB only (`--league` defaults to `MLB`).
 
 Safe to re-run. This is why `data/raw` is the most protected thing in the
 backup — the database is derived, the payloads are not.

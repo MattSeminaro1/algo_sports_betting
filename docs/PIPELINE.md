@@ -13,15 +13,28 @@ That is what this pipeline is.
 
 ---
 
-## The five jobs, in order
+## The measurement jobs, in order
 
 ```
-10:00  sync_games       MLB schedule  ->  games + teams
+10:00  sync_games       MLB StatsAPI + ParlayAPI + ESPN  ->  games + teams
 17:00  daily (scan)     scrape board  ->  board rows + matched_latest.jsonl
 17:10  snapshot_lines   matched       ->  closing_lines   (MUST be pre-game)
-10:20  settle_outcomes  box scores    ->  outcomes        (next morning)
+10:20  settle_outcomes  MLB box scores       ->  outcomes  (next morning)
+10:35  settle_espn      ESPN box scores      ->  outcomes  (the other leagues)
+10:50  backfill         data/raw + both of the above  ->  graded_legs
  --    measure          all of it     ->  hit rates, calibration, EV
 ```
+
+`backfill` is not optional and not a recovery tool. `materialize_graded` joins
+`outcomes` to the LIVE `board` table, and every scrape prunes the board past
+~36h, so by the time settlement runs the next morning the rows the join needs
+are already gone. Measured 2026-09-26, the 09-23 slate held 1,170 graded legs
+before this job and 9,155 after. `install_tasks.ps1` carries the full table.
+
+The full registered set is sixteen jobs, not six -- `run/doctor.py`'s
+`EXPECTED_TASKS` is the list, and `tests/test_doctor.py` holds it equal to
+`install_tasks.ps1`'s `$Jobs`. The six above are the ones whose ORDER is
+load-bearing.
 
 **The ordering is not stylistic. Each step depends on the one above it:**
 
@@ -30,10 +43,11 @@ That is what this pipeline is.
 | `sync_games` | nothing | — |
 | board scrape | `sync_games` | rows store with `game_id` NULL and grade to nothing until a later scrape links them (self-healing, but a wasted day) |
 | `snapshot_lines` | the scan, **and the games not having started** | stores **nothing**, silently, forever — see below |
-| `settle_outcomes` | `sync_games` | box scores have no game to attach to |
+| `settle_outcomes` / `settle_espn` | `sync_games` | box scores have no game to attach to |
+| `backfill` | both settle jobs | replays boards with no outcomes to grade them against |
 | `measure` | all of the above | reports an empty archive |
 
-### Why games come from the schedule and nothing else
+### Why games come from a schedule and never from a board row
 
 A board row names the player's team and, in `description`, the **opponent**. It
 says nothing about venue — `TB` against `NYM` reads identically whoever is
@@ -42,9 +56,14 @@ become duplicates the moment the real schedule arrives with home and away the
 other way round: two ids for one game, both plausible, every join silently
 splitting between them.
 
-So `sync_games` is the only thing allowed to **create** a game, because MLB's
-schedule is the only source that knows which team is home. Everything else
-links (`identity.link_game`).
+So `sync_games` is the only thing allowed to **create** a game, because it is
+the only path that reads a source stating home and away outright. Three do:
+MLB's StatsAPI (and nothing else may create an MLB game, because MLB
+`outcomes` resolve to its gamePks), ParlayAPI's `/events` for upcoming
+fixtures in every other league, and ESPN for games already played -- ESPN
+states `homeAway` per competitor, which is what qualifies it to create rather
+than merely link. Everything else links (`identity.link_game`), which returns
+`None` instead of creating when it cannot tell two candidates apart.
 
 ### Why `snapshot_lines` must run before first pitch
 
@@ -173,8 +192,12 @@ The per-leg bar is **55.03%**, not 50%: three coin flips at 6x return 0.75.
 ## Backfilling
 
 ```powershell
-python -m run.backfill            # every raw snapshot in data/raw
+python -m run.backfill                          # every MLB snapshot in data/raw
+python -m run.backfill --all-leagues --limit 6  # what 10:50 runs nightly
 ```
+
+`--league` defaults to `MLB`, so the bare command replays MLB and nothing
+else; `--all-leagues` is what the scheduled job passes.
 
 Rebuilds games, boards and outcomes from `data/raw` rather than
 `board_latest.jsonl`, because re-normalising the untouched JSON:API payloads

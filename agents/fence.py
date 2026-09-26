@@ -102,7 +102,26 @@ def changed_paths() -> list[str]:
 
 
 def _matches(path: str, patterns) -> bool:
-    return any(fnmatch.fnmatch(path, pat) for pat in patterns)
+    """fnmatch, but `**/` may match ZERO directories as well as several.
+
+    Plain fnmatch reads `**/*.md` as "something, then a slash, then *.md", so
+    it matches docs/PIPELINE.md and NOT README.md. The first live run of the
+    writer was rejected for exactly that: it edited CLAUDE.md and README.md at
+    the repository root, entirely within its remit, and the fence called them
+    out of scope.
+
+    A scope check that is wrong in the REFUSING direction is not the safe kind
+    of wrong. It trains you to override the fence, and an override habit is how
+    the fence stops meaning anything -- so this is a correctness fix, not a
+    convenience one.
+    """
+    for pat in patterns:
+        if fnmatch.fnmatch(path, pat):
+            return True
+        # `**/x` should also match a root-level `x`.
+        if pat.startswith("**/") and fnmatch.fnmatch(path, pat[3:]):
+            return True
+    return False
 
 
 def check_scope(paths: list[str], allow: tuple[str, ...],
@@ -120,6 +139,66 @@ def check_scope(paths: list[str], allow: tuple[str, ...],
         elif allow and not _matches(p, allow):
             bad.append(f"{p} (outside this agent's scope)")
     return bad
+
+
+def strip_sql_comments(sql: str) -> str:
+    """Remove SQL line comments, respecting quoted literals.
+
+    WHY THIS EXISTS. shared/views.py is the most documentation-dense file in
+    the repo and almost all of it is SQL inside Python string constants. At the
+    AST level a string is a string, so the docs-only check refused a writer
+    patch that only touched `--` comment lines -- correctly, because it could
+    not tell an explanatory note from `WHERE tier = 'demon'`.
+
+    Normalising both sides by removing what SQL itself treats as a comment
+    makes that distinction exact rather than guessed: anything after `--` has
+    no effect on the query, so allowing it to differ cannot change behaviour.
+
+    THE QUOTE TRACKING IS THE WHOLE POINT and is not decoration. A naive
+    `line.split('--')` would also truncate inside a literal, so
+
+        WHERE name = 'x--y'   and   WHERE name = 'x--z'
+
+    would normalise to the same text and a real predicate change would pass as
+    a comment edit. Scanning for the quote state first closes that. SQL escapes
+    a quote by doubling it, which this handles by simply toggling twice.
+    """
+    out = []
+    for line in sql.split("\n"):
+        in_quote = False
+        cut = None
+        i = 0
+        while i < len(line):
+            c = line[i]
+            if c == "'":
+                in_quote = not in_quote
+            elif not in_quote and c == "-" and line[i + 1:i + 2] == "-":
+                cut = i
+                break
+            i += 1
+        out.append(line[:cut].rstrip() if cut is not None else line.rstrip())
+    # BLANK LINES GO TOO, and this is required rather than tidy. A comment-only
+    # line becomes an empty line once its comment is removed, so ADDING a line
+    # of explanation changes the blank-line count and the two strings still
+    # compare unequal -- which is precisely the patch this is meant to admit.
+    # Whitespace between SQL tokens carries no meaning, so dropping it cannot
+    # hide a change in what the query does.
+    return "\n".join(ln for ln in out if ln.strip())
+
+
+def _normalise_strings(tree: ast.AST) -> ast.AST:
+    """Strip SQL comments out of every string constant, in place.
+
+    Applied to BOTH sides of the comparison, so it can only ever make two
+    trees compare equal -- never unequal. The cost of being wrong about
+    whether a given string is SQL is therefore bounded to allowing a prose
+    change inside a string that merely contains `--`.
+    """
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if "--" in node.value:
+                node.value = strip_sql_comments(node.value)
+    return tree
 
 
 def _strip_docstrings(tree: ast.AST) -> ast.AST:
@@ -168,9 +247,9 @@ def is_docs_only(path: str) -> tuple[bool, str]:
         return False, f"{path}: deleted; a deletion is not a documentation edit"
 
     try:
-        before = _strip_docstrings(ast.parse(head.stdout))
-        after = _strip_docstrings(
-            ast.parse(now_path.read_text(encoding="utf-8")))
+        before = _normalise_strings(_strip_docstrings(ast.parse(head.stdout)))
+        after = _normalise_strings(_strip_docstrings(
+            ast.parse(now_path.read_text(encoding="utf-8"))))
     except SyntaxError as e:
         return False, f"{path}: does not parse ({e})"
 
@@ -189,19 +268,47 @@ def check_docs_only(paths: list[str]) -> list[str]:
     return bad
 
 
-def park(branch: str, reason: str) -> str:
-    """Preserve a rejected patch on a branch and restore main.
+def park(branch: str, reason: str, paths: list[str] | None = None) -> str:
+    """Preserve a rejected patch on a branch and restore only what it touched.
 
     THE WORK IS NOT THROWN AWAY. A patch that overreached is often nearly
-    right, and the diff is the most useful evidence about what the agent was
-    thinking -- far better than its own summary of it. But it must not be
-    inherited by the next scheduled run, so main goes back to where it was.
+    right, and the diff is better evidence of what the agent was thinking than
+    its own summary of it. But it must not be inherited by the next scheduled
+    run, so those files go back to where they were.
+
+    `paths` IS NOT OPTIONAL IN PRACTICE, and the reason is a hole this had on
+    its first live run. It was `git add -A` followed by `reset --hard` and
+    `clean -fd` -- which reverts the whole working tree, not the agent's part
+    of it. A human editing a different file while the agent ran had that work
+    committed onto the rejection branch and wiped from main. It happened
+    within an hour of the code existing, to the very file being read here.
+
+    The runner refuses to START on a dirty tree, which is necessary and not
+    sufficient: it says nothing about what appears DURING a run that takes
+    twenty minutes. So the restore is surgical -- only paths the agent changed
+    are reverted, and anything else in the tree is left exactly alone.
     """
     git("checkout", "-b", branch)
-    git("add", "-A")
+    if paths:
+        git("add", "--", *paths)
+    else:
+        # No list: fall back to everything, and say so on the branch, because
+        # this is the case that can swallow someone else's work.
+        git("add", "-A")
+        reason += " [whole-tree fallback: caller passed no path list]"
     git("commit", "-m", f"[parked] {reason}\n\nRejected by agents/fence.py. "
                         f"NOT reviewed, NOT merged, NOT tested clean.")
     git("checkout", "-")
-    git("reset", "--hard", "HEAD")
-    git("clean", "-fd")
+
+    if paths:
+        for p in paths:
+            # Tracked files go back to HEAD; files the agent CREATED have no
+            # HEAD version, so `checkout` fails and the file is removed. Doing
+            # it per path rather than with `clean -fd` means an untracked file
+            # somebody else left in the tree survives.
+            if git("checkout", "HEAD", "--", p).returncode != 0:
+                (ROOT / p).unlink(missing_ok=True)
+    else:
+        git("reset", "--hard", "HEAD")
+        git("clean", "-fd")
     return branch
