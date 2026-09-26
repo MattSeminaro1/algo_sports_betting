@@ -10,11 +10,30 @@ cost. `python -m agents.analyst --dry-run` prints where it found the CLI.
 
 Two optional keys, both free:
 
-**Langfuse** — a Hobby account at <https://cloud.langfuse.com>, 50,000
-units/month, 30-day retention. A "unit" is a trace plus its observations and
-scores, and one multi-step agent run can burn 20+, so that is a couple of
-thousand runs a month rather than 50,000. Daily agents fit; hourly may not.
-Used by the `crew` backend.
+**Langfuse** — configured and live on this box since 2026-09-26, on the **US**
+cloud. `langfuse_host` defaults to the EU cloud, so the host must be set
+explicitly or the keys authenticate against the wrong region. Hobby is 50,000
+units/month with 30-day retention; a "unit" is a trace plus its observations,
+and one multi-step run can burn 20+, so that is a couple of thousand runs a
+month rather than 50,000. Daily agents fit; hourly may not.
+
+Both backends trace. The CLI is a subprocess, so there is nothing to
+instrument from the inside — no callback handler, no wrapped client. What gets
+recorded instead is the `--output-format json` envelope, posted as one
+**generation** per run with the prompt, the answer, the model, the token
+counts and the dollar cost the CLI reports. A generation rather than an event
+because `cost_details` and `usage_details` are first-class fields there and are
+what the cost dashboards read; on an event the same numbers sit in a metadata
+blob no chart can aggregate.
+
+Failed runs are traced too, at `level="ERROR"`, with the reason as the output.
+A trace covering only the runs that worked answers the least interesting
+version of "what are my agents doing" — the run worth looking at is the one
+that died at 3am.
+
+Tracing never breaks the work: every failure in that path is swallowed and
+printed to stderr, because a Langfuse outage taking down the nightly analyst
+is worse than a missing trace.
 
 **A model API key** — only for `--backend crew`. Codestral's Experiment tier at
 <https://console.mistral.ai/> is 1B tokens/month and the only free allowance

@@ -42,7 +42,10 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
+
+from shared.config import get_langfuse_keys
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -109,8 +112,77 @@ def build_command(prompt: str, cli: str, config_path: Path,
     return cmd
 
 
+def _trace(name: str, prompt: str, result: str, doc: dict | None,
+           seconds: float) -> None:
+    """Record one run to Langfuse, if keys are configured. Never fatal.
+
+    THE CLI IS A SUBPROCESS, so there is nothing to instrument from the inside
+    -- no callback handler, no wrapped client. What comes back instead is the
+    `--output-format json` envelope, which carries the model, the token counts,
+    the cost and the turn count. That is enough for the question this is for:
+    what did the agent ask, what did it answer, how much did it cost, and is
+    the cost drifting.
+
+    It posts AFTER the run rather than streaming during it. A run that dies is
+    therefore untraced, which is the one case you would most like to see -- so
+    failures are traced too, with the error as the output.
+
+    Observability must never break the work it observes: every failure here is
+    swallowed, because a Langfuse outage taking down the nightly analyst would
+    be a worse outcome than a missing trace.
+    """
+    public, secret, host = get_langfuse_keys()
+    if not (public and secret):
+        return
+    try:
+        from langfuse import Langfuse
+
+        lf = Langfuse(public_key=public, secret_key=secret, host=host)
+        doc = doc or {}
+        usage = doc.get("usage") or {}
+        models = list((doc.get("modelUsage") or {}).keys())
+
+        # A GENERATION, NOT AN EVENT. Both carry input, output and metadata --
+        # but `cost_details` and `usage_details` are first-class fields only on
+        # a generation, and they are what Langfuse's cost and token dashboards
+        # read. On an event the same numbers sit in a metadata blob that no
+        # chart can aggregate, which makes "what are my agents spending" a
+        # question you can only answer by reading runs one at a time.
+        gen = lf.start_observation(
+            name=name, as_type="generation",
+            input=prompt, output=result,
+            model=models[0] if models else None,
+            usage_details={
+                k: v for k, v in (
+                    ("input", usage.get("input_tokens")),
+                    ("output", usage.get("output_tokens")),
+                    ("cache_read_input_tokens",
+                     usage.get("cache_read_input_tokens")),
+                ) if v is not None},
+            # The CLI reports dollars directly, so pass them through rather
+            # than letting Langfuse re-derive a price from a token count and a
+            # model name it may not have in its price table.
+            cost_details=({"total": doc["total_cost_usd"]}
+                          if doc.get("total_cost_usd") is not None else None),
+            level="ERROR" if doc.get("is_error") else "DEFAULT",
+            metadata={
+                "all_models": models,
+                "turns": doc.get("num_turns"),
+                "seconds": round(seconds, 1),
+                "tools": TOOLS,
+                "session_id": doc.get("session_id"),
+                "terminal_reason": doc.get("terminal_reason"),
+            })
+        gen.end()
+        lf.flush()
+    except Exception as e:  # noqa: BLE001 -- a trace is never worth a failure
+        print(f"langfuse trace skipped: {type(e).__name__}: {e}",
+              file=sys.stderr)
+
+
 def ask(prompt: str, system: str | None = None, model: str | None = None,
-        timeout: int = 1800, verbose: bool = True) -> str:
+        timeout: int = 1800, verbose: bool = True,
+        trace_name: str = "analyst") -> str:
     """Put a question to the sandboxed analyst and return its answer."""
     cli = find_cli()
     if not cli:
@@ -130,9 +202,11 @@ def ask(prompt: str, system: str | None = None, model: str | None = None,
         print(f"$ {cli} -p ... --tools '' --strict-mcp-config "
               f"--allowedTools {' '.join(TOOLS)}", file=sys.stderr)
 
+    started = time.monotonic()
     r = subprocess.run(cmd, capture_output=True, text=True, cwd=ROOT,
                        timeout=timeout, encoding="utf-8", errors="replace",
                        env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+    seconds = time.monotonic() - started
 
     # --output-format json wraps the answer, but a CLI that fell back to plain
     # text should still produce a report rather than a parse error.
@@ -141,14 +215,21 @@ def ask(prompt: str, system: str | None = None, model: str | None = None,
     except json.JSONDecodeError:
         doc = None
 
+    # TRACE THE FAILURES TOO, before raising. A trace that only covers the runs
+    # that worked answers the least interesting version of "what are my agents
+    # doing" -- the run you want to look at is the one that died at 3am.
     if doc and doc.get("is_error"):
-        raise RuntimeError(_explain(doc))
+        why = _explain(doc)
+        _trace(trace_name, prompt, f"FAILED: {why}", doc, seconds)
+        raise RuntimeError(why)
     if r.returncode != 0:
-        raise RuntimeError(
-            f"claude exited {r.returncode}: {(r.stderr or r.stdout)[:600]}")
-    if doc is None:
-        return r.stdout.strip()
-    return str(doc.get("result", "")).strip()
+        why = f"claude exited {r.returncode}: {(r.stderr or r.stdout)[:600]}"
+        _trace(trace_name, prompt, f"FAILED: {why}", doc, seconds)
+        raise RuntimeError(why)
+
+    answer = r.stdout.strip() if doc is None else str(doc.get("result", "")).strip()
+    _trace(trace_name, prompt, answer, doc, seconds)
+    return answer
 
 
 def _explain(doc: dict) -> str:

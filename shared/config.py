@@ -65,8 +65,12 @@ def require_odds_api_key() -> str:
 def get_langfuse_keys() -> tuple[str | None, str | None, str]:
     """(public_key, secret_key, host) for Langfuse tracing.
 
-    Host defaults to the EU cloud, which is what a Hobby signup gets; set
-    `langfuse_host` for the US cloud or a self-hosted instance.
+    HOST DEFAULTS TO THE EU CLOUD AND THAT IS A TRAP. A US-region signup gets
+    keys that look identical and authenticate against nothing: the failure is
+    an auth error at flush time, inside the swallow-everything trace path, so
+    the symptom is an empty dashboard rather than an error. This box is on
+    `https://us.cloud.langfuse.com`; set `langfuse_host` to match wherever the
+    project actually lives.
     """
     local = _load_local()
     public = os.environ.get("LANGFUSE_PUBLIC_KEY") or local.get("langfuse_public_key")
