@@ -284,6 +284,14 @@ def query_events(sql: str, limit: int | None = 200):
     answer a question about tonight, so `v_board_vs_stream` is written
     player-at-a-time and every example below filters `date` or `player`.
     """
+    # BEFORE ANYTHING ELSE, including the duckdb import and the archive check.
+    # It was below both, so on a box with no event archive -- a fresh CI runner,
+    # a new install -- `COPY (SELECT 1) TO 'x'` came back "no event archive
+    # found" instead of "refused". Harmless there, but it means whether a
+    # statement is refused depended on unrelated state, and the day the archive
+    # exists is the day it matters. A refusal must not be contingent.
+    _assert_read(sql)
+
     try:
         import duckdb
     except ImportError:
@@ -360,13 +368,12 @@ def query_events(sql: str, limit: int | None = 200):
             """)
         except Exception:  # noqa: BLE001 -- `events` alone must still work
             pass
-    # THE SAME FENCE AS THE SQLITE PATH, AND IT MATTERS MORE HERE. DuckDB is
-    # not a read-only handle -- `COPY (SELECT ...) TO 'x.csv'` writes a file,
-    # `ATTACH 'w.db'` opens a writable database, `INSTALL`/`LOAD` pull code
-    # off the internet. None of that is reachable once the statement has to
-    # begin with SELECT/WITH/EXPLAIN.
-    _assert_read(sql)
-
+    # THE KEYWORD GATE RAN AT THE TOP OF THIS FUNCTION, and it matters more
+    # here than on the SQLite path: DuckDB is not a read-only handle at all.
+    # `COPY (SELECT ...) TO 'x.csv'` writes a file, `ATTACH 'w.db'` opens a
+    # writable database, `INSTALL`/`LOAD` pull code off the internet. None of
+    # it is reachable once the statement must begin with SELECT/WITH/EXPLAIN.
+    #
     # AND A FILESYSTEM FENCE, because the keyword allowlist alone is not
     # enough on DuckDB: a plain SELECT reads any file on the box --
     #
