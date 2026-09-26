@@ -85,6 +85,82 @@ def test_the_mcp_server_exposes_exactly_the_allowed_tools():
     assert served == allowed, f"served={served} allowed={allowed}"
 
 
+# TWO PERMISSION PROFILES, AND THEY MUST NOT CONVERGE.
+#
+# `build_command` is the sealed analyst: no shell, no filesystem, three
+# read-only SQL tools. `build_privileged_command` is for the agents that
+# rewrite this repo and push to main. They are separate functions rather than
+# one with a flag precisely so an edit widening the second cannot reach the
+# first -- and these tests fail if it ever does.
+
+def test_the_sealed_profile_never_bypasses_permissions(cmd):
+    """The single flag that would undo every other assertion in this file."""
+    assert "--dangerously-skip-permissions" not in cmd
+
+
+def test_the_privileged_profile_is_deliberately_not_sandboxed():
+    """It has to write code. A fence here would mean it silently does nothing.
+
+    Asserted rather than assumed, because the safety of this path does NOT
+    come from permissions -- it comes from both callers gating on the test
+    suite and resetting the tree when a patch cannot prove itself.
+    """
+    priv = claude_cli.build_privileged_command("q", "claude.exe")
+
+    assert "--dangerously-skip-permissions" in priv
+    assert "--tools" not in priv, "a toolset here would cripple the patcher"
+    assert "--restricted" not in priv
+
+
+def test_the_privileged_profile_still_returns_the_envelope():
+    """No envelope, no cost and no token count -- so no visibility, which is
+    the entire reason this path stopped being a raw subprocess call."""
+    priv = claude_cli.build_privileged_command("q", "claude.exe")
+
+    assert "--output-format" in priv
+    assert priv[priv.index("--output-format") + 1] == "json"
+
+
+def test_a_privileged_run_reports_failure_rather_than_raising(monkeypatch):
+    """Both callers branch on the result and have their own recovery."""
+    monkeypatch.setattr(claude_cli, "find_cli", lambda: None)
+
+    ok, why = claude_cli.ask_privileged("q", trace_name="t")
+
+    assert ok is False
+    assert "not found" in why
+
+
+def test_a_timeout_is_traced_not_swallowed(monkeypatch):
+    """The most expensive outcome there is, and invisible everywhere else --
+    the process dies with no envelope, so no cost line and no session id."""
+    import subprocess
+
+    traced = {}
+
+    def boom(*_a, **_k):
+        raise subprocess.TimeoutExpired(cmd="claude", timeout=1500)
+
+    monkeypatch.setattr(subprocess, "run", boom)
+    monkeypatch.setattr(claude_cli, "_trace",
+                        lambda *a, **k: traced.update(name=a[0], out=a[2]))
+
+    ok, why = claude_cli._invoke(["claude"], "p", "trace-me", 1500)
+
+    assert ok is False and "timed out" in why
+    assert traced.get("name") == "trace-me", "a timeout must still be traced"
+    assert "FAILED" in traced.get("out", "")
+
+
+def test_both_profiles_share_one_runner():
+    """Tracing on one path and missing on the other is the bug this fixes."""
+    import inspect
+
+    for fn in (claude_cli.ask, claude_cli.ask_privileged):
+        assert "_invoke" in inspect.getsource(fn), \
+            f"{fn.__name__} does not go through the traced runner"
+
+
 # A RATE LIMIT MUST READ AS A RATE LIMIT. The CLI's error envelope is ~2 KB of
 # token accounting with the message buried in it; a scheduled run that dumps
 # the whole thing looks like the agent broke rather than like a quota reset.

@@ -17,14 +17,38 @@ units/month with 30-day retention; a "unit" is a trace plus its observations,
 and one multi-step run can burn 20+, so that is a couple of thousand runs a
 month rather than 50,000. Daily agents fit; hourly may not.
 
-Both backends trace. The CLI is a subprocess, so there is nothing to
-instrument from the inside — no callback handler, no wrapped client. What gets
-recorded instead is the `--output-format json` envelope, posted as one
-**generation** per run with the prompt, the answer, the model, the token
-counts and the dollar cost the CLI reports. A generation rather than an event
-because `cost_details` and `usage_details` are first-class fields there and are
-what the cost dashboards read; on an event the same numbers sit in a metadata
-blob no chart can aggregate.
+**All three agents trace**, under the names `analyst`, `coverage_audit` and
+`agent_daemon_autofix`, so Langfuse is the one place to see what every agent
+was asked, what it answered and what it cost. Until 2026-09-26 only the analyst
+did: the other two shelled out to `claude.exe` directly, which meant the agent
+that can only READ was the one you could watch, while the two that write code
+and push to main left no record at all. Both now go through
+`claude_cli.ask_privileged`, with the same permissions as before and a trace.
+
+The CLI is a subprocess, so there is nothing to instrument from the inside — no
+callback handler, no wrapped client. What gets recorded instead is the
+`--output-format json` envelope, posted as one **generation** per run with the
+prompt, the answer, the model, the token counts and the dollar cost the CLI
+reports. A generation rather than an event because `cost_details` and
+`usage_details` are first-class fields there and are what the cost dashboards
+read; on an event the same numbers sit in a metadata blob no chart can
+aggregate.
+
+Reading them back through the API has a trap worth knowing: `costs` is only
+returned when `usage` is ALSO in the `fields` list, so
+`fields="core,costs,metadata"` reports every run as costing nothing. Use
+`fields="core,io,costs,usage,metadata"`.
+
+Rough costs, all notional — these run on the Claude Code subscription, so
+nothing is billed (`"costBasis": "list"` in the envelope says so). The figure
+is kept because a run drifting from $0.14 to $2 is the cheapest early warning
+that an agent has started looping.
+
+| agent | typical run |
+|---|---|
+| `analyst` (standing questions) | ~$0.14, 15 turns, ~110s |
+| `analyst --ask` (one question) | ~$0.01, 2 turns, ~18s |
+| `coverage_audit` / `agent_daemon_autofix` | higher — they load the repo and use Opus |
 
 Failed runs are traced too, at `level="ERROR"`, with the reason as the output.
 A trace covering only the runs that worked answers the least interesting
@@ -62,7 +86,27 @@ python -m agents.analyst --backend crew     # CrewAI instead, needs a model key
 
 Reports land in `data/agents/`.
 
-## The fence
+## Two permission profiles, and they are not the same fence
+
+Everything below about sandboxing describes **the analyst**, which can only
+read. The other two agents exist to change this repository — `coverage_audit`
+rewrites `league_markets.py`, `agent_daemon` patches whatever is failing — and
+neither can do that through a `SELECT`. They run with
+`--dangerously-skip-permissions`.
+
+That is deliberate, and their safety does not come from the permission model.
+It comes from the gate on the other side: **a patch must prove itself.** The
+failing thing has to pass afterwards AND the full test suite has to stay green,
+or the working tree is reset and the attempt parked on an `autofix-failed/`
+branch. The bypass buys capability; the test gate is what makes it safe to
+leave running overnight.
+
+`build_command` (sealed) and `build_privileged_command` (not) are separate
+functions rather than one with a flag, so an edit widening the second cannot
+reach the first. `tests/test_claude_cli.py` asserts both independently —
+including that the sealed profile has never acquired the bypass.
+
+## The fence (the analyst)
 
 Both backends reach the archive through the same three tools in
 `agents/tools.py` — the CLI over MCP (`agents/mcp_server.py`), CrewAI directly

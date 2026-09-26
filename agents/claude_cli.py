@@ -91,6 +91,38 @@ def mcp_config() -> dict:
     }}}
 
 
+def build_privileged_command(prompt: str, cli: str,
+                             model: str | None = None) -> list[str]:
+    """The argv for an agent that has to WRITE CODE. Deliberately not sandboxed.
+
+    TWO PROFILES, TWO FUNCTIONS, ON PURPOSE. `build_command` above is sealed --
+    no shell, no filesystem, three read-only SQL tools. This one is the
+    opposite: coverage_audit rewrites league_markets.py and agent_daemon
+    patches whatever is failing, and neither can do that through a SELECT.
+
+    They are separate functions rather than one with a flag because a flag is
+    something you can pass wrongly. A widening edit made here cannot reach the
+    analyst, and tests/test_claude_cli.py asserts the sealed profile's flags
+    independently.
+
+    WHAT KEEPS THIS HONEST is not the permission model, which is off. It is
+    that both callers gate the result: the patch must make the failing thing
+    pass AND leave the test suite green, or the working tree is reset and the
+    attempt parked on a branch. The permission bypass buys capability; the
+    test gate is what makes it safe to leave running overnight.
+    """
+    cmd = [cli, "-p", prompt,
+           "--dangerously-skip-permissions",
+           # The envelope is the only reason this differs from the old raw
+           # subprocess call: it carries the cost, tokens and turn count that
+           # make the run visible in Langfuse. Without it these two agents --
+           # the ones that push to main -- were the ones nobody could see.
+           "--output-format", "json"]
+    if model:
+        cmd += ["--model", model]
+    return cmd
+
+
 def build_command(prompt: str, cli: str, config_path: Path,
                   model: str | None = None) -> list[str]:
     """The exact argv. Separated out so a test can assert on it.
@@ -113,7 +145,7 @@ def build_command(prompt: str, cli: str, config_path: Path,
 
 
 def _trace(name: str, prompt: str, result: str, doc: dict | None,
-           seconds: float) -> None:
+           seconds: float, tools: list[str] | None = None) -> None:
     """Record one run to Langfuse, if keys are configured. Never fatal.
 
     THE CLI IS A SUBPROCESS, so there is nothing to instrument from the inside
@@ -169,7 +201,11 @@ def _trace(name: str, prompt: str, result: str, doc: dict | None,
                 "all_models": models,
                 "turns": doc.get("num_turns"),
                 "seconds": round(seconds, 1),
-                "tools": TOOLS,
+                # The SEALED toolset for the analyst; None for a privileged
+                # run, where the honest answer is "everything" and naming three
+                # read-only tools would make the trace claim a fence that is
+                # not there.
+                "tools": tools,
                 "session_id": doc.get("session_id"),
                 "terminal_reason": doc.get("terminal_reason"),
             })
@@ -202,10 +238,53 @@ def ask(prompt: str, system: str | None = None, model: str | None = None,
         print(f"$ {cli} -p ... --tools '' --strict-mcp-config "
               f"--allowedTools {' '.join(TOOLS)}", file=sys.stderr)
 
+    ok, answer = _invoke(cmd, prompt, trace_name, timeout, tools=TOOLS)
+    if not ok:
+        raise RuntimeError(answer)
+    return answer
+
+
+def ask_privileged(prompt: str, trace_name: str, timeout: int = 1500,
+                   model: str | None = None) -> tuple[bool, str]:
+    """Run an agent that may change this repository. Returns (ok, what it said).
+
+    Returns rather than raises, because both callers already branch on the
+    outcome and carry their own recovery -- coverage_audit resets the working
+    tree, the daemon parks the attempt on a branch. Raising would make each of
+    them re-wrap it in a try and lose the text they send to the phone.
+
+    See build_privileged_command for why this is a separate function from the
+    sandboxed `ask` rather than a flag on it.
+    """
+    cli = find_cli()
+    if not cli:
+        return False, "claude CLI not found. Install it, or put it on PATH."
+    cmd = build_privileged_command(prompt, cli, model)
+    return _invoke(cmd, prompt, trace_name, timeout)
+
+
+def _invoke(cmd: list[str], prompt: str, trace_name: str, timeout: int,
+            tools: list[str] | None = None) -> tuple[bool, str]:
+    """Run the CLI, trace the result, return (ok, text). Shared by both profiles.
+
+    ONE RUNNER, so tracing cannot be present on one path and missing on the
+    other -- which is exactly the state this repo was in: the read-only analyst
+    was traced and the two agents that push to main were not.
+    """
     started = time.monotonic()
-    r = subprocess.run(cmd, capture_output=True, text=True, cwd=ROOT,
-                       timeout=timeout, encoding="utf-8", errors="replace",
-                       env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, cwd=ROOT,
+                           timeout=timeout, encoding="utf-8", errors="replace",
+                           env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+    except subprocess.TimeoutExpired:
+        seconds = time.monotonic() - started
+        why = f"claude timed out after {timeout // 60} min"
+        # A TIMEOUT IS TRACED TOO. It is the most expensive outcome there is --
+        # the whole wall clock spent with nothing to show -- and the least
+        # visible anywhere else, because the process produced no envelope at
+        # all, so there is no cost line and no session id to chase.
+        _trace(trace_name, prompt, f"FAILED: {why}", None, seconds, tools)
+        return False, why
     seconds = time.monotonic() - started
 
     # --output-format json wraps the answer, but a CLI that fell back to plain
@@ -215,21 +294,22 @@ def ask(prompt: str, system: str | None = None, model: str | None = None,
     except json.JSONDecodeError:
         doc = None
 
-    # TRACE THE FAILURES TOO, before raising. A trace that only covers the runs
-    # that worked answers the least interesting version of "what are my agents
-    # doing" -- the run you want to look at is the one that died at 3am.
+    # TRACE THE FAILURES TOO. A trace that only covers the runs that worked
+    # answers the least interesting version of "what are my agents doing" --
+    # the run you want to look at is the one that died at 3am.
     if doc and doc.get("is_error"):
         why = _explain(doc)
-        _trace(trace_name, prompt, f"FAILED: {why}", doc, seconds)
-        raise RuntimeError(why)
+        _trace(trace_name, prompt, f"FAILED: {why}", doc, seconds, tools)
+        return False, why
     if r.returncode != 0:
         why = f"claude exited {r.returncode}: {(r.stderr or r.stdout)[:600]}"
-        _trace(trace_name, prompt, f"FAILED: {why}", doc, seconds)
-        raise RuntimeError(why)
+        _trace(trace_name, prompt, f"FAILED: {why}", doc, seconds, tools)
+        return False, why
 
-    answer = r.stdout.strip() if doc is None else str(doc.get("result", "")).strip()
-    _trace(trace_name, prompt, answer, doc, seconds)
-    return answer
+    answer = (r.stdout.strip() if doc is None
+              else str(doc.get("result", "")).strip())
+    _trace(trace_name, prompt, answer, doc, seconds, tools)
+    return True, answer
 
 
 def _explain(doc: dict) -> str:

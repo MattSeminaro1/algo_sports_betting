@@ -19,7 +19,7 @@ Configured for full auto by the repo owner, with the trade understood: on
 `autofix` this invokes Claude with permissions bypassed, lets it patch the
 working tree, commits to main and pushes. There is no human review step.
 
-Two rails that do not weaken that, and are the difference between full auto
+Three rails that do not weaken that, and are the difference between full auto
 that works and full auto that ships broken code at 2am:
 
   * A PATCH MUST PROVE ITSELF. The failing command is re-run after the patch,
@@ -29,9 +29,14 @@ that works and full auto that ships broken code at 2am:
     inheriting it.
   * EVERY AUTO-COMMIT IS ONE TAP FROM GONE. The success notification carries a
     signed Revert button, so undoing it does not require finding a laptop.
+  * THE RUN IS TRACED. It goes through agents.claude_cli.ask_privileged, so the
+    prompt, the answer, the turn count and the cost land in Langfuse under
+    `agent_daemon_autofix`. Until 2026-09-26 this shelled out to claude.exe
+    directly: the agent that could only READ was the one being watched, while
+    the two that rewrite main were invisible.
 
 Every command received and every action taken is appended to
-data/logs/agent_daemon.log, which is the only record of what changed while
+data/logs/agent_daemon.log, which is the local record of what changed while
 nobody was watching.
 """
 
@@ -50,7 +55,9 @@ from shared import notify
 ROOT = Path(__file__).resolve().parent.parent
 LOG = ROOT / "data" / "logs" / "agent_daemon.log"
 GIT = ROOT / ".tools" / "mingit" / "cmd" / "git.exe"
-CLAUDE = Path.home() / ".local" / "bin" / "claude.exe"
+# No CLAUDE constant: agents.claude_cli.find_cli() locates the binary and
+# checks PATH before ~/.local/bin. A second hardcoded copy here would go stale
+# the day the CLI moves.
 
 # The commands a target maps to. Nothing else is runnable: the daemon dispatches
 # from this table rather than from anything in the message, so a command can
@@ -174,9 +181,14 @@ def autofix(target: str, issue: str) -> dict:
     if ok:
         return {"ok": True, "fixed_by": "rerun", "tail": tail}
 
-    if not CLAUDE.exists():
-        return {"ok": False, "why": f"claude CLI not found at {CLAUDE}",
-                "tail": tail}
+    # find_cli() rather than a hardcoded path: it checks PATH first and only
+    # then ~/.local/bin, so this does not report "not found" on a box where the
+    # CLI is installed somewhere perfectly ordinary.
+    from agents.claude_cli import find_cli
+
+    if not find_cli():
+        return {"ok": False, "why": "claude CLI not found on PATH or in "
+                                    "~/.local/bin", "tail": tail}
     if _dirty():
         # Refuse rather than sweep someone's work into an unattended commit.
         return {"ok": False, "why": "working tree is dirty; refusing to patch "
@@ -196,13 +208,22 @@ def autofix(target: str, issue: str) -> dict:
         f"credentials, exhausted quota) make NO code change at all and say so.\n"
     )
     log(f"invoking claude to patch: {issue}")
-    try:
-        p = subprocess.run(
-            [str(CLAUDE), "-p", prompt, "--dangerously-skip-permissions"],
-            cwd=ROOT, capture_output=True, text=True, timeout=25 * 60)
-    except subprocess.TimeoutExpired:
-        return {"ok": False, "why": "claude timed out after 25 min", "tail": tail}
-    said = (p.stdout or "").strip()[-1200:]
+    # Through the traced runner, not a raw subprocess. Permissions are
+    # unchanged -- patching a failing job means writing files -- but until now
+    # this agent could rewrite main overnight and leave no record of what it
+    # was asked or what it cost. The trace name makes its runs filterable in
+    # Langfuse alongside the analyst and the coverage audit.
+    from agents.claude_cli import ask_privileged
+
+    ok_said, said = ask_privileged(prompt, trace_name="agent_daemon_autofix",
+                                   timeout=25 * 60)
+    if not ok_said and not _dirty():
+        # Nothing was asked for successfully AND nothing changed on disk, so
+        # there is no patch to evaluate. Reported as the failure it is rather
+        # than falling through to "no code change was made", which would blame
+        # the model for a timeout or a rate limit.
+        return {"ok": False, "why": said, "tail": tail}
+    said = said.strip()[-1200:]
 
     if not _dirty():
         return {"ok": False, "why": "no code change was made", "said": said,

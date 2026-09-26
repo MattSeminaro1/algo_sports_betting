@@ -58,7 +58,10 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-CLAUDE = Path.home() / ".local" / "bin" / "claude.exe"
+# No CLAUDE constant: agents.claude_cli.find_cli() locates the binary, and it
+# checks PATH first before falling back to ~/.local/bin. A second hardcoded
+# copy of that path here would go stale the day the CLI moves, and would fail
+# as "claude CLI not found" on a box where it is perfectly well installed.
 GIT = ROOT / ".tools" / "mingit" / "cmd" / "git.exe"
 EVIDENCE = ROOT / "data" / "coverage_evidence.json"
 
@@ -296,15 +299,24 @@ gets sent to the operator's phone.
 
 
 def decide(timeout_s: int = 25 * 60) -> tuple[bool, str]:
-    if not CLAUDE.exists():
-        return False, f"claude CLI not found at {CLAUDE}"
-    try:
-        p = subprocess.run(
-            [str(CLAUDE), "-p", PROMPT, "--dangerously-skip-permissions"],
-            cwd=ROOT, capture_output=True, text=True, timeout=timeout_s)
-    except subprocess.TimeoutExpired:
-        return False, f"claude timed out after {timeout_s // 60} min"
-    return p.returncode == 0, (p.stdout or p.stderr or "")[-2000:]
+    """Let Claude decide the mappings, through the traced runner.
+
+    This used to shell out to claude.exe directly, which worked and was
+    invisible: the read-only analyst was the only agent in Langfuse, while the
+    two that WRITE CODE AND PUSH TO MAIN -- this and agent_daemon -- left no
+    trace of what they were asked, what they answered, or what they cost. The
+    one that could only read was the one you could watch.
+
+    Same permissions as before (agents.claude_cli.build_privileged_command
+    still passes --dangerously-skip-permissions, because rewriting
+    league_markets.py is the job). What changes is that the run is now
+    recorded.
+    """
+    from agents.claude_cli import ask_privileged
+
+    ok, said = ask_privileged(PROMPT, trace_name="coverage_audit",
+                              timeout=timeout_s)
+    return ok, said[-2000:]
 
 
 def run_tests() -> tuple[bool, str]:
