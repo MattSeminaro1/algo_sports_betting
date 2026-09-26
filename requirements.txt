@@ -5,3 +5,9 @@ pytest>=8.0  # run/agent_daemon gates every unattended commit on tests/
 duckdb>=1.0  # SQL over the gzipped event-log partitions IN PLACE -- no import,
              # no server, no daemon. SQLite cannot read them at all, so this is
              # the only way to query tick history. MIT, embedded, free.
+# Agents. OPTIONAL at runtime -- shared/config.py returns None for a
+# missing key and every caller tolerates it, so the 17:00 batch and
+# run.doctor never fail because an agent is unconfigured. See
+# agents/README.md.
+crewai>=1.15
+langfuse>=4.15  # tracing; the analyst runs untraced without keys

@@ -51,3 +51,48 @@ def require_odds_api_key() -> str:
             "https://the-odds-api.com/ (free tier = 500 requests/month)."
         )
     return key
+
+
+# ---------------------------------------------------------------------------
+# AGENT KEYS. Same resolution order as every other key here -- environment
+# first so a scheduled task or a container can supply it without touching the
+# file, then config.local.json, which is gitignored.
+#
+# THESE ARE ALL OPTIONAL. Every caller must run without them: the agents are
+# an addition to this repo, not a dependency of it, and `python -m run.doctor`
+# or the 17:00 batch must never start failing because an agent key is absent.
+# ---------------------------------------------------------------------------
+def get_langfuse_keys() -> tuple[str | None, str | None, str]:
+    """(public_key, secret_key, host) for Langfuse tracing.
+
+    Host defaults to the EU cloud, which is what a Hobby signup gets; set
+    `langfuse_host` for the US cloud or a self-hosted instance.
+    """
+    local = _load_local()
+    public = os.environ.get("LANGFUSE_PUBLIC_KEY") or local.get("langfuse_public_key")
+    secret = os.environ.get("LANGFUSE_SECRET_KEY") or local.get("langfuse_secret_key")
+    host = (os.environ.get("LANGFUSE_HOST")
+            or local.get("langfuse_host")
+            or "https://cloud.langfuse.com")
+    return (public.strip() if public else None,
+            secret.strip() if secret else None,
+            host.strip())
+
+
+def get_agent_model() -> str:
+    """LiteLLM model id the agents call. Codestral's free Experiment tier by
+    default -- 1B tokens/month, code-specialised, which is the only free
+    allowance sized for agent work (Groq's 100K tokens/DAY is a handful of
+    turns once a codebase is in context).
+    """
+    return (os.environ.get("AGENT_MODEL")
+            or _load_local().get("agent_model")
+            or "mistral/codestral-latest")
+
+
+def get_agent_api_key() -> str | None:
+    """Key for whatever get_agent_model() points at."""
+    key = os.environ.get("AGENT_API_KEY") or os.environ.get("MISTRAL_API_KEY")
+    if key:
+        return key.strip()
+    return _load_local().get("agent_api_key")
