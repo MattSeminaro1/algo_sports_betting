@@ -623,6 +623,13 @@ NFL_MAP: dict[str, str | None] = {
     # rule 3 rather than on absence: underdog and prizepicks are both pick'em
     # products, so 0 of 11 consensus books, and neither key normalises, so
     # index_props drops their rows regardless. 157 board rows behind it.
+    #
+    # FIGURES REFRESHED 2026-09-26 from the full listing, verdict and both
+    # objections unchanged: `player_targets` is underdog alone at 2,205
+    # snapshots (up from 112) and `player_rec_targets` is prizepicks alone at
+    # 135 (up from 7). Twentyfold and nineteenfold growth on two pick'em
+    # products is still 0 of 11 consensus books, and neither key normalises.
+    # 146 board rows. Volume is not the test and never has been here.
     "rec targets": None,
     # --- 2026-09-03 re-probe: one new trap, no new mappings ---
     # americanfootball_nfl now lists `player_points`, and it DOES normalise
@@ -781,6 +788,30 @@ NFL_MAP: dict[str, str | None] = {
     # composite's own key, `player_tackles_plus_ast`, is prizepicks at 3
     # snapshots: the board quoted back at the board. 830 board rows, and
     # nothing here has moved toward priceable.
+    #
+    # 2026-09-26 PRODUCES THE FIRST MARKET THAT MEANS THE RIGHT EVENT, and it
+    # is worth its own paragraph because every rejection above was rule 1 --
+    # the composite priced against one of its halves. From the FULL 921-market
+    # listing, `prophetx_player_total_tackles_assists`, labelled "Cody Barton
+    # Total Tackles & Assists", is a straight two-sided over/under on tackles
+    # PLUS assists: the board's stat exactly, no half missing, no milestone
+    # ladder, no yes/no. Rule 1 finally has nothing to say.
+    #
+    # It fails rule 5 about as hard as rule 5 can be failed. ONE SNAPSHOT, on
+    # prophetx, which is not in CONSENSUS_BOOKS -- so 0 of 11, one price, and
+    # nothing to measure dispersion against even if it were usable. The key
+    # does not normalise either, and it is per-player-named ("cody_barton" is
+    # IN the key), so it is not one market key at all but one per defender,
+    # which no single entry here could ever name. The three other candidates
+    # are unchanged in shape and refreshed in size: `player_assists` is
+    # underdog alone at 3,960 snapshots (not the 128 of 2026-09-22, and still
+    # the assist half only), `player_solo_tackles` underdog alone at 1,965
+    # (the tackle half only), and the composite's own `player_tackles_plus_ast`
+    # is prizepicks at 168 snapshots, up from 3 and still the board quoted back
+    # at the board. fanatics' player_tackles_milestones_2/3/4/5/6/7_or_more
+    # ladder (10-121 snapshots) is one-sided under rule 2.
+    # 138 board rows. The market to watch is now prophetx's, and what it needs
+    # is a consensus book carrying it under a stable key -- not an alias.
     "tackles+ast": None,
     # The other four have no candidate market of any shape in today's packet --
     # not thin, not one-sided, absent. americanfootball_nfl's 793 markets
@@ -788,6 +819,35 @@ NFL_MAP: dict[str, str | None] = {
     # first-N-attempts subset. The last two would also fail rule 7 even if a
     # market existed: a book quotes the full game, and "first 10 pass
     # attempts" / "first 5 rush attempts" are a slice of it, not the same event.
+    #
+    # "ABSENT" CORRECTED 2026-09-26 FOR FOUR STATS AT ONCE, and this is the
+    # failure mode this file keeps catching: a rejection stays right while the
+    # sentence explaining it quietly stops being true, and "no market exists"
+    # is the most dangerous wording available because the next reader who finds
+    # one concludes the verdict is wrong too. Read from the FULL 921-market
+    # americanfootball_nfl listing rather than the packet's top-80 cut, all
+    # four of these markets exist today and every one of them is PRIZEPICKS:
+    #     player_completion_percentage   "Completion Percentage"   31 snaps
+    #     player_rush_yards_per_carry    "Rush Yards Per Carry"    31 snaps
+    #     player_punts                   "Punts"                   29 snaps
+    #     player_sacks_taken             "Sacks Taken"             24 snaps
+    # 29, 29, 31 and 26 board rows respectively, against 24-31 snapshots from
+    # the product being priced. So the ground moves from ABSENCE to the board
+    # quoted back at the board -- 0 of 11 consensus books, _usable() drops
+    # every row as circular -- and none of the four normalises, so index_props
+    # holds nothing for a key written here to name in any case. That is a
+    # worse position than absence, not a better one, and it is worth writing
+    # down precisely because a market appearing looks like progress.
+    #
+    # This paragraph corrects three older ones as well as the one directly
+    # above: the 2026-09-18 "Punts ... rejected on absence ... if either exists
+    # at all it sits below 720 snapshots" (it exists, at 29), and the
+    # 2026-09-19 "No sacks-taken market appears in the top 80 either" (it does
+    # now, below the cut). Both of those entries carry a pointer to here.
+    # The SHAPE objections underneath are untouched and are what still decides
+    # all four: rule 7 for the first-N-attempts pair below, and rule 1 for
+    # sacks taken -- player_sacks is the DEFENDER's line and "Sacks Taken" is
+    # the quarterback being sacked, which no market appearing can change.
     "completion percentage": None,
     "completions in first 10 pass attempts": None,
     "rush yards per carry": None,
@@ -815,6 +875,14 @@ NFL_MAP: dict[str, str | None] = {
     # also fail rule 7 if it appeared: a book quotes the full game, and the
     # yardage on one particular catch is a slice of it, the same objection as
     # Rush Yards in First 5 Attempts directly above.
+    #
+    # PUNTS: THE ABSENCE CLAIM ABOVE IS NO LONGER TRUE -- corrected 2026-09-26
+    # in the prizepicks-only block above "completion percentage". `player_punts`
+    # is in the full listing at 29 snapshots, prizepicks alone, and does not
+    # normalise; draftkings' two punt markets (player_team_to_record_most_punts
+    # at 73 snapshots, player_total_punts at 23) are TEAM-level with no player
+    # for match_board() to join to. Read that block, not this paragraph, for
+    # the live reason. Anytime TDs and Yards on First Reception are unchanged.
     "anytime tds": None,
     "punts": None,
     "yards on first reception": None,
@@ -857,6 +925,15 @@ NFL_MAP: dict[str, str | None] = {
     # is what player_sacks is mapped to eight lines above; pointing a second
     # stat at it would price a QB against a pass rusher and look configured
     # doing it. No sacks-taken market appears in the top 80 either.
+    #
+    # THE LAST SENTENCE STOPPED BEING TRUE 2026-09-26: `player_sacks_taken` is
+    # in the full 921-market listing, prizepicks alone at 24 snapshots and
+    # non-normalising -- see the prizepicks-only block above "completion
+    # percentage". It changes nothing, and the rule 1 argument above is the
+    # reason it changes nothing: a market meaning "the QB was sacked" is still
+    # not the market meaning "the defender recorded a sack", however many books
+    # quote it. Recorded so the next reader who finds the market does not read
+    # the stale half-sentence as the whole verdict.
     "player touchdowns (combo)": None,
     "yards on first rush attempt": None,
     "sacks taken": None,
@@ -924,6 +1001,26 @@ NFL_MAP: dict[str, str | None] = {
     # Yards -- are not this event however they are priced.
     "quarters with 5+ rush yards": None,
     "halves with 100+ pass yards": None,
+    # --- 2026-09-26: ONE stat new to the NFL board, and the only stat in the
+    # whole of today's packet that was not already an explicit None here.
+    # Anytime TDs (Combo) (70 rows) is rejected three times over, and the
+    # order matters because each objection survives the other two being fixed:
+    #   * "(Combo)" is two players' touchdowns added together, and
+    #     match_board() joins ONE board row to ONE player, so a multi-player
+    #     composite has nothing to join to before the market question is even
+    #     asked. Same rejection as "player touchdowns (combo)" above, MLB's
+    #     "Pitcher Strikeouts (Combo)", WNBA's "Points (Combo)" and CFB's
+    #     "Rush Yards (Combo)".
+    #   * "anytime" is a yes/no on a single event with no other side to devig,
+    #     which is rule 2 and the whole reason "anytime tds" above is None.
+    #   * the one market that names it is `player_anytime_tds_combo`,
+    #     PRIZEPICKS ALONE at 70 snapshots against exactly 70 board rows --
+    #     the board quoted back at the board. It does not normalise either.
+    # Read from the FULL 921-market americanfootball_nfl listing rather than
+    # the packet's top-80 cut, so the "it must be below the cut" hedge the
+    # 2026-09-18 and 2026-09-19 absence rejections needed does not apply: the
+    # market is there, it is PrizePicks', and that is worse than absent.
+    "anytime tds (combo)": None,
 }
 
 # College football.
