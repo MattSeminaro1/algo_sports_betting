@@ -169,9 +169,47 @@ defmodule BoardLive.ParlaySocket do
 
   # ------------------------------------------------------------- gun events
 
+  # THE SNAPSHOT DEFAULTS ARE NOT GENEROUS AND WE WERE TAKING THEM.
+  #
+  # On connect the API sends a `connected` frame naming its filters, then an
+  # `initial_state` snapshot. Asked with no parameters it answers:
+  #
+  #     filters: {"limit": 500, "max_age_s": 600, "kinds": null, ...}
+  #     initial_state: count=500, snapshot_complete=false, truncated=true,
+  #       reasons=[game_row_limit, odds_fetch_limit_reached,
+  #                props_fetch_limit_reached, snapshot_row_limit]
+  #
+  # So every connect started from a truncated base and only recovered as books
+  # happened to tick each prop. Measured against the same board the 17:00 batch
+  # read: 245 standard props the batch had were ones this socket had NEVER
+  # received, because a game two days out may not tick for hours.
+  #
+  # Two of those limits are ours to set, and measured on baseball_mlb:
+  #
+  #     default                  count= 500  complete=false  4 reasons
+  #     limit=1000               count=1000  complete=false  4 reasons
+  #     kinds=prop&limit=1000    count=1000  complete=false  2 reasons
+  #     limit=2000               REFUSED -- "less than or equal to 1000"
+  #
+  # 1000 is the server's ceiling. `kinds=prop` is the bigger win of the two:
+  # it stops half the snapshot being spent on moneylines and totals this app
+  # never prices, which removed `game_row_limit` and `odds_fetch_limit_reached`
+  # outright. With both, the snapshot delivered 774 props immediately against
+  # ~500 mixed rows before.
+  #
+  # `max_age_s` is NOT raisable -- 86400 is answered with HTTP 403 on this key
+  # -- so a prop no book has repriced in 10 minutes is still absent from the
+  # snapshot and still has to wait for a tick. That is the residual gap, and it
+  # belongs to the feed rather than to us.
+  @snapshot_limit 1000
+  def snapshot_limit, do: @snapshot_limit
+
   @impl true
   def handle_info({:gun_up, conn_pid, _protocol}, %{conn_pid: conn_pid} = state) do
-    path = "/v1/ws/odds/#{state.sport}?apiKey=#{state.api_key}"
+    path =
+      "/v1/ws/odds/#{state.sport}?apiKey=#{state.api_key}" <>
+        "&kinds=prop&limit=#{@snapshot_limit}"
+
     stream_ref = :gun.ws_upgrade(conn_pid, path)
     {:noreply, %{state | stream_ref: stream_ref}}
   end
@@ -379,6 +417,28 @@ defmodule BoardLive.ParlaySocket do
       {:ok, %{"type" => "heartbeat"}} ->
         state
 
+      # THE SERVER TELLS US WHEN IT HELD SOMETHING BACK, and this used to fall
+      # into the `_other` clause and vanish. Every connect reported
+      # snapshot_complete=false and nobody heard it, so the pool being thinner
+      # than the REST listing looked like a property of streaming rather than
+      # a truncation we could act on. Logged at warning precisely because it
+      # is actionable: the reasons name which cap was hit.
+      {:ok, %{"type" => "initial_state"} = msg} ->
+        log_snapshot(state, msg)
+        rows = msg["data"] || []
+        Enum.reduce(List.wrap(rows), state, &publish_row(&2, &1))
+
+      # Carries the filters actually in force. Worth a line at INFO so a
+      # future change to the server's defaults is visible in the log rather
+      # than inferred from a shrinking pool.
+      {:ok, %{"type" => "connected"} = msg} ->
+        Logger.info(
+          "ParlaySocket(#{state.sport}): connected, filters " <>
+            "#{inspect(msg["filters"])} push_mode=#{inspect(msg["push_mode"])}"
+        )
+
+        state
+
       {:ok, %{"data" => data}} when is_map(data) ->
         publish_row(state, data)
 
@@ -390,6 +450,21 @@ defmodule BoardLive.ParlaySocket do
 
       {:error, _} ->
         state
+    end
+  end
+
+  defp log_snapshot(state, msg) do
+    count = msg["count"] || length(List.wrap(msg["data"] || []))
+
+    if msg["snapshot_complete"] == false or msg["truncated"] == true do
+      Logger.warning(
+        "ParlaySocket(#{state.sport}): snapshot TRUNCATED at #{count} rows " <>
+          "(limit #{inspect(msg["snapshot_limit"])}) -- " <>
+          "#{inspect(msg["snapshot_partial_reasons"])}. Props not in it are " <>
+          "unknown to this node until a book ticks them."
+      )
+    else
+      Logger.info("ParlaySocket(#{state.sport}): snapshot complete, #{count} rows")
     end
   end
 

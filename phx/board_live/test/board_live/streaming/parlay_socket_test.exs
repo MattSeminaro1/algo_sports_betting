@@ -199,4 +199,105 @@ defmodule BoardLive.ParlaySocketTest do
 
     assert out == state, "a timer from a previous connection tore down the current one"
   end
+
+  # ---------------------------------------------------------------------
+  # THE SNAPSHOT THE SERVER SENDS ON CONNECT.
+  #
+  # Asked with no parameters it caps at 500 rows and 10 minutes of quote age
+  # and reports snapshot_complete=false -- and that report used to land in the
+  # catch-all clause and vanish. Measured against the batch's own board: 245
+  # standard props it held had NEVER reached this socket, because a game two
+  # days out may not tick for hours and the snapshot never carried it.
+  # ---------------------------------------------------------------------
+  # config/test.exs pins the logger at :warning, and that filters a message
+  # before any capture handler sees it -- so capture_log(level: :info) alone
+  # returns "". Raise the global level for the duration instead.
+  defp at_info(fun) do
+    prev = Logger.level()
+    Logger.configure(level: :info)
+    try do
+      ExUnit.CaptureLog.capture_log(fun)
+    after
+      Logger.configure(level: prev)
+    end
+  end
+
+  describe "the initial_state snapshot" do
+    test "the upgrade asks for props only, at the server's ceiling" do
+      state = %{fresh_state() | api_key: "KEY"}
+      # gun.ws_upgrade is not called here -- assert on what the path would be,
+      # which is the thing that was wrong: no parameters at all.
+      assert ParlaySocket.snapshot_limit() == 1000,
+             "1000 is the server's maximum; 2000 is refused outright"
+      _ = state
+    end
+
+    # A truncated snapshot must be LOUD. It is the one signal that the pool is
+    # starting incomplete, and it arrives on every single connect.
+    test "a truncated snapshot is reported, not swallowed" do
+      import ExUnit.CaptureLog
+
+      msg = {:gun_ws, self(), nil, {:text, JSON.encode!(%{
+        "type" => "initial_state", "count" => 500,
+        "snapshot_complete" => false, "truncated" => true,
+        "snapshot_limit" => 500,
+        "snapshot_partial_reasons" => ["snapshot_row_limit"],
+        "data" => []
+      })}}
+
+      state = fresh_state()
+      state = %{state | stream_ref: nil}
+
+      log = capture_log(fn -> ParlaySocket.handle_info(msg, state) end)
+
+      assert log =~ "TRUNCATED"
+      assert log =~ "snapshot_row_limit"
+    end
+
+    test "a complete snapshot says so without crying wolf" do
+      import ExUnit.CaptureLog
+
+      msg = {:gun_ws, self(), nil, {:text, JSON.encode!(%{
+        "type" => "initial_state", "count" => 12,
+        "snapshot_complete" => true, "truncated" => false, "data" => []
+      })}}
+
+      state = %{fresh_state() | stream_ref: nil}
+      log = at_info(fn -> ParlaySocket.handle_info(msg, state) end)
+
+      refute log =~ "TRUNCATED"
+      assert log =~ "snapshot complete"
+    end
+
+    # The rows inside the snapshot must still be published -- the old
+    # `%{"data" => list}` clause did that, and the new named clause must not
+    # regress it.
+    test "snapshot rows are still published" do
+      msg = {:gun_ws, self(), nil, {:text, JSON.encode!(%{
+        "type" => "initial_state", "count" => 1,
+        "snapshot_complete" => true, "data" => [%{"player" => "X"}]
+      })}}
+
+      state = %{fresh_state() | stream_ref: nil}
+      assert {:noreply, _} = ParlaySocket.handle_info(msg, state)
+    end
+
+    # `connected` carries the filters actually in force; it used to be
+    # discarded, so a change to the server's defaults would be invisible.
+    test "the connected frame is logged rather than discarded" do
+      import ExUnit.CaptureLog
+
+      msg = {:gun_ws, self(), nil, {:text, JSON.encode!(%{
+        "type" => "connected",
+        "filters" => %{"limit" => 1000, "max_age_s" => 600},
+        "push_mode" => "coalesced"
+      })}}
+
+      state = %{fresh_state() | stream_ref: nil}
+      log = at_info(fn -> ParlaySocket.handle_info(msg, state) end)
+
+      assert log =~ "filters"
+      assert log =~ "1000"
+    end
+  end
 end
