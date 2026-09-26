@@ -108,3 +108,68 @@ class TestInSlate:
             lambda: {"edge case": _slate_cutoff() - datetime.timedelta(minutes=1)})
         legs = [_Leg("Edge Case")]
         assert _in_slate(legs) == legs
+
+
+class TestTonightOnly:
+    """`--tonight` must mean EVERY leg tonight, not just the first one.
+
+    THE BUG, seen on the 2026-09-26 board. `_apply_locks` gated the flag on
+    `earliest >= cutoff`, so an entry was only dropped when its FIRST game was
+    already tomorrow. The day's top play paired Sam Leavitt (CFB, 18:30
+    tonight) with two Indiana Fever legs starting 15:00 the NEXT DAY -- and
+    survived `--tonight` untouched, because its earliest leg was tonight. The
+    report's own "locks in 6h46m" hid it, reporting the earliest leg too.
+
+    The slate check one line above already used `latest`; the tonight check
+    being the odd one out was the whole defect.
+    """
+
+    @staticmethod
+    def _play(minutes_out):
+        from batch_pickem.corr_bets import Leg
+
+        return Leg(league="MLB", player="P", team="T", stat="Hits", line=0.5,
+                   side="over", prob=0.6, n_books=3, opp="O"), minutes_out
+
+    def _run(self, monkeypatch, offsets_hours, tonight):
+        """Build one play whose legs start at the given offsets, then lock it."""
+        import batch_pickem.daily as d
+
+        now = datetime.datetime.now(datetime.timezone.utc)
+        names = [f"player {i}" for i in range(len(offsets_hours))]
+        smap = {n: now + datetime.timedelta(hours=h)
+                for n, h in zip(names, offsets_hours)}
+
+        class P:
+            def __init__(self):
+                self.players = [n.title() for n in names]
+                self.locks_in_min = None
+
+        monkeypatch.setattr(d, "_start_map", lambda: smap)
+        monkeypatch.setattr(d, "_board_fresh", lambda: True)
+        d._PLAYS.clear()
+        d._PLAYS.append(P())
+        d._apply_locks(tonight_only=tonight)
+        return list(d._PLAYS), dict(d._DROPS.get("reasons", {}))
+
+    def test_an_all_tonight_entry_survives(self, monkeypatch):
+        kept, _ = self._run(monkeypatch, [3, 5], tonight=True)
+        assert len(kept) == 1
+
+    # THE REGRESSION. One leg tonight, one tomorrow -- this used to survive.
+    def test_a_leg_tomorrow_disqualifies_the_whole_entry(self, monkeypatch):
+        kept, reasons = self._run(monkeypatch, [5, 26], tonight=True)
+
+        assert kept == [], "an entry with a leg tomorrow survived --tonight"
+        assert any("after tonight" in r for r in reasons), \
+            f"dropped without naming why: {reasons}"
+
+    def test_without_the_flag_a_mixed_entry_is_kept(self, monkeypatch):
+        kept, _ = self._run(monkeypatch, [5, 26], tonight=False)
+
+        assert len(kept) == 1, "--tonight must be opt-in, not the default"
+
+    def test_an_all_tomorrow_entry_is_still_dropped(self, monkeypatch):
+        kept, _ = self._run(monkeypatch, [26, 28], tonight=True)
+
+        assert kept == []

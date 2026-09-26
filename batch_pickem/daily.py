@@ -351,8 +351,20 @@ def _apply_locks(tonight_only: bool = False) -> None:
                       f"{latest.astimezone().strftime('%b %d')}, outside the "
                       f"current slate")
                 continue
-            if cutoff and earliest >= cutoff:   # starts after tonight -> skip
-                _bump(reasons, "starts after tonight (--tonight)")
+            # THE LATEST LEG, NOT THE EARLIEST, and the difference is the
+            # whole flag. `earliest >= cutoff` only drops an entry whose FIRST
+            # game is already tomorrow -- so a 3-leg with one game tonight and
+            # two tomorrow survived "--tonight" untouched. Observed on
+            # 2026-09-26: the top play paired Sam Leavitt (CFB, 18:30 tonight)
+            # with two Indiana Fever legs starting 15:00 the NEXT DAY, and the
+            # report's own "locks in 6h46m" hid it, because that line reports
+            # the earliest leg too.
+            #
+            # An entry is tonight's only when EVERY leg is, which is exactly
+            # what `latest` says -- the same quantity the slate check above
+            # already uses, and this being the odd one out was the bug.
+            if cutoff and latest >= cutoff:     # a leg lands tomorrow -> skip
+                _bump(reasons, "a leg starts after tonight (--tonight)")
                 continue
             p.locks_in_min = mins
         survivors.append(p)
