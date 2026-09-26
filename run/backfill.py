@@ -310,8 +310,24 @@ def main() -> int:
     if a.sides_only:
         backfill_sides()
         return 0
-    run(limit=a.limit, dry_run=a.dry_run,
-        league=None if a.all_leagues else a.league)
+
+    # A SCHEDULED JOB THAT LEAVES NO RUNLOG ROW IS INVISIBLE, and this became
+    # one on 2026-09-26 when `algo - backfill graded` was registered to run
+    # daily at 10:50. Until then it was only ever invoked by hand, where the
+    # terminal is the record. Now it is the thing standing between the archive
+    # and starving -- `materialize_graded` joins against a board the scrape has
+    # already pruned -- so a silent failure would mean graded_legs quietly
+    # returning to a few hundred rows a day with nothing to point at.
+    #
+    # Wraps the WORK, not the bookkeeping: run/compare_push.py had the block
+    # around its final rec.update() and therefore recorded nothing when the
+    # work itself failed, which is the one case a runlog row exists for.
+    from shared import runlog
+
+    with runlog.track("backfill") as rec:
+        result = run(limit=a.limit, dry_run=a.dry_run,
+                     league=None if a.all_leagues else a.league)
+        rec.update(all_leagues=a.all_leagues, **(result or {}))
     return 0
 
 
