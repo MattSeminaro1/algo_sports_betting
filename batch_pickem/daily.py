@@ -821,7 +821,18 @@ def section_provider_correlation(date: str) -> str:
             continue
         picks = res or []
         if not picks:
-            lines.append("  no qualifying pairs today (lift > 1.05 with enough history)")
+            # NOT A FAILURE, and for WNBA it is the measured answer. Pooled over
+            # 2,102 teammate pairs the same-team lift is 0.998x -- teammates
+            # share possessions, so one player's big night partly comes at
+            # another's expense, the opposite of MLB where runs lift everyone.
+            # An empty section that reads like a broken feed invites someone to
+            # "fix" it back into selecting the luckiest pair.
+            extra = (" -- pooled WNBA same-team lift measures ~1.0x, so no "
+                     "correlation edge exists to find; see "
+                     "WNBAProvider._pooled_lift"
+                     if prov.league == "WNBA" else "")
+            lines.append("  no qualifying pairs today (pooled lift > 1.05 with "
+                         f"enough pairs){extra}")
             continue
         for p in picks:
             pair_players = [_player_of(p.a_desc), _player_of(p.b_desc)]
@@ -832,6 +843,19 @@ def section_provider_correlation(date: str) -> str:
             # model from stacking two sub-50% overs as if they were coin flips.
             joint, anchored = _book_anchored_joint(p, book_over)
             pair_note = " (book-anchored)" if anchored else ""
+            # A WHOLE-NUMBER LINE CAN PUSH, and the report used to say
+            # "pushable legs: 0/603" while the top play contained `Rebounds 7`
+            # -- that counter belongs to the edge path and never saw these legs.
+            # A push voids the leg and re-prices the entry one rung down, so it
+            # is neither a win nor a loss; saying nothing told the operator
+            # there was no push risk.
+            if getattr(p, "pushable", False):
+                pair_note += (f" [PUSH RISK: "
+                              + ", ".join(
+                                  f"{name} {rate:.0%}" for name, rate in
+                                  ((_player_of(p.a_desc), p.a_push),
+                                   (_player_of(p.b_desc), p.b_push)) if rate)
+                              + "]")
             pair_app = [_provider_desc_to_app(p.a_desc, dnp),
                         _provider_desc_to_app(p.b_desc, dnp)]
             if p.kind == "opponents":
@@ -853,7 +877,15 @@ def section_provider_correlation(date: str) -> str:
             # same-team pair -> complete with the best real 3rd-team edge leg
             mult3 = entry_multiplier(3, 0)
             fair_ev = mult3 * (joint * 0.5) - 1.0
-            lines.append(f"  lift {p.lift:.2f}x ({p.n} games)  pair joint={joint:.3f}"
+            # POOLED lift, with the pair's own measurement shown beside it so
+            # the gap is visible. `p.n` is now the number of PAIRS averaged, not
+            # games -- see WNBAProvider._pooled_lift for why pair-specific lifts
+            # are not priced (split-half r = 0.027).
+            meas = (f"; this pair measured {p.measured_lift:.2f}x on "
+                    f"{p.measured_n} shared games but pair-specific lifts do "
+                    f"not replicate" if getattr(p, "measured_n", 0) else "")
+            lines.append(f"  pooled lift {p.lift:.2f}x ({p.n} pairs{meas})  "
+                         f"pair joint={joint:.3f}"
                          f"{pair_note}  (fair-third EV@{mult3:g}x {fair_ev:+.1%})")
             lines.append(f"      {p.a_desc}")
             lines.append(f"      {p.b_desc}")
@@ -1104,6 +1136,12 @@ def _complete_pair(section, pair_joint, sample_n, pair_app_legs, pair_players,
         return None
     completions.sort(reverse=True, key=lambda c: c[0])
     ev, j3, app, weak, comp_player, flash_pl = completions[0]
+    # `sample_n` is whatever the caller's lift was measured over: GAMES for the
+    # MLB fair-line section, and since 2026-09-28 PAIRS AVERAGED for the
+    # provider sections, which now pool instead of using a pair's own lift. The
+    # threshold was written for game counts, so a pooled lift over 8-19 pairs
+    # reports LOW -- stricter than the evidence strictly warrants, and the right
+    # direction to be wrong in for a number that decides what gets bet.
     conf = "LOW" if (weak or sample_n < 20) else "MED"
     _PLAYS.append(Play(
         ev=ev, section=section, n_legs=3, breakeven=1 / j3,
