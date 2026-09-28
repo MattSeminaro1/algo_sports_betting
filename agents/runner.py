@@ -235,11 +235,28 @@ def _run_writer(agent: Agent, rec) -> dict:
     if agent.docs_only and not violations:
         violations = fence.check_docs_only(changed)
     if violations:
-        branch = _park(agent, f"out of scope: {violations[0]}", changed)
+        # NOTHING IS MOVED OR REVERTED HERE, deliberately.
+        #
+        # Refusing to START on a dirty tree leaves a twenty-five minute window,
+        # and a file that becomes dirty inside it is indistinguishable from the
+        # agent's own work -- no snapshot taken before the run can see an edit
+        # made during it. That nearly cost three files while this feature was
+        # being built: they would have been scope-checked as the agent's, found
+        # outside its remit, and committed to a rejection branch.
+        #
+        # An out-of-scope path is precisely the one most likely to belong to
+        # somebody else, so the safe action is none. The changes stay in the
+        # working tree, which is the most visible place they could possibly be,
+        # and the dirty tree then blocks the next agent run -- a fail-safe that
+        # forces a human to look rather than a cleanup that hides the question.
         rec.update(changed=len(changed), rejected="scope",
                    violations=len(violations))
+        print("REJECTED (out of scope). The working tree is UNTOUCHED -- these "
+              "files may not all be the agent's:", file=sys.stderr)
+        for v in violations:
+            print(f"  - {v}", file=sys.stderr)
         return {"ok": False, "said": said, "why": "went outside its scope",
-                "violations": violations, "branch": branch}
+                "violations": violations, "branch": None}
 
     ok_tests, test_out = _run_tests()
     if not ok_tests:

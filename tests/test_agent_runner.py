@@ -65,9 +65,15 @@ def test_a_dirty_tree_refuses_rather_than_patching_over_it(monkeypatch):
     assert r["ok"] is False and "dirty" in r["why"]
 
 
-def test_out_of_scope_changes_are_parked_and_never_tested(monkeypatch):
-    """Scope BEFORE tests: a payout rewrite can pass every test in this repo."""
+def test_out_of_scope_changes_are_refused_and_never_tested(monkeypatch):
+    """Scope BEFORE tests: a payout rewrite can pass every test in this repo.
+
+    The tree is LEFT ALONE rather than parked -- see
+    test_an_out_of_scope_change_is_left_alone_not_parked in
+    tests/test_sre_dispatch.py for why moving it is the unsafe option.
+    """
     tested = {"ran": False}
+    parked = {}
 
     monkeypatch.setattr("agents.fence.git",
                         lambda *a, **k: type("R", (), {"stdout": ""})())
@@ -75,7 +81,8 @@ def test_out_of_scope_changes_are_parked_and_never_tested(monkeypatch):
                         lambda *a, **k: (True, "I improved the payouts"))
     monkeypatch.setattr("agents.fence.changed_paths",
                         lambda: ["batch_pickem/payouts.py"])
-    monkeypatch.setattr("agents.fence.park", lambda b, r, paths=None: b)
+    monkeypatch.setattr("agents.fence.park",
+                        lambda b, r, paths=None: parked.update(p=paths) or b)
     monkeypatch.setattr(runner, "_run_tests",
                         lambda **k: tested.update(ran=True) or (True, ""))
 
@@ -84,7 +91,7 @@ def test_out_of_scope_changes_are_parked_and_never_tested(monkeypatch):
     assert r["ok"] is False
     assert "outside its scope" in r["why"]
     assert tested["ran"] is False, "the tests ran on an out-of-scope patch"
-    assert r["branch"], "the rejected work was not preserved"
+    assert not parked, "an out-of-scope path was moved; it may not be the agent's"
 
 
 def test_a_failing_suite_is_parked(monkeypatch):

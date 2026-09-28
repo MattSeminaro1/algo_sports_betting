@@ -235,6 +235,70 @@ def test_the_writer_path_injects_the_inbox(inbox, monkeypatch):
         "the SRE was dispatched without the findings it was dispatched for"
 
 
+def test_an_out_of_scope_change_is_left_alone_not_parked(monkeypatch):
+    """The 25-minute window is unclosable, so the response must be harmless.
+
+    Refusing to START on a dirty tree says nothing about a file that becomes
+    dirty DURING the run, and no snapshot taken beforehand can see one. This
+    nearly cost three files while the feature was being built: edited mid-run,
+    they would have been scope-checked as the agent's work and committed to a
+    rejection branch.
+
+    An out-of-scope path is the one most likely to be someone else's, so the
+    tree is left exactly as it is -- visible in `git status`, and blocking the
+    next agent run, which is a fail-safe rather than a cleanup.
+    """
+    parked = {}
+    monkeypatch.setattr(
+        "agents.fence.git",
+        lambda *a, **k: type("R", (), {"stdout": "", "returncode": 0})())
+    monkeypatch.setattr("agents.fence.changed_paths",
+                        lambda: ["agents/README.md", "shared/feeds/espn.py"])
+    monkeypatch.setattr("agents.claude_cli.ask_privileged",
+                        lambda p, **k: (True, "x"))
+    monkeypatch.setattr("agents.fence.park",
+                        lambda b, r, paths=None: parked.update(p=paths) or b)
+    monkeypatch.setattr(runner, "_run_tests", lambda **k: (True, "ok"))
+
+    r = runner._run_writer(get("sre"), _Rec())
+
+    assert r["ok"] is False
+    assert not parked, "a rejection branch swallowed possibly-someone-else's work"
+    assert r["branch"] is None, "the caller was told work was moved when it was not"
+
+
+def test_a_failing_suite_still_parks(monkeypatch):
+    """Those changes passed the scope check, so they are plausibly the agent's
+    -- and parking preserves them on a branch rather than discarding them."""
+    parked = {}
+    monkeypatch.setattr(
+        "agents.fence.git",
+        lambda *a, **k: type("R", (), {"stdout": "", "returncode": 0})())
+    monkeypatch.setattr("agents.fence.changed_paths",
+                        lambda: ["shared/feeds/espn.py"])
+    monkeypatch.setattr("agents.claude_cli.ask_privileged",
+                        lambda p, **k: (True, "x"))
+    monkeypatch.setattr("agents.fence.park",
+                        lambda b, r, paths=None: parked.update(p=paths) or b)
+    monkeypatch.setattr(runner, "_run_tests", lambda **k: (False, "1 failed"))
+
+    r = runner._run_writer(get("sre"), _Rec())
+
+    assert r["ok"] is False and r["branch"]
+    assert parked["p"] == ["shared/feeds/espn.py"]
+
+
+def test_a_tree_dirty_before_the_run_still_refuses(monkeypatch):
+    """The subtraction must not become a way to patch over existing work."""
+    monkeypatch.setattr(
+        "agents.fence.git",
+        lambda *a, **k: type("R", (), {"stdout": " M x.py", "returncode": 0})())
+
+    r = runner._run_writer(get("sre"), _Rec())
+
+    assert r["ok"] is False and "dirty" in r["why"]
+
+
 def test_both_run_paths_assemble_context():
     """Guards the asymmetry itself rather than one side of it."""
     import inspect
