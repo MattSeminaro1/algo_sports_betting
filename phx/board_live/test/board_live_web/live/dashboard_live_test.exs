@@ -1025,10 +1025,41 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     assert html =~ "sending"
     refute html =~ "sent:"
 
-    # ...and the outcome does arrive, reporting the test-env guard rather than
-    # silently doing nothing.
-    assert render(view) =~ "disabled in this environment" or
-             render(view) =~ "sending"
+    # ...and whatever arrives, NOTHING WAS ACTUALLY SENT. That is the property
+    # this test exists for; which guard fired is not.
+    #
+    # It used to assert on two specific strings -- "disabled in this
+    # environment" or "sending" -- and went red on CI while passing here, with a
+    # message ("Expected truthy, got false") that said nothing about what the
+    # page actually contained. There are at least five legitimate non-send
+    # outcomes (the env guard, no ntfy topic, the 10s cooldown, nothing matched,
+    # and the click's own immediate acknowledgement), they depend on whether
+    # config.local.json and a board file exist, and the async result may or may
+    # not have landed by now. Enumerating two of the five is a test that fails
+    # for being run somewhere slightly different.
+    #
+    # So: assert the absence of a real send, and put the actual text in the
+    # message so a future failure is diagnosable from the log alone.
+    final = render(view)
+
+    refute final =~ "sent: ",
+           "a real notification was sent from a test. Page said: " <>
+             inspect(push_status(final))
+
+    assert final =~ "sending" or final =~ "disabled in this environment" or
+             final =~ "no ntfy_topic" or final =~ "nothing matched" or
+             final =~ "just sent",
+           "no recognised push outcome on the page. It said: " <>
+             inspect(push_status(final))
+  end
+
+  # The push status line, extracted for a failure message. Deliberately crude:
+  # its only job is to make a red CI readable without a local reproduction.
+  defp push_status(html) do
+    case Regex.run(~r/push[^<]{0,120}/i, html) do
+      [found] -> found
+      _ -> String.slice(html, 0, 200)
+    end
   end
 
   test "the push button is present on the Recommendations tab", %{conn: conn} do

@@ -26,42 +26,73 @@ from agents import claude_cli
 
 @pytest.fixture
 def as_localsystem(monkeypatch, tmp_path):
-    """Exactly what the service sees: a systemprofile home and machine PATH."""
-    fake_profile = tmp_path / "systemprofile"
-    fake_profile.mkdir()
-    monkeypatch.setenv("USERPROFILE", str(fake_profile))
-    monkeypatch.setenv("HOME", str(fake_profile))
-    monkeypatch.setenv("PATH", r"C:\Windows\system32;C:\Windows")
+    """The service's environment, with a SYNTHETIC profile to find.
+
+    Builds the profile rather than relying on the real one. The first version of
+    these tests asserted against this machine's actual ~/.local/bin/claude.exe,
+    so they passed here and failed on CI -- where no CLI is installed and None is
+    the correct answer. That tested the box, not the lookup.
+
+    Layout, mirroring a real install:
+
+        <tmp>/home/.claude.json          the OAuth token's marker file
+        <tmp>/home/.local/bin/claude     the executable (both names, so this
+        <tmp>/home/.local/bin/claude.exe runs on Linux CI and on Windows)
+        <tmp>/home/repo/                 ROOT, i.e. where the checkout sits
+
+    Then USERPROFILE points at a systemprofile directory, exactly as LocalSystem
+    sees it, and PATH carries nothing useful.
+    """
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    (home / ".claude.json").write_text("{}", encoding="utf-8")
+    for name in ("claude", "claude.exe"):
+        exe = home / ".local" / "bin" / name
+        exe.write_text("", encoding="utf-8")
+        exe.chmod(0o755)
+    repo = home / "repo"
+    repo.mkdir()
+
+    systemprofile = tmp_path / "systemprofile"
+    systemprofile.mkdir()
+    monkeypatch.setenv("USERPROFILE", str(systemprofile))
+    monkeypatch.setenv("HOME", str(systemprofile))
+    monkeypatch.setenv("PATH", os.pathsep.join(["/usr/bin", r"C:\Windows"]))
     monkeypatch.delenv("CLAUDE_CLI", raising=False)
     monkeypatch.delenv("CLAUDE_HOME", raising=False)
-    return fake_profile
+    monkeypatch.setattr(claude_cli, "ROOT", repo)
+    return {"home": home, "systemprofile": systemprofile, "repo": repo}
 
 
 def test_the_profile_is_found_even_when_home_is_systemprofile(as_localsystem):
-    """Derived from where the repo sits, which is true whoever runs it."""
+    """Derived from where the repo sits, which holds whoever runs the process."""
     home = claude_cli.owner_home()
 
-    assert home is not None, "no profile found; the service path is broken"
-    assert home != as_localsystem
-    assert (home / ".claude.json").exists() or \
-        (home / ".local" / "bin" / "claude.exe").exists()
+    assert home == as_localsystem["home"], \
+        "the profile was not found by walking up from the repository"
+    assert home != as_localsystem["systemprofile"]
 
 
 def test_the_cli_is_found_with_a_machine_only_path(as_localsystem):
+    """shutil.which finds nothing, so this can only come from the profile."""
     found = claude_cli.find_cli()
 
     assert found, "the CLI was not found under a service-like environment"
     assert Path(found).exists()
+    assert str(as_localsystem["home"]) in found
 
 
 def test_the_subprocess_env_points_at_the_real_profile(as_localsystem):
     """Finding the exe is not enough -- the OAuth token lives in the profile."""
     env = claude_cli.cli_env()
 
-    assert env["HOME"] != str(as_localsystem)
+    assert env["HOME"] == str(as_localsystem["home"])
+    assert env["HOME"] != str(as_localsystem["systemprofile"])
     assert env["USERPROFILE"] == env["HOME"]
     # And the per-user bin is reachable for anything the CLI itself shells to.
-    assert ".local" in env["PATH"]
+    assert str(as_localsystem["home"] / ".local" / "bin") in env["PATH"]
+    # The token the CLI will actually look for is reachable from that HOME.
+    assert (Path(env["HOME"]) / ".claude.json").exists()
 
 
 def test_both_home_and_userprofile_are_set(as_localsystem):
@@ -84,12 +115,19 @@ def test_an_explicit_cli_override_wins(monkeypatch, tmp_path):
     assert claude_cli.find_cli() == str(exe)
 
 
-def test_an_override_pointing_at_nothing_is_ignored(monkeypatch):
+def test_an_override_pointing_at_nothing_is_ignored(as_localsystem, monkeypatch):
     """A stale override must fall through to discovery rather than reporting
-    'not found' on a box where the CLI is installed."""
-    monkeypatch.setenv("CLAUDE_CLI", r"C:\nope\claude.exe")
+    'not found' on a box where the CLI is installed.
 
-    assert claude_cli.find_cli() is not None
+    Uses the synthetic profile, so this asserts the fall-through rather than
+    whether a CLI happens to exist on the machine running the tests.
+    """
+    monkeypatch.setenv("CLAUDE_CLI", str(as_localsystem["home"] / "nope.exe"))
+
+    found = claude_cli.find_cli()
+
+    assert found is not None
+    assert "nope" not in found
 
 
 def test_an_explicit_home_override_wins(monkeypatch, tmp_path):
