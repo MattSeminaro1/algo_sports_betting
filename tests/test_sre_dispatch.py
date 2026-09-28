@@ -68,16 +68,24 @@ def test_an_absent_job_does_not_dispatch_forever(inbox, monkeypatch):
 
 
 @pytest.mark.parametrize("issue", [
-    "job_missing",           # never clears without a human; see above
-    "board_stale",           # needs a headed Chrome; no patch makes one appear
+    # CANNOT CLEAR without a human, so dispatching means a run every cooldown
+    # lapse forever. This is the rule the whole list is filtered by.
+    "job_missing",
+    "task_not_run",
+    # No code change helps. A scrape needs a headed Chrome for DataDome, and a
+    # scrape broken by CODE surfaces as job_failing, which IS dispatched.
+    "board_stale",
     "board_missing",
-    "credits_low",           # a quota
+    # A quota, clearing on a billing cycle rather than on anything an agent
+    # could do. Patching around it is the exact failure the brief calls out.
+    "credits_low",
     "credits_unknown",
-    "settlement_stale",      # upstream freshness; the rerun button does better
-    "outcomes_stale",
+    # Polling freshness against an upstream: the phone `rerun` button fixes
+    # these in seconds and the daily job already retries. account_store_error
+    # IS dispatched, because it names a fault rather than a delay.
     "account_stale",
-    "live_feed_stalled",     # handled by pulse and a service restart
-    "task_not_run",          # Task Scheduler state
+    "account_ledger_stale",
+    "account_never_polled",
 ])
 def test_an_environmental_finding_does_not_dispatch(issue, inbox, monkeypatch):
     """Each of these would spend a privileged run to be told 'environmental'."""
@@ -87,6 +95,42 @@ def test_an_environmental_finding_does_not_dispatch(issue, inbox, monkeypatch):
 
     assert watchdog.dispatch_sre([_finding(issue)]) is None
     assert not spawned, f"{issue} dispatched an agent it cannot help"
+
+
+# THE WIDENING, asserted by name rather than only by count. These are freshness
+# and fault findings where an upstream delay and a broken capture path look
+# identical from outside the code -- the brief requires the agent to report the
+# first and fix the second, and only reading the code tells them apart.
+@pytest.mark.parametrize("issue", [
+    "settlement_missing", "settlement_stale",
+    "outcomes_missing", "outcomes_stale",
+    "closing_lines_missing", "closing_lines_stale",
+    "account_store_error", "live_feed_stalled", "task_unknown",
+])
+def test_the_widened_issues_dispatch(issue, inbox, monkeypatch):
+    spawned = []
+    monkeypatch.setattr(watchdog.subprocess, "Popen",
+                        lambda *a, **k: spawned.append(a))
+
+    assert issue in watchdog.SRE_DISPATCH_ISSUES
+    assert watchdog.dispatch_sre([_finding(issue)]) is not None
+    assert spawned, f"{issue} was added to the set but did not dispatch"
+
+
+def test_every_dispatchable_issue_can_actually_clear():
+    """The rule, as a test rather than a comment.
+
+    A finding that cannot clear without a human turns the dispatch set into a
+    perpetual loop -- an unattended privileged run every cooldown lapse, forever,
+    to be told the same thing. `job_missing` was in the set until the SRE agent
+    itself made this argument on its first live run.
+    """
+    never_clears = {"job_missing", "task_not_run", "credits_low",
+                    "credits_unknown", "board_stale", "board_missing"}
+
+    overlap = watchdog.SRE_DISPATCH_ISSUES & never_clears
+
+    assert not overlap, f"these cannot clear without a human: {sorted(overlap)}"
 
 
 def test_nothing_dispatches_when_there_are_no_findings(inbox, monkeypatch):

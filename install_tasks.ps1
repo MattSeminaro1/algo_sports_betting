@@ -106,6 +106,41 @@ $Jobs = @(
      Cmd  = Join-Path $Root "run_analyst.cmd"
      At   = "10:05"
      Desc = "Read-only agent: audits the archive for what looks wrong, into the digest" },
+  # THE REST OF THE TEAM. Placed by cost and by who they compete with, not by
+  # tidiness: the two that read the whole repository (streaming, sre) cost ~$5.83
+  # of session quota each and run before working hours, because that quota is
+  # shared with the human who owns the box and the failure mode is being locked
+  # out of your own editor at 10am. See agents/budget.py.
+  #
+  # The SRE also fires on a watchdog finding (run/watchdog.py::dispatch_sre).
+  # This is the sweep that catches what the finding allowlist does not.
+  @{ Name = "algo - agent streaming"
+     Cmd  = Join-Path $Root "run_agent.cmd"
+     Arg  = "streaming"
+     At   = "06:30"
+     Desc = "Coverage agent: every board row matched to something that can price it" },
+  @{ Name = "algo - agent sre"
+     Cmd  = Join-Path $Root "run_agent.cmd"
+     Arg  = "sre"
+     At   = "07:00"
+     Desc = "SRE agent daily sweep; also dispatched by the watchdog on a finding" },
+  # AFTER the 10:00-10:50 chain rather than inside it. The PM reads the other
+  # agents' reports and the job log, so it is worth strictly more once the
+  # morning's work has finished than it is racing it.
+  @{ Name = "algo - agent pm"
+     Cmd  = Join-Path $Root "run_agent.cmd"
+     Arg  = "pm"
+     At   = "11:15"
+     Desc = "Ranks the backlog from the team's reports; cannot dispatch anyone" },
+  # WEEKLY, not daily. Documentation drift accrues over weeks, and a repo-wide
+  # pass costs the same $5.83 whether or not anything has changed since
+  # yesterday -- six of those a week buys nothing.
+  @{ Name = "algo - agent writer"
+     Cmd  = Join-Path $Root "run_agent.cmd"
+     Arg  = "writer"
+     At   = "06:00"
+     Weekly = "Sunday"
+     Desc = "Keeps documentation honest about the code; prose and docstrings only" },
   # Through a wrapper, so its findings reach data\logs rather than a discarded
   # pipe. The alerts table belongs to another path, so before this the only
   # record of an 18:30 push was the phone that received it.
@@ -345,6 +380,13 @@ foreach ($j in $Jobs) {
   } elseif ($j.EveryHours) {
     $trigger = New-ScheduledTaskTrigger -Once -At $j.At `
         -RepetitionInterval (New-TimeSpan -Hours $j.EveryHours)
+  } elseif ($j.Weekly) {
+    # Weekly exists for the writer: a repo-wide documentation pass costs the
+    # same whether or not anything changed since yesterday, and drift accrues
+    # over weeks. Without this branch a `Weekly` key would fall through to the
+    # daily default and be SILENTLY IGNORED -- the job would run, seven times
+    # more often than intended, and nothing would say so.
+    $trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek $j.Weekly -At $j.At
   } else {
     $trigger = New-ScheduledTaskTrigger -Daily -At $j.At
   }
@@ -356,6 +398,7 @@ foreach ($j in $Jobs) {
         -Force -ErrorAction Stop | Out-Null
     $cadence = if ($j.EveryMinutes) { "every $($j.EveryMinutes)min from $($j.At)" }
                elseif ($j.EveryHours) { "every $($j.EveryHours)h from $($j.At)" }
+               elseif ($j.Weekly) { "weekly $($j.Weekly) $($j.At)" }
                else { "daily $($j.At)" }
     "registered $($j.Name)  ($cadence)"
   } catch {

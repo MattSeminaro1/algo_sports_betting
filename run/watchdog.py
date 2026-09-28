@@ -583,21 +583,49 @@ EXPECTED_JOBS = {
 # EXPECTED_JOBS would have been a permanent unattended loop. Absent jobs still
 # alert; they just do not summon an agent that cannot help.
 #
-# Deliberately absent, and each for a reason rather than an oversight:
+# STILL ABSENT, and each for a reason rather than an oversight:
 #
 #   board_stale, board_missing   the scrape needs a headed Chrome for DataDome.
-#                                No code change makes a browser appear.
+#                                No code change makes a browser appear, and a
+#                                scrape broken by code surfaces as job_failing
+#                                anyway, which IS dispatched.
 #   credits_low, credits_unknown a quota. Patching around it is the exact
-#                                failure the brief calls out.
-#   account_*, settlement_*,     upstream freshness. The fix is a re-run, which
-#   outcomes_*, closing_lines_*  the existing phone `rerun` button does better
-#                                than a patch, and the daily jobs already retry.
-#   live_feed_stalled            handled by the pulse task and a service
-#                                restart; a socket that stopped is not a bug in
-#                                this repo until it recurs after a restart.
-#   task_*                       Task Scheduler state, read by run/doctor.py.
+#                                failure the brief calls out, and it clears on a
+#                                billing cycle rather than on anything the agent
+#                                could do.
+#   job_missing, task_not_run    Task Scheduler. Cannot clear without a human
+#                                registering a task, so dispatching means a run
+#                                every cooldown lapse forever. This is the rule
+#                                the rest of the list is filtered by.
+#   account_ledger_stale,        polling freshness against an upstream. The
+#   account_stale,               phone `rerun` button fixes these in seconds and
+#   account_never_polled,        the daily job already retries; account_store_
+#   account_no_entries           error IS dispatched, because it names a fault.
+# TWO CONDITIONS, BOTH REQUIRED. Code must be a plausible cause, AND the
+# finding must be able to clear -- the second is the SRE agent's own rule,
+# earned when it pointed out that `job_missing` can never clear without a human
+# and would therefore dispatch a run every cooldown lapse forever.
 SRE_DISPATCH_ISSUES = frozenset({
-    "job_failing", "orphan_runs", "metrics_flatlined", "identity_conflicts",
+    # Code is the likeliest cause and the finding clears when it is fixed.
+    "job_failing",
+    "orphan_runs",
+    "metrics_flatlined",
+    "identity_conflicts",
+    "account_store_error",     # names an exception outright
+    # Freshness of something this repo produces. Usually a late upstream, which
+    # the brief requires the agent to report rather than patch -- but a capture
+    # path that has genuinely broken looks identical from here, and only reading
+    # the code tells them apart. All clear on the next successful run.
+    "settlement_missing", "settlement_stale",
+    "outcomes_missing", "outcomes_stale",
+    "closing_lines_missing", "closing_lines_stale",
+    # A socket that stops and does not come back. The pulse task and a service
+    # restart handle the transient case; a reconnect path that cannot recover
+    # is this repo's bug, and run/watchdog.py cannot tell which from outside.
+    "live_feed_stalled",
+    # The check itself could not read Task Scheduler. That is as likely to be
+    # this module's PowerShell parsing as it is the scheduler.
+    "task_unknown",
 })
 
 # Where the watchdog leaves findings for the agent. A FILE rather than an

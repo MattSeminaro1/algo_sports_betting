@@ -111,7 +111,7 @@ SRE = Agent(
     name="sre",
     role="Fixes failures and alerts, with full authority to change code",
     profile="write",
-    schedule="on a watchdog finding (no daily sweep)",
+    schedule="daily 07:00 + on a watchdog finding",
     context=("inbox", "jobs"),
     writes=("run/**", "shared/**", "batch_pickem/**", "prediction/**",
             "scripts/**", "tests/**", "*.cmd", "*.ps1", "phx/**"),
@@ -249,7 +249,7 @@ PM = Agent(
     name="pm",
     role="Ranks what the team should do next, and notices what nobody is doing",
     profile="sql",
-    schedule="daily 10:20",
+    schedule="daily 11:15",
     context=("reports", "jobs"),
     goal="""
 You coordinate a team of agents: analyst (read-only), sre (fixes failures),
