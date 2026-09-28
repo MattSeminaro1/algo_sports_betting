@@ -49,7 +49,26 @@ def test_a_code_shaped_finding_dispatches(issue, inbox, monkeypatch):
     assert spawned, f"{issue} did not dispatch"
 
 
+def test_an_absent_job_does_not_dispatch_forever(inbox, monkeypatch):
+    """`job_missing` was in the dispatch set until the SRE argued it out.
+
+    A job absent because no scheduled task exists cannot be fixed by any code
+    change, so the finding never clears -- and a finding that never clears, in a
+    set that dispatches on every cooldown lapse, is an unattended run every seven
+    days forever to be told the same thing. Absent jobs still alert; they just do
+    not summon an agent that cannot help.
+    """
+    spawned = []
+    monkeypatch.setattr(watchdog.subprocess, "Popen",
+                        lambda *a, **k: spawned.append(a))
+
+    assert "job_missing" not in watchdog.SRE_DISPATCH_ISSUES
+    assert watchdog.dispatch_sre([_finding("job_missing")]) is None
+    assert not spawned
+
+
 @pytest.mark.parametrize("issue", [
+    "job_missing",           # never clears without a human; see above
     "board_stale",           # needs a headed Chrome; no patch makes one appear
     "board_missing",
     "credits_low",           # a quota

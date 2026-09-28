@@ -573,9 +573,15 @@ EXPECTED_JOBS = {
 #   metrics_flatlined every job green and a number stopped moving, which is
 #                     almost always a silent logic fault
 #   identity_conflicts two records claiming one player; the resolver's problem
-#   job_missing       usually Task Scheduler rather than code, but naming WHICH
-#                     job and since when is worth a run, and the brief forbids
-#                     inventing a code fix for an environmental cause
+#
+# `job_missing` WAS IN THIS LIST AND IS NOT ANY MORE, on the SRE agent's own
+# argument during its first live run, which is better than the reasoning that
+# put it there. A job that is absent because no scheduled task exists can never
+# be fixed by a code change, so the finding never clears -- and a finding that
+# never clears, in a set that dispatches on every cooldown lapse, is a run every
+# seven days forever to be told the same thing. The cost of listing a job in
+# EXPECTED_JOBS would have been a permanent unattended loop. Absent jobs still
+# alert; they just do not summon an agent that cannot help.
 #
 # Deliberately absent, and each for a reason rather than an oversight:
 #
@@ -592,7 +598,6 @@ EXPECTED_JOBS = {
 #   task_*                       Task Scheduler state, read by run/doctor.py.
 SRE_DISPATCH_ISSUES = frozenset({
     "job_failing", "orphan_runs", "metrics_flatlined", "identity_conflicts",
-    "job_missing",
 })
 
 # Where the watchdog leaves findings for the agent. A FILE rather than an

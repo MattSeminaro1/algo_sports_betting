@@ -206,7 +206,13 @@ def _run_writer(agent: Agent, rec) -> dict:
         rec.update(refused=why)
         return {"ok": False, "why": why}
 
-    head = fence.git("rev-parse", "HEAD").stdout.strip()
+    # No `head = git rev-parse HEAD` here. It was assigned and never read --
+    # the vestige of a guard that would have compared the end state against the
+    # start, which the SRE agent pointed out on its first live run. It cannot be
+    # revived as written: HEAD does not move during a run, so diffing against it
+    # is exactly what changed_paths() already does, and it still cannot tell the
+    # agent's edits from a human's. The real answer is a git worktree per run,
+    # which is a design change rather than a line.
     prompt = f"{agent.goal}\n\n{EXPECTED_OUTPUT}"
     # CONTEXT GOES TO WRITE AGENTS TOO. It did not: only _run_reader assembled
     # it, so the SRE -- the one agent the whole watchdog handoff exists for, and
