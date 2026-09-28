@@ -47,13 +47,17 @@ def _system(agent: Agent) -> str:
     return f"{HOUSE_RULES}\n\n{agent.briefing}".strip()
 
 
-def _context(agent: Agent) -> str:
+def _context(agent: Agent, consume: bool = True) -> str:
     """Facts injected into the prompt for sealed agents.
 
     A sealed agent has SQL and nothing else -- no Read, no Glob -- so it cannot
     open another agent's report. Rather than widen the fence to let the PM read
     files, the runner fetches what it needs and pastes it in. Bounded, cheap,
     and it cannot be turned into a way to read config.local.json.
+
+    `consume=False` for a preview: reading the inbox normally moves it aside so
+    it is acted on once, and a --dry-run that silently swallowed tonight's
+    watchdog findings would be a preview with a destructive side effect.
     """
     parts = []
     if "reports" in agent.context:
@@ -68,7 +72,50 @@ def _context(agent: Agent) -> str:
         for s in runlog.summary(days=14.0):
             parts.append(f"{s['job']:<18} runs={s['runs']} "
                          f"failures={s['failures']} age_h={s['age_h']}")
-    return "\n".join(parts)
+    if "inbox" in agent.context:
+        parts.append(_inbox_text(agent, consume=consume))
+    return "\n".join(p for p in parts if p)
+
+
+def inbox_path(agent: Agent) -> Path:
+    return OUT_DIR / f"{agent.name}_inbox.json"
+
+
+def _inbox_text(agent: Agent, consume: bool = True) -> str:
+    """Findings handed over by another process, as prompt text.
+
+    run/watchdog.py writes this file and then spawns `agents run sre`. A FILE
+    rather than an argument so the handoff is inspectable after the fact -- "what
+    was it told" is the first question anyone asks about an unattended commit --
+    and so a crash between the two processes loses nothing.
+
+    It is CONSUMED: renamed aside once read, so a second run does not act on
+    findings that have already been handled, and so an `agents run sre` typed by
+    hand tomorrow is not silently answering last night's alert.
+    """
+    p = inbox_path(agent)
+    if not p.exists():
+        return ""
+    try:
+        doc = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        return f"\n=== inbox unreadable ({type(e).__name__}: {e}) ==="
+
+    lines = [f"\n=== WHAT THE WATCHDOG FOUND at {doc.get('written_at')} ===",
+             "These are the findings you were dispatched for. Work these "
+             "first; the standing task above is context."]
+    for f in doc.get("findings", []):
+        lines.append(f"\n[{f.get('issue')}] {f.get('title')}\n"
+                     f"{f.get('body', '')}")
+
+    if consume:
+        try:
+            p.replace(p.with_suffix(".json.handled"))
+        except OSError:
+            pass
+    else:
+        lines.append("\n(preview: the inbox is left in place)")
+    return "\n".join(lines)
 
 
 def ask(agent: Agent, question: str, force: bool = False) -> str:
@@ -107,6 +154,14 @@ def run(agent: Agent, force: bool = False, dry_run: bool = False) -> dict:
         print(f"budget  : {budget.may_run(force)[1]}")
         print(f"\n--- system ---\n{_system(agent)}")
         print(f"\n--- task ---\n{agent.goal}")
+        # THE INJECTED CONTEXT TOO, not just the standing goal. For the SRE the
+        # goal is the least interesting half -- what it will actually act on is
+        # the watchdog inbox appended below it -- and a preview that hides the
+        # input is a preview of the wrong thing. `consume=False` so looking does
+        # not swallow tonight's findings.
+        ctx = _context(agent, consume=False)
+        if ctx:
+            print(f"\n--- injected context ---\n{ctx}")
         return {"dry_run": True}
 
     ok, why = budget.may_run(force)

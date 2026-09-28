@@ -21,6 +21,8 @@ from __future__ import annotations
 import argparse
 import datetime
 import json
+import os
+import socket
 import subprocess
 import sys
 import time
@@ -560,6 +562,132 @@ EXPECTED_JOBS = {
 }
 
 
+# WHICH FINDINGS THE SRE AGENT IS DISPATCHED FOR.
+#
+# An allowlist, because the default for "let an agent rewrite main unattended"
+# should be no. A finding qualifies only if CODE IS A PLAUSIBLE CAUSE, which is
+# a different question from whether the finding matters:
+#
+#   job_failing       a job exits non-zero repeatedly -- the canonical case
+#   orphan_runs       started and never finished: a crash, a leak, a deadlock
+#   metrics_flatlined every job green and a number stopped moving, which is
+#                     almost always a silent logic fault
+#   identity_conflicts two records claiming one player; the resolver's problem
+#   job_missing       usually Task Scheduler rather than code, but naming WHICH
+#                     job and since when is worth a run, and the brief forbids
+#                     inventing a code fix for an environmental cause
+#
+# Deliberately absent, and each for a reason rather than an oversight:
+#
+#   board_stale, board_missing   the scrape needs a headed Chrome for DataDome.
+#                                No code change makes a browser appear.
+#   credits_low, credits_unknown a quota. Patching around it is the exact
+#                                failure the brief calls out.
+#   account_*, settlement_*,     upstream freshness. The fix is a re-run, which
+#   outcomes_*, closing_lines_*  the existing phone `rerun` button does better
+#                                than a patch, and the daily jobs already retry.
+#   live_feed_stalled            handled by the pulse task and a service
+#                                restart; a socket that stopped is not a bug in
+#                                this repo until it recurs after a restart.
+#   task_*                       Task Scheduler state, read by run/doctor.py.
+SRE_DISPATCH_ISSUES = frozenset({
+    "job_failing", "orphan_runs", "metrics_flatlined", "identity_conflicts",
+    "job_missing",
+})
+
+# Where the watchdog leaves findings for the agent. A FILE rather than an
+# argument so the handoff is inspectable after the fact -- "what was it told"
+# is the first question about any unattended commit -- and so a crash between
+# the two processes loses nothing.
+SRE_INBOX = ROOT / "data" / "agents" / "sre_inbox.json"
+
+
+def sre_autofix_enabled() -> bool:
+    """Is the SRE agent allowed to act on findings by itself?
+
+    ON by default, which is a deliberate posture and not an accident: the repo
+    owner asked for an agent that fixes failures without being asked, and the
+    rails that make that defensible already exist and are not in this file --
+    agents/fence.py reverts anything outside the agent's scope or touching
+    pricing, the full test suite must stay green, and the attempt is parked on a
+    branch when either gate fails.
+
+    Set `sre_autofix: false` in config.local.json, or SRE_AUTOFIX=0, to stop it
+    dispatching while leaving every alert and every other check untouched.
+    """
+    env = os.environ.get("SRE_AUTOFIX")
+    if env is not None:
+        return env.strip().lower() not in ("0", "false", "no", "off")
+    try:
+        from shared import config
+
+        return bool(config._load_local().get("sre_autofix", True))
+    except Exception:  # noqa: BLE001 -- a missing config must not disable it
+        return True
+
+
+def dispatch_sre(findings: list[dict], dry_run: bool = False) -> dict | None:
+    """Hand the actionable findings to the SRE agent, once, in the background.
+
+    ONE RUN FOR THE WHOLE BATCH, not one per finding. Three findings on one
+    night are usually three symptoms of one cause, and an agent that sees all of
+    them has a chance of noticing that; three agents each seeing one will write
+    three unrelated patches and two of them will be wrong.
+
+    DETACHED, because a privileged run can take twenty-five minutes and the
+    watchdog is a one-shot job whose own runlog row should record the time it
+    spent checking, not the time an agent spent thinking. The agent opens its
+    own row under `sre`.
+
+    Called only for findings whose alert actually SENT -- the caller passes the
+    post-suppression list, so shared/alertstate.py's cooldown is also the
+    agent's cooldown and a recurring finding does not trigger a run a night.
+    """
+    actionable = [f for f in findings if f["issue"] in SRE_DISPATCH_ISSUES]
+    if not actionable:
+        return None
+    if not sre_autofix_enabled():
+        print(f"  {len(actionable)} finding(s) the SRE could act on; autofix is "
+              f"OFF (sre_autofix / SRE_AUTOFIX)")
+        return None
+
+    payload = {
+        "written_at": datetime.datetime.now().isoformat(timespec="seconds"),
+        "host": socket.gethostname(),
+        "findings": [{"issue": f["issue"], "title": f["title"],
+                      "body": f.get("body", "")} for f in actionable],
+    }
+    if dry_run:
+        print(f"  [dry] would dispatch the SRE agent for: "
+              f"{', '.join(f['issue'] for f in actionable)}")
+        return payload
+
+    SRE_INBOX.parent.mkdir(parents=True, exist_ok=True)
+    SRE_INBOX.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    exe = ROOT / ".venv" / "Scripts" / "python.exe"
+    try:
+        # DETACHED_PROCESS so the agent outlives this task. Without it Task
+        # Scheduler reaps the child when the watchdog exits, and the run dies
+        # partway through -- which with a patch half-applied is the worst
+        # available outcome.
+        creation = getattr(subprocess, "DETACHED_PROCESS", 0)
+        subprocess.Popen(
+            [str(exe) if exe.exists() else sys.executable, "-m", "agents",
+             "run", "sre"],
+            cwd=str(ROOT), creationflags=creation,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL)
+    except Exception as e:  # noqa: BLE001 -- never fail the watchdog over this
+        print(f"  could not dispatch the SRE agent: {type(e).__name__}: {e}",
+              file=sys.stderr)
+        return None
+
+    print(f"  dispatched the SRE agent for {len(actionable)} finding(s): "
+          f"{', '.join(f['issue'] for f in actionable)}")
+    return payload
+
+
 def check_missing_jobs() -> dict | None:
     """A job that should have run and did not -- including never at all.
 
@@ -778,6 +906,7 @@ def _main(args, rec=None):
         return []
 
     print(f"{len(found)} finding(s):")
+    sent: list[dict] = []
     for f in found:
         # SUPPRESSION IS THE POINT, not a nicety. Without it this pushes every
         # finding at high priority on every run, which at one run a day already
@@ -792,6 +921,15 @@ def _main(args, rec=None):
             alert(f, args.dry_run)
         if not args.dry_run:
             alertstate.record_seen(f["issue"], send)
+        if send:
+            sent.append(f)
+
+    # THE SRE AGENT ACTS ON WHAT WAS WORTH TELLING A HUMAN ABOUT, and on nothing
+    # else. Passing `sent` rather than `found` means shared/alertstate.py's
+    # cooldown is also the agent's: a finding that has been suppressed for the
+    # next six days does not buy six unattended code changes. It also means the
+    # agent never runs for something quiet enough not to page anyone.
+    dispatch_sre(sent, dry_run=args.dry_run)
     return found
 
 

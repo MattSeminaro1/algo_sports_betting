@@ -112,6 +112,7 @@ SRE = Agent(
     role="Fixes failures and alerts, with full authority to change code",
     profile="write",
     schedule="on a watchdog finding (no daily sweep)",
+    context=("inbox", "jobs"),
     writes=("run/**", "shared/**", "batch_pickem/**", "prediction/**",
             "scripts/**", "tests/**", "*.cmd", "*.ps1", "phx/**"),
     goal="""

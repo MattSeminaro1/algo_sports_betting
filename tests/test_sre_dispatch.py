@@ -1,0 +1,212 @@
+"""The watchdog hands findings to the SRE agent. What it hands over, and when.
+
+This is the one path in the repo where a machine decision leads to an unattended
+commit to main with no human in the loop, so the gates on it are the point:
+
+  * ALLOWLISTED ISSUES ONLY. Code has to be a plausible cause. A stale board
+    needs a headed Chrome, not a patch; low credits are a quota. Dispatching for
+    those spends a run to be told "this is environmental", which the brief
+    already requires the agent to say.
+  * ONLY WHAT WAS WORTH PAGING A HUMAN ABOUT. The caller passes the
+    post-suppression list, so shared/alertstate.py's cooldown is also the
+    agent's -- a finding suppressed for six days does not buy six unattended
+    code changes.
+  * AN OFF SWITCH that does not touch anything else.
+  * THE HANDOFF IS A FILE, inspectable afterwards, and consumed once.
+"""
+
+import json
+
+import pytest
+
+from agents import runner
+from agents.registry import get
+from run import watchdog
+
+
+@pytest.fixture
+def inbox(tmp_path, monkeypatch):
+    monkeypatch.setattr(runner, "OUT_DIR", tmp_path)
+    monkeypatch.setattr(watchdog, "SRE_INBOX", tmp_path / "sre_inbox.json")
+    return tmp_path / "sre_inbox.json"
+
+
+def _finding(issue, title="t", body="b"):
+    return {"issue": issue, "action": "none", "title": title, "body": body}
+
+
+# ------------------------------------------------------------- what dispatches
+
+@pytest.mark.parametrize("issue", sorted(watchdog.SRE_DISPATCH_ISSUES))
+def test_a_code_shaped_finding_dispatches(issue, inbox, monkeypatch):
+    spawned = []
+    monkeypatch.setattr(watchdog.subprocess, "Popen",
+                        lambda *a, **k: spawned.append(a))
+
+    out = watchdog.dispatch_sre([_finding(issue)])
+
+    assert out is not None
+    assert spawned, f"{issue} did not dispatch"
+
+
+@pytest.mark.parametrize("issue", [
+    "board_stale",           # needs a headed Chrome; no patch makes one appear
+    "board_missing",
+    "credits_low",           # a quota
+    "credits_unknown",
+    "settlement_stale",      # upstream freshness; the rerun button does better
+    "outcomes_stale",
+    "account_stale",
+    "live_feed_stalled",     # handled by pulse and a service restart
+    "task_not_run",          # Task Scheduler state
+])
+def test_an_environmental_finding_does_not_dispatch(issue, inbox, monkeypatch):
+    """Each of these would spend a privileged run to be told 'environmental'."""
+    spawned = []
+    monkeypatch.setattr(watchdog.subprocess, "Popen",
+                        lambda *a, **k: spawned.append(a))
+
+    assert watchdog.dispatch_sre([_finding(issue)]) is None
+    assert not spawned, f"{issue} dispatched an agent it cannot help"
+
+
+def test_nothing_dispatches_when_there_are_no_findings(inbox, monkeypatch):
+    spawned = []
+    monkeypatch.setattr(watchdog.subprocess, "Popen",
+                        lambda *a, **k: spawned.append(a))
+
+    assert watchdog.dispatch_sre([]) is None
+    assert not spawned
+
+
+def test_one_run_for_the_whole_batch(inbox, monkeypatch):
+    """Three findings on one night are usually three symptoms of one cause. An
+    agent that sees all three might notice; three agents each seeing one will
+    write three unrelated patches and two will be wrong."""
+    spawned = []
+    monkeypatch.setattr(watchdog.subprocess, "Popen",
+                        lambda *a, **k: spawned.append(a))
+
+    watchdog.dispatch_sre([_finding("job_failing"), _finding("orphan_runs"),
+                           _finding("metrics_flatlined")])
+
+    assert len(spawned) == 1
+    assert len(json.loads(inbox.read_text(encoding="utf-8"))["findings"]) == 3
+
+
+# ------------------------------------------------------------- the off switch
+
+def test_the_env_override_stops_dispatch(inbox, monkeypatch):
+    spawned = []
+    monkeypatch.setenv("SRE_AUTOFIX", "0")
+    monkeypatch.setattr(watchdog.subprocess, "Popen",
+                        lambda *a, **k: spawned.append(a))
+
+    assert watchdog.dispatch_sre([_finding("job_failing")]) is None
+    assert not spawned
+    assert not inbox.exists(), "an inbox was written for a run that never fires"
+
+
+@pytest.mark.parametrize("value,enabled", [
+    ("0", False), ("false", False), ("no", False), ("off", False),
+    ("1", True), ("true", True), ("", True),
+])
+def test_the_switch_reads_the_obvious_spellings(value, enabled, monkeypatch):
+    monkeypatch.setenv("SRE_AUTOFIX", value)
+
+    assert watchdog.sre_autofix_enabled() is enabled
+
+
+def test_it_is_on_by_default(monkeypatch):
+    """A deliberate posture: the owner asked for an agent that fixes failures
+    without being asked, and the rails are in agents/fence.py rather than here.
+    If this ever defaults to off, the alert path silently stops acting."""
+    monkeypatch.delenv("SRE_AUTOFIX", raising=False)
+    monkeypatch.setattr("shared.config._load_local", lambda: {})
+
+    assert watchdog.sre_autofix_enabled() is True
+
+
+def test_a_broken_config_does_not_disable_it(monkeypatch):
+    """Failing closed here would mean a corrupt config quietly stops the SRE
+    while every check still reports green."""
+    monkeypatch.delenv("SRE_AUTOFIX", raising=False)
+
+    def boom():
+        raise RuntimeError("unreadable")
+
+    monkeypatch.setattr("shared.config._load_local", boom)
+
+    assert watchdog.sre_autofix_enabled() is True
+
+
+# ------------------------------------------------------------- a dry run
+
+def test_a_dry_run_writes_nothing_and_spawns_nothing(inbox, monkeypatch):
+    spawned = []
+    monkeypatch.setattr(watchdog.subprocess, "Popen",
+                        lambda *a, **k: spawned.append(a))
+
+    out = watchdog.dispatch_sre([_finding("job_failing")], dry_run=True)
+
+    assert out is not None, "a dry run should still report what it would do"
+    assert not spawned
+    assert not inbox.exists()
+
+
+# ------------------------------------------------------------- the handoff
+
+def test_the_inbox_reaches_the_prompt(inbox):
+    inbox.write_text(json.dumps({
+        "written_at": "2026-09-28T17:00:00",
+        "findings": [{"issue": "job_failing",
+                      "title": "sync_lineups failed 3x",
+                      "body": "see the failures example"}]}), encoding="utf-8")
+
+    text = runner._context(get("sre"))
+
+    assert "sync_lineups failed 3x" in text
+    assert "see the failures example" in text
+
+
+def test_the_inbox_is_consumed_so_it_is_acted_on_once(inbox):
+    """Otherwise an `agents run sre` typed by hand next week silently answers
+    last night's alert, and a retry re-patches something already fixed."""
+    inbox.write_text(json.dumps({"findings": [{"issue": "job_failing",
+                                              "title": "x", "body": "y"}]}),
+                     encoding="utf-8")
+
+    runner._context(get("sre"))
+
+    assert not inbox.exists()
+    assert inbox.with_suffix(".json.handled").exists(), \
+        "the handoff was deleted rather than kept for reading"
+
+
+def test_a_preview_does_not_consume_the_inbox(inbox):
+    """A --dry-run that swallowed tonight's findings would be a preview with a
+    destructive side effect."""
+    inbox.write_text(json.dumps({"findings": [{"issue": "job_failing",
+                                              "title": "x", "body": "y"}]}),
+                     encoding="utf-8")
+
+    text = runner._context(get("sre"), consume=False)
+
+    assert inbox.exists()
+    assert "preview" in text
+
+
+def test_a_corrupt_inbox_is_reported_not_raised(inbox):
+    """The agent should be told the handoff was unreadable rather than the run
+    dying before it starts."""
+    inbox.write_text("{not json", encoding="utf-8")
+
+    text = runner._context(get("sre"))
+
+    assert "unreadable" in text
+
+
+def test_no_inbox_is_simply_no_context(inbox):
+    text = runner._context(get("sre"))
+
+    assert "WHAT THE WATCHDOG FOUND" not in text
