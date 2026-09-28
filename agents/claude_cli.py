@@ -65,21 +65,98 @@ MAX_TURNS = 40
 LAST_COST: dict[str, float | None] = {}
 
 
+def owner_home() -> Path | None:
+    """The profile of the user this installation belongs to, or None.
+
+    `Path.home()` IS WRONG IN THE CONTEXT THAT MATTERS. board_live runs as a
+    Windows service under LocalSystem, so when the Agents tab shells out to
+    `python -m agents`, Path.home() resolves to
+
+        C:\\Windows\\system32\\config\\systemprofile
+
+    and both things the CLI needs live in the real user's profile instead:
+
+      * the executable, at ~/.local/bin/claude.exe -- not on the MACHINE PATH,
+        only the user's, so shutil.which finds nothing under the service either
+      * THE OAUTH TOKEN, in ~/.claude.json. This is the half that would have
+        made a PATH-only fix look correct and still fail: the exe would launch
+        and then report itself unauthenticated.
+
+    So the profile is derived from where this repository actually sits, which is
+    true regardless of which account is running the process, and VERIFIED by
+    looking for the CLI's own files rather than assumed from the path shape --
+    a repo at D:\\code\\thing has no profile above it and should return None
+    rather than a confident wrong answer.
+    """
+    override = os.environ.get("CLAUDE_HOME")
+    if override and Path(override).is_dir():
+        return Path(override)
+
+    def looks_like_profile(d: Path) -> bool:
+        return ((d / ".claude.json").exists()
+                or (d / ".local" / "bin" / "claude.exe").exists()
+                or (d / ".local" / "bin" / "claude").exists())
+
+    # Path.home() first: correct whenever the process runs as the human, which
+    # is every interactive and scheduled-task invocation.
+    here = Path.home()
+    if looks_like_profile(here):
+        return here
+    # Then upwards from the repo. On Windows an install under C:\Users\<name>\
+    # puts the profile two levels up from agents/; the loop does not assume the
+    # depth.
+    for parent in ROOT.resolve().parents:
+        if looks_like_profile(parent):
+            return parent
+    return None
+
+
 def find_cli() -> str | None:
     """The claude executable, or None.
 
-    `shutil.which` first so a PATH install wins, then the default install
-    location -- on this box it is under ~/.local/bin and NOT on PATH for a
-    scheduled task, which is the environment this actually has to work in.
+    Order matters: an explicit override wins, then PATH (correct interactively),
+    then the owning user's profile -- which is the only one of the three that
+    works from a LocalSystem service. See owner_home.
     """
+    override = os.environ.get("CLAUDE_CLI")
+    if override and Path(override).exists():
+        return override
+
     found = shutil.which("claude")
     if found:
         return found
-    for c in (Path.home() / ".local" / "bin" / "claude.exe",
-              Path.home() / ".local" / "bin" / "claude"):
-        if c.exists():
-            return str(c)
+
+    for base in (Path.home(), owner_home()):
+        if base is None:
+            continue
+        for c in (base / ".local" / "bin" / "claude.exe",
+                  base / ".local" / "bin" / "claude"):
+            if c.exists():
+                return str(c)
     return None
+
+
+def cli_env() -> dict:
+    """Environment for the CLI subprocess, with the profile corrected.
+
+    FINDING THE EXECUTABLE IS NOT ENOUGH. The CLI reads its OAuth credentials
+    from ~/.claude.json, so launched from a LocalSystem service it finds the
+    systemprofile directory, no credentials, and fails as if unauthenticated --
+    which reads like a login problem rather than an environment one.
+
+    USERPROFILE and HOME are both set because Python resolves Path.home() from
+    USERPROFILE on Windows while the CLI is a Node program that honours HOME.
+    """
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+    home = owner_home()
+    if home:
+        env["USERPROFILE"] = str(home)
+        env["HOME"] = str(home)
+        # The per-user bin, so anything the CLI shells out to resolves too.
+        user_bin = str(home / ".local" / "bin")
+        if user_bin not in env.get("PATH", ""):
+            env["PATH"] = user_bin + os.pathsep + env.get("PATH", "")
+    return env
 
 
 def mcp_config() -> dict:
@@ -288,7 +365,7 @@ def _invoke(cmd: list[str], prompt: str, trace_name: str, timeout: int,
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, cwd=ROOT,
                            timeout=timeout, encoding="utf-8", errors="replace",
-                           env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+                           env=cli_env())
     except subprocess.TimeoutExpired:
         seconds = time.monotonic() - started
         why = f"claude timed out after {timeout // 60} min"
