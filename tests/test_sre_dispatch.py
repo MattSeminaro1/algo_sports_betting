@@ -210,3 +210,43 @@ def test_no_inbox_is_simply_no_context(inbox):
     text = runner._context(get("sre"))
 
     assert "WHAT THE WATCHDOG FOUND" not in text
+
+
+# THE HANDOFF HAS TO REACH THE AGENT THAT IS A WRITER, which is the one case
+# that matters and the one that was broken: _run_reader assembled context and
+# _run_writer did not, so the SRE -- the entire reason the inbox exists -- got
+# its standing goal and never the findings. Everything looked right from the
+# outside: the watchdog dispatched, the file was written, and nothing read it.
+def test_the_writer_path_injects_the_inbox(inbox, monkeypatch):
+    seen = {}
+    inbox.write_text(json.dumps({"findings": [
+        {"issue": "job_failing", "title": "UNIQUE-MARKER-9f2a",
+         "body": "b"}]}), encoding="utf-8")
+
+    monkeypatch.setattr("agents.fence.git",
+                        lambda *a, **k: type("R", (), {"stdout": ""})())
+    monkeypatch.setattr("agents.claude_cli.ask_privileged",
+                        lambda p, **k: seen.update(prompt=p) or (True, "done"))
+    monkeypatch.setattr("agents.fence.changed_paths", lambda: [])
+
+    runner._run_writer(get("sre"), _Rec())
+
+    assert "UNIQUE-MARKER-9f2a" in seen.get("prompt", ""), \
+        "the SRE was dispatched without the findings it was dispatched for"
+
+
+def test_both_run_paths_assemble_context():
+    """Guards the asymmetry itself rather than one side of it."""
+    import inspect
+
+    for fn in (runner._run_reader, runner._run_writer):
+        assert "_context(agent)" in inspect.getsource(fn), \
+            f"{fn.__name__} does not inject context"
+
+
+class _Rec:
+    def __init__(self):
+        self.metrics = {}
+
+    def update(self, **kw):
+        self.metrics.update(kw)

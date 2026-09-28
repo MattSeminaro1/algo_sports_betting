@@ -208,6 +208,14 @@ def _run_writer(agent: Agent, rec) -> dict:
 
     head = fence.git("rev-parse", "HEAD").stdout.strip()
     prompt = f"{agent.goal}\n\n{EXPECTED_OUTPUT}"
+    # CONTEXT GOES TO WRITE AGENTS TOO. It did not: only _run_reader assembled
+    # it, so the SRE -- the one agent the whole watchdog handoff exists for, and
+    # a writer -- received its standing goal and never the findings it was
+    # dispatched about. The dispatch looked correct from the outside, the inbox
+    # file was written, and nothing ever read it.
+    ctx = _context(agent)
+    if ctx:
+        prompt = f"{prompt}\n\n{ctx}"
 
     ok_call, said = claude_cli.ask_privileged(
         prompt, trace_name=agent.name, timeout=25 * 60)

@@ -129,6 +129,43 @@ hand until someone adds them.
 `agent_daemon_autofix`, but it is not a registry entry: it is triggered by a
 signed alert button rather than a schedule, and it has its own service task.
 
+## The SRE fires by itself
+
+`run/watchdog.py` dispatches the SRE agent when it finds something, so a failure
+is worked on without anyone tapping anything. This is the only path in the repo
+where a machine decision leads to an unattended commit to main, so the gates are
+worth knowing:
+
+**Only allowlisted issues.** Code must be a plausible cause:
+`job_failing`, `orphan_runs`, `metrics_flatlined`, `identity_conflicts`,
+`job_missing`. Deliberately excluded: a stale board (needs a headed Chrome, no
+patch conjures one), low credits (a quota), stale settlement/outcomes/account
+(the existing phone `rerun` button does better than a patch), a stalled feed
+(pulse and a service restart), Task Scheduler state. Dispatching for those
+spends a run to be told "this is environmental", which the brief already
+requires the agent to say.
+
+**Only what was worth paging you about.** The watchdog passes the
+*post-suppression* list, so `shared/alertstate.py`'s cooldown is also the
+agent's: a finding suppressed for six days does not buy six unattended code
+changes.
+
+**One run for the whole batch.** Three findings on one night are usually three
+symptoms of one cause. An agent seeing all three might notice; three agents each
+seeing one write three unrelated patches and two are wrong.
+
+**The handoff is a file.** `data/agents/sre_inbox.json`, written by the watchdog
+and read by the runner — inspectable afterwards, because "what was it told" is
+the first question about any unattended commit. It is consumed on read (renamed
+`.handled`) so a run typed by hand next week does not silently answer last
+night's alert. `--dry-run` shows it without consuming it.
+
+**Off switch:** `sre_autofix: false` in `config.local.json`, or `SRE_AUTOFIX=0`.
+On by default, deliberately — the rails that make that defensible are the fence
+and the test gate below, not a human watching. A broken config does not disable
+it: failing closed would mean the SRE quietly stops while every check still
+reports green.
+
 ## Two permission profiles, and they are not the same fence
 
 Everything below about sandboxing describes the **sealed** profile: the analyst
