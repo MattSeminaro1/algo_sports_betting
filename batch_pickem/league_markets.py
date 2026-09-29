@@ -789,6 +789,16 @@ NFL_MAP: dict[str, str | None] = {
     # books) are genuine two-sided markets that normalise to nothing, and
     # extra_point_made / field_goal_made are sleeper-only.
     #
+    # A FIFTH LABEL 2026-09-29, and it is the third flip back: bovada's
+    # "Total Points Range" again, 1,212 snapshots, bovada plus underdog, so
+    # ONE consensus book as it has been on every one of the five mornings.
+    # The banded game total of 2026-09-03 and 2026-09-21, not the fantasy
+    # market of 2026-09-18 or the kicking points of 2026-09-23. Tallied and
+    # not re-argued: the key has now worn a game total three times and a
+    # player total twice inside twenty-six days, and the tests reject it on
+    # the KEY rather than the label for exactly this reason. No football stat
+    # may point at player_points, whatever it is called this morning.
+    #
     # --- 2026-09-06 re-probe: no new mappings, one HAZARD ON AN EXISTING ONE ---
     # Recorded rather than acted on, because acting on it from this file would
     # cost more coverage than it saves. "pass tds" above maps to the canonical
@@ -889,6 +899,19 @@ NFL_MAP: dict[str, str | None] = {
     # ladder (10-121 snapshots) is one-sided under rule 2.
     # 138 board rows. The market to watch is now prophetx's, and what it needs
     # is a consensus book carrying it under a stable key -- not an alias.
+    #
+    # 2026-09-29: ALL FOUR CANDIDATES ARE GONE. Read from the full
+    # 548-market americanfootball_nfl listing, not the packet's 80-market cut:
+    # there is no tackles market of any spelling today. `player_assists`, the
+    # assist half, is absent -- the NFL sport key lists no player_assists
+    # entry at all. `player_solo_tackles` is absent. `player_tackles_plus_ast`
+    # is absent. prophetx's per-defender
+    # `prophetx_player_total_tackles_assists`, the one market that ever meant
+    # the right event, is absent. fanatics' one-sided
+    # player_tackles_milestones ladder is absent. 669 board rows, the third
+    # largest NFL gap, and the market side of it is now empty rather than
+    # thin. Recorded because the paragraphs above read as a list of near
+    # misses to go back and check, and there is nothing left there to check.
     "tackles+ast": None,
     # The other four have no candidate market of any shape in today's packet --
     # not thin, not one-sided, absent. americanfootball_nfl's 793 markets
@@ -1524,6 +1547,67 @@ CFB_MAP: dict[str, str | None] = {
 # silently absent rather than explicitly rejected, which `.get()` makes
 # indistinguishable at runtime and which is the whole reason this file records
 # Nones.
+#
+# ---------------------------------------------------------------------------
+# 2026-09-29: THE SEASON STARTED AND EVERY FACT ABOVE THIS LINE IS OUT OF
+# DATE. The paragraphs above are kept because they are dated and were true on
+# 2026-09-23, but a reader who stops there will be wrong about this league in
+# every particular, so the correction goes here rather than in a later block.
+#
+# icehockey_nhl lists 251 MARKETS today, not 23, and SEVEN of them normalise,
+# not one. Read from the full listing rather than the packet's 80-market cut
+# (whose floor today is 87 snapshots), consensus counts against
+# CONSENSUS_BOOKS:
+#     player_goals          17,657 snaps  2 consensus  bovada, fanduel
+#     player_points          7,420        4 consensus  bovada, caesars,
+#                                                      draftkings, hardrock
+#     player_assists         4,144        4 consensus  same four
+#     player_shots_on_goal   2,470        5 consensus  the four plus fanduel
+#     player_blocked_shots     165        0 consensus  underdog alone
+#     batter_hits              126        0 consensus  prizepicks, underdog
+#     player_blocks             29        2 consensus  draftkings, hardrock
+# So FOUR of the six live mappings now reach real books, where on 2026-09-23
+# five of six reached nothing. The 2026-09-23 decision not to unmap them on an
+# empty menu is the one this file got right by waiting; it is recorded here
+# because the cost of that call was asymmetric in exactly the direction
+# claimed, and the menu arrived six days later.
+#
+# THE HAZARD FLAGGED ABOVE IS PARTLY SETTLED AND PARTLY NOT. player_goals is
+# still labelled "PLAYER_GOALS 0.5" on bovada and fanduel, which is a player
+# line and not the game total the 2026-09-23 paragraph feared; but
+# player_points' and player_assists' sampled labels are now "Player To Record
+# 2 Or More Points" and "Player To Record 1 Or More Assists", which are
+# MILESTONE spellings. One sampled label per key still cannot settle it -- the
+# same key carries "Assists" on other books in the same listing -- and the
+# answer decides whether four consensus books are two-sided or one-sided, not
+# whether the event is right. The props_multi per-row check flagged on
+# 2026-09-23 is therefore still the ask, and it is now worth more than it was.
+#
+# TWO NHL ALIAS GAPS, both new today and both the NFL "longest" shape:
+#   * GOALIE SAVES, 52 board rows, is mapped to player_total_saves, which is
+#     canonical and ABSENT from all 251 markets -- so the stat reads mapped
+#     and prices nothing. `player_saves` is right there on FOUR consensus
+#     books (caesars, draftkings, fanatics, hardrock, plus novig and
+#     underdog) at 250 snapshots and does not normalise. One line in
+#     PARLAY_TO_ODDS_MARKET -- player_saves -> player_total_saves -- turns 52
+#     rows on, and no value writable in this file can do it.
+#   * POWER PLAY POINTS, 62 rows, needs a NEW CANONICAL KEY as well as an
+#     alias, which is the NFL "fg made" shape rather than the "longest" one.
+#     See its own reason below.
+# FLAGGED FOR THE OPERATOR, under the three NFL "longest" aliases.
+#
+# ONE MAPPING WORTH SWAPPING AND DELIBERATELY NOT SWAPPED. "blocked shots"
+# maps to player_blocked_shots, which today is UNDERDOG ALONE (165 snapshots,
+# 0 of 11) -- a pick'em product, so _usable() drops every row and the mapping
+# prices nothing. The new `player_blocks` key in the same listing is the same
+# event (a skater blocking a shot), is canonical, and is on TWO CONSENSUS
+# BOOKS, draftkings and hardrock. It was not taken because it is 29 snapshots
+# against 165 on ONE DAY of evidence, 8 board rows ride on it, and swapping a
+# live mapping on one morning's listing is the mistake the empty-NCAAF-slate
+# rule exists to prevent -- run backwards. Coverage does not move either way:
+# "blocked shots" already counts as mapped. RECORDED AND WATCHED; if
+# player_blocks holds its two books for a week it is the better half.
+# ---------------------------------------------------------------------------
 NHL_MAP: dict[str, str | None] = {
     "points": "player_points",
     "shots on goal": "player_shots_on_goal",
@@ -1532,33 +1616,97 @@ NHL_MAP: dict[str, str | None] = {
     "blocked shots": "player_blocked_shots",
     "goalie saves": "player_total_saves",
     "fantasy score": None,
-    # --- added 2026-09-23, reasons in the block above and below ---
-    # Power Play Points (30 rows) -- the largest unmapped NHL stat and the only
-    # one clearing the audit's own MIN_ROWS=25 bar. Rejected under RULE 1,
-    # which decides it before the book count is reached: the nearest market is
-    # draftkings' `player_power_play_goals_scored` (78 snapshots), and
-    # power-play GOALS are not power-play POINTS. A point is a goal OR an
-    # assist, so the market names a strict subset of the stat and would price
-    # the wrong quantity for every playmaker on the board -- the same subset
-    # error as WNBA "Offensive Rebounds" against player_rebounds, and this one
-    # is worse disguised because the two names share two words out of three.
-    # It fails twice more underneath: it does not normalise (there is no
-    # canonical power-play key of any kind among the 47 in _CANONICAL_MARKETS),
-    # and it is draftkings alone, 1 of 11 consensus books.
+    # --- added 2026-09-23, REASONS CORRECTED 2026-09-29 ---
+    # Power Play Points (62 rows, up from 30). REASON CORRECTED, VERDICT
+    # UNCHANGED, and corrected rather than appended to because the 2026-09-23
+    # text it replaces would now send a reader hunting for a market they
+    # would then find:
+    #
+    #   "the nearest market is draftkings' player_power_play_goals_scored,
+    #    and power-play GOALS are not power-play POINTS ... it is draftkings
+    #    alone, 1 of 11 consensus books."
+    #
+    # That was rule 1 on a SUBSET market, and it is not the situation today.
+    # icehockey_nhl now carries `player_powerplay_points`, labelled "1042
+    # Powerplay Points", on CAESARS AND HARDROCK -- two consensus books, 187
+    # snapshots -- and it is the stat itself, goals AND assists, not a subset
+    # of it. Rule 1 has nothing left to say and rule 5 is satisfied at the
+    # two-book margin. Its prizepicks/underdog twin `player_power_play_points`
+    # (893 snapshots, 0 of 11) is the circular one, and this does not rest on
+    # that either.
+    #
+    # THE REJECTION NOW RESTS ENTIRELY ON THE NAMESPACE, which is a different
+    # fact and a more actionable one. Neither spelling normalises, and this is
+    # the DEEPER of the two blockers this file distinguishes: there is no
+    # power-play key of any kind among the 47 in _CANONICAL_MARKETS, so an
+    # alias would have nothing to point at. It needs a NEW CANONICAL KEY as
+    # well as an alias in shared/feeds/parlayapi.py -- two changes, the NFL
+    # "fg made" shape rather than the one-line NFL "longest" shape -- and
+    # until both land, any value written here names something index_props can
+    # never hold. 62 board rows. FLAGGED FOR THE OPERATOR.
     "power play points": None,
-    # Plus/Minus (6 rows) -- no market of any shape. Plus/minus appears nowhere
-    # in icehockey_nhl's 23 markets, and no canonical key describes it. Below
-    # MIN_ROWS and recorded anyway: this map is being given its first probe, so
-    # leaving a third of its board gap silently absent would mean the next
-    # reader repeats today's lookup to reach today's answer.
+    # Plus/Minus (34 rows, up from 6). REASON CORRECTED, VERDICT UNCHANGED.
+    # The 2026-09-23 text said "no market of any shape ... plus/minus appears
+    # nowhere in icehockey_nhl's 23 markets". There are 251 markets today and
+    # one of them is `player_plus_minus`, labelled "Plus Minus", 683
+    # snapshots. A rejection resting on ABSENCE is the kind this file keeps
+    # having to correct, because the market turning up reads as the verdict
+    # being wrong too.
+    #
+    # It still fails, twice, and neither failure is absence: the two books are
+    # PRIZEPICKS AND UNDERDOG, 0 of 11 consensus -- the board priced against
+    # the board, which _usable() drops as a DFS flat payout -- and the key
+    # does not normalise, so index_props holds no row for it regardless. No
+    # canonical key describes plus/minus either, so like power play points it
+    # would need a new canonical key as well as an alias; unlike power play
+    # points there is no consensus book behind it to make that worth asking
+    # for.
     "plus/minus": None,
-    # Goals Allowed (3 rows) -- a GOALIE stat, and the only candidates are team
-    # or game totals: `totals` ("Total Goals", 3 consensus books) and
-    # `player_team_total_goals` (draftkings). Both are rule 1 in the form the
-    # MLB "1st Inning Runs Allowed" note describes -- a team total has no
-    # player to join to, and match_board() joins one board row to one player,
-    # so there is nothing to match even where the number would be similar.
+    # Goals Allowed (3 rows). REASON CORRECTED 2026-09-29 on the same
+    # absence-turned-presence pattern as plus/minus. The 2026-09-23 text said
+    # "the only candidates are team or game totals"; `player_goals_allowed` is
+    # in today's listing, labelled "Goals Allowed", a goalie's own number and
+    # the board's stat exactly. It is PRIZEPICKS ALONE at 8 snapshots and does
+    # not normalise, so it now fails rule 5 and rule 3 rather than rule 1. The
+    # old team-total objection still disposes of `totals` and
+    # `player_team_total_goals` -- a team total has no player to join to, and
+    # match_board() joins one board row to one player -- but they are no
+    # longer the only candidates and the reason must not say they are.
     "goals allowed": None,
+    # --- added 2026-09-29: three stats with NO ENTRY IN THIS MAP AT ALL,
+    # found the way the 2026-09-23 three were, by running board_gaps() past
+    # gather()'s 8-league cap. NHL is 1,168 rows at 88.7% today with 132
+    # unmapped, against 357 for the eighth league that did make the packet --
+    # so a league that has nearly finished being mapped stays invisible to
+    # this audit precisely BECAUSE it is nearly finished. All three also sit
+    # under MIN_ROWS=25, so no packet could have shown them at any cap. ---
+    #
+    # Hits (14 rows) -- the sharpest trap anywhere in today's evidence,
+    # because it would PASS the namespace test that catches everything else.
+    # icehockey_nhl's feed key `player_hits` normalises to `batter_hits`:
+    # normalize_market is sport-blind, so BASEBALL'S key is the one
+    # index_props would file an NHL body-check line under, and "hits" ->
+    # "batter_hits" written here would be canonical, would be the right event
+    # (an NHL hit is a hit), and would actually match rows. It fails on the
+    # BOOKS alone: prizepicks and underdog, 126 snapshots, 0 of 11 consensus,
+    # both pick'em products that _usable() drops as circular. Same shape as
+    # the MLB underdog player_points trap -- right namespace, right event, no
+    # reference -- and better disguised, because nothing in the key's spelling
+    # warns that it arrived from another sport.
+    "hits": None,
+    # Time On Ice (13 rows) -- `player_time_on_ice` exists, labelled "Time On
+    # Ice", PRIZEPICKS ALONE at 13 snapshots. 0 of 11 consensus, and it does
+    # not normalise; there is no minutes-played key in _CANONICAL_MARKETS for
+    # an alias to reach, so this is the two-change shape again. Recorded as
+    # rule 5 and rule 3, explicitly NOT as absence.
+    "time on ice": None,
+    # Faceoffs Won (6 rows) -- `player_faceoffs_won`, labelled "Faceoffs Won",
+    # prizepicks and underdog at 277 snapshots. Right event, 0 of 11 consensus
+    # books, does not normalise, and no canonical faceoff key exists. The one
+    # consensus quote anywhere near it is draftkings'
+    # `player_first_faceoff_winning_team` (16 snapshots), which is a TEAM
+    # market on ONE faceoff -- rule 1 twice over, and rule 2 besides.
+    "faceoffs won": None,
 }
 
 # ---------------------------------------------------------------------------
@@ -2105,6 +2253,91 @@ NHL_MAP: dict[str, str | None] = {
 # DOTA2, AFL, BANANA BALL and HANDBALL.
 # ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# 2026-09-29 coverage audit. Board 43,960 rows, 20,619 mapped (46.9%). Eight
+# leagues in the packet: NFL, MLB, SOCCER, WNBA, TENNIS, NHL, CFB, CS2. ZERO
+# new mappings, THREE new rejections, FOUR stale reasons corrected, no new
+# NO_BOOK_REFERENCE entry -- and the day's finding is about NHL, which the
+# packet did show for once and which every fact in this file about it was
+# wrong about.
+#
+# Method unchanged: for every market in every candidate sport key, take the
+# canonical key from `normalises_to`, re-check it against the live
+# normalize_market, then intersect the bookmaker list with CONSENSUS_BOOKS.
+# Run from the market side because that direction terminates. The packet's
+# per-sport market lists are cut at 80 by snapshot volume and today's cut bites
+# hard on the big keys -- americanfootball_nfl lists 554 markets and the cut
+# floor is 515 snapshots, hiding 474 of them -- so the FULL listings were
+# fetched for all six configured sport keys (NFL 548, MLB 276, NBA 296, WNBA
+# 192, NCAAF 137, NHL 251) at 0 credits, as on 2026-09-22 and 2026-09-23.
+# Three of today's six recordable facts are below the packet's floor.
+#
+# WHY NOTHING WAS MAPPED, from the full listings rather than the cut. Of the
+# canonical keys that are both reachable and quoted by at least one consensus
+# book, in every configured league, all but two are ALREADY MAPPED: MLB 15 of
+# 15, WNBA 8 of 8, CFB 4 of 4, NBA 3 of 3, NFL 8 of 9, NHL 4 of 5. The two
+# exceptions are NFL's standing player_points trap, wearing its FIFTH label
+# today, and NHL's new player_blocks, which is the declined swap below; both
+# are argued in their own map blocks. Of the 79 stats board_gaps() reports
+# unmapped across the configured leagues, 76 were already explicit Nones and
+# the three that were not are the NHL additions below.
+#
+# THE FINDING: NHL'S SEASON STARTED AND THIS FILE'S NHL BLOCK WAS WRONG IN
+# EVERY PARTICULAR. It was written on 2026-09-23 against a 23-market listing
+# on a preseason slate and says so honestly; icehockey_nhl lists 251 markets
+# today and SEVEN of them normalise. The 2026-09-23 audit's central NHL call
+# -- do NOT unmap five keys that reach nothing, because the menu will arrive
+# and the cost is asymmetric -- came good in six days: four of the six live
+# mappings now reach consensus books. That is the one place this file's
+# empty-slate rule can be checked against an outcome rather than argued, and
+# it checked out. Three reasons in NHL_MAP had to be corrected because they
+# rejected stats on ABSENCE and the markets are now present (power play
+# points, plus/minus, goals allowed); all three verdicts survive on books or
+# on the namespace instead.
+#
+# THREE NEW REJECTIONS, all NHL, all found by running board_gaps() past
+# gather()'s 8-league cap AND past its MIN_ROWS=25 floor: Hits (14 rows),
+# Time On Ice (13) and Faceoffs Won (6). "Hits" is the one to read -- NHL's
+# feed key `player_hits` normalises to baseball's `batter_hits`, because
+# normalize_market is sport-blind, so a mapping written for it would be
+# canonical AND the right event AND would match rows. It is prizepicks and
+# underdog only, and the book test is the only thing that catches it.
+#
+# A FOURTH STALE REASON CORRECTED, in NFL_MAP: "tackles+ast" carried three
+# dated paragraphs of near misses, and ALL FOUR candidate markets they name
+# are absent from today's full 548-market listing -- no player_assists, no
+# player_solo_tackles, no player_tackles_plus_ast, no prophetx per-defender
+# composite. 669 board rows whose market side is now empty rather than thin.
+#
+# TWO NEW ALIAS GAPS FOR THE OPERATOR, both NHL, joining the three NFL
+# "longest" aliases that have been top of this list since 2026-09-02:
+#     player_saves -> player_total_saves   4 consensus books    52 rows
+#         one line in PARLAY_TO_ODDS_MARKET. "Goalie Saves" is already mapped
+#         to player_total_saves, which is ABSENT from all 251 markets, so the
+#         stat reads mapped and prices nothing.
+#     power play points                    2 consensus books    62 rows
+#         needs a NEW CANONICAL KEY as well as an alias -- the NFL "fg made"
+#         shape. There is no power-play key among the 47 in
+#         _CANONICAL_MARKETS.
+# Today's NFL figures for the standing three, from the full listing:
+# player_longest_reception 3,053 snaps / 5 consensus / 969 rows,
+# player_longest_rush 1,305 / 3 / 305, player_longest_completion 404 / 5 /
+# 200. 1,474 rows behind three one-line aliases.
+#
+# ONE SWAP DECLINED AND RECORDED. NHL "blocked shots" maps to
+# player_blocked_shots, underdog alone today, so it prices nothing; the new
+# canonical `player_blocks` in the same listing is the same event on two
+# consensus books. Not taken: 29 snapshots against 165, one day of evidence,
+# 8 board rows, and swapping a live mapping on one morning's listing is the
+# empty-slate mistake run backwards. Coverage does not move either way. See
+# NHL_MAP.
+#
+# SOCCER, TENNIS and CS2 were in today's packet and hold at 0 of 11 consensus
+# books, each with today's re-probe APPENDED rather than substituted. The
+# other twenty-three NO_BOOK_REFERENCE entries had no board rows today and
+# are NOT restamped.
+# ---------------------------------------------------------------------------
+
 # Keys are PrizePicks board league names. Leagues configured here activate
 # automatically the moment (a) the board has rows for them and (b) The Odds
 # API has upcoming events. NFL, NBA and NHL used to be described here as
@@ -2300,6 +2533,31 @@ LEAGUES: dict[str, dict] = {
 # RL, DOTA2, AFL, R6, BANANA BALL, HANDBALL and NHLP had no board rows today
 # and are NOT restamped, which is the same rule that kept EPL's 2026-09-06
 # date through three packets.
+#
+# 2026-09-29 applies it to THREE -- SOCCER, TENNIS and CS2, each with today's
+# re-probe APPENDED rather than substituted, all three still at 0 of 11 -- and
+# adds no entries, because there are none left to add. The 2026-09-28 note
+# that every non-period league on the board is in exactly one of the two piles
+# still holds: board_gaps() was run past gather()'s cap again today and the
+# leagues in neither pile are twelve whose names end in 1H, 1Q, 2H, 4Q, 1P or
+# SZN, which rule 7 settles and is_period_league() already skips, plus a
+# two-row league literally named "BAD".
+#
+# CS2 is the one that moved, and it moved sideways in a way worth the ink
+# because it is the third time this dict has had to distinguish a CHANGED
+# FACT from a changed verdict. Its player_shots_on_goal collision -- the NHL
+# key worn by a pick'em product, canonical enough to pass a namespace test --
+# has been labelled "Headshots on Maps 1+2" in every packet since 2026-09-08
+# and is labelled "Headshots on Map 1" today. Same trap, same book, different
+# period. A reader diffing the entry would see the label move and must not
+# read that as the league moving.
+#
+# EPL, LA LIGA, UFC, KBO, NPB, LOL, VAL, FIBA, DARTS, MLBLIVE, TT, PGA,
+# EUROGOLF, RL, DOTA2, AFL, R6, BANANA BALL, HANDBALL, NHLP, NASCAR, PRES and
+# BOXING had no board rows today and are NOT restamped -- twenty-three of the
+# twenty-six entries, which is the highest that count has ever been and is a
+# fact about the BOARD (a Monday in late September carries football, baseball
+# and not much else) rather than about this dict.
 NO_BOOK_REFERENCE: dict[str, str] = {
     # Re-probed 2026-09-04 across all six tennis keys; verdict unchanged and
     # the evidence is now sharper on two points the old reason glossed.
@@ -2516,7 +2774,27 @@ NO_BOOK_REFERENCE: dict[str, str] = {
               "player_shots_on_goal trap in another sport -- and "
               "table_tennis's 113 markets are bovada alone with the same "
               "Odd/Even player_points parity trap at 732; 0 of 11 consensus "
-              "books on any tennis player market",
+              "books on any tennis player market"
+              "; re-probed 2026-09-29 and unchanged -- tennis and "
+              "tennis_other carry 15 player markets each and the books are "
+              "sleeper, underdog and prizepicks throughout (games_won 3,874 "
+              "snapshots, games_played 3,675, 1st_set_games_won 3,358, "
+              "sets_won 2,054, tiebreakers_played 1,145, "
+              "1st_set_games_played 1,086, sets_played 1,038, aces 831, "
+              "breakpts_won 426), not one of them normalising; the one "
+              "canonical key is STILL underdog's player_points labelled "
+              "'Breakpoints Won' (273 snapshots), the wrong stat wearing "
+              "basketball's key on a circular product; tennis_atp's 9, "
+              "tennis_wta's 8 and tennis_utr's 1 are match-level moneyline, "
+              "spreads, totals and set handicaps on real books with no "
+              "player to join to; table_tennis's 118 markets are bovada and "
+              "betway_mz alone and its one normalising entry is the "
+              "player_points Odd/Even parity trap at 766, which rule 2 "
+              "rejects on shape whatever the book and which is a different "
+              "sport besides; of the board's 7 stats and 1,275 rows, 1st Set "
+              "Total Games (219) and 1st Set Total Games Won (58) are "
+              "set-level and would fail rule 7 even if a market existed; 0 "
+              "of 11 consensus books on any tennis player market",
     # Re-probed 2026-09-02: the old reason ("soccer_epl returns nothing") is out
     # of date -- soccer_epl now lists 256 markets including two-sided goals,
     # assists and shots on target. It is still unusable, for a different reason:
@@ -2796,7 +3074,23 @@ NO_BOOK_REFERENCE: dict[str, str] = {
               "soccer_usa_national_womens_soccer_league's 6 are game-level; "
               "17,163 board rows across 14 stats, the largest league on the "
               "board by a factor of two, and still 0 of 11 consensus books on "
-              "every player market",
+              "every player market"
+              "; re-probed 2026-09-29 and unchanged -- soccer_other is the "
+              "ONLY one of six candidate keys carrying a player market at "
+              "all (16 of its 25), and EVERY ONE OF THE SIXTEEN IS "
+              "PRIZEPICKS AND NOBODY ELSE, which is the board priced against "
+              "the board; four of them normalise (player_shots 988 "
+              "snapshots, player_goals 839, player_shots_on_target 826, "
+              "player_assists 366), so this is again THE MARKETS ARE THERE "
+              "AND NO CONSENSUS BOOK QUOTES THEM rather than the markets "
+              "being gone, the distinction drawn on 2026-09-23 and the one "
+              "no alias in parlayapi.py could ever fix; soccer_usa_mls is "
+              "back to 48 markets with ZERO player-prefixed entries on 12 "
+              "consensus books, soccer_epl has 7 game-level markets, "
+              "soccer_chile_cup 14 and the NWSL key 7, all pinnacle, and "
+              "soccer_egypt_cup returns 0; 7,383 board rows across 11 stats, "
+              "the largest league on the board, and 0 of 11 consensus books "
+              "on every player market",
     # LA LIGA, added 2026-09-19 and the day's one real finding. 2,786 board
     # rows, fifth largest league in the packet, and until today it was in
     # neither pile: absent from LEAGUES so nothing priced it, absent from here
@@ -3070,7 +3364,23 @@ NO_BOOK_REFERENCE: dict[str, str] = {
            "MAPS 1-2 Kills (139 rows), MAPS 1-2 Headshots (133), MAP 3 "
            "Headshots (39) and MAP 3 Kills (39) -- every one naming its own "
            "map, so rule 7 settles this league before the book question is "
-           "reached, and 0 of 11 consensus books settles it again after",
+           "reached, and 0 of 11 consensus books settles it again after"
+           "; re-probed 2026-09-29 and unchanged -- esports_cs2 lists 12 "
+           "markets, 9 of them player markets and every one sleeper, "
+           "underdog or prizepicks (player_kills_on_map_1 9,863 snapshots, "
+           "player_kills_on_maps_1_2 6,432, player_headshots_on_map_1 6,369, "
+           "player_headshots_on_maps_1_2 4,162, plus prizepicks' own four "
+           "board spellings at 6-27); the player_shots_on_goal collision has "
+           "MOVED FROM MAPS 1+2 TO MAP 1 -- underdog's 'Headshots on Map 1' "
+           "at 1,962 snapshots -- which changes the label and neither the "
+           "sport nor the verdict: it is still the NHL key worn by a pick'em "
+           "product and still a per-map prop; two tournament keys return 3 "
+           "pinnacle game lines each and three return 0; and the board's six "
+           "stats (MAPS 1-2 Kills 96 rows, MAPS 1-2 Headshots 91, MAP 1 "
+           "Kills 55, MAP 1 Headshots 43, MAP 3 Kills 30, MAP 3 Headshots "
+           "28) EVERY ONE NAMES ITS OWN MAP, so rule 7 settles this league "
+           "before the book question is reached for the ninth consecutive "
+           "packet, and 0 of 11 consensus books settles it again after",
     # RENAMED from "LoL" 2026-09-10. base_league() upper-cases the board name
     # before any lookup reaches this file (run/stream.py hit the identical bug
     # on 2026-09-07 and fixed it the same way -- see its comment on
