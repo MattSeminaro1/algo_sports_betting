@@ -162,10 +162,33 @@ def test_the_digest_picks_the_newest_report(tmp_path, monkeypatch):
 
 # -------------------------------------------------------------- run logging
 
-@pytest.mark.parametrize("job", ["analyst", "coverage_audit", "agent_daemon"])
+def _registered_agents() -> list[str]:
+    """Every agent name, FROM THE REGISTRY rather than a literal list.
+
+    A hand-written list is what let this regress: it said analyst,
+    coverage_audit, agent_daemon and passed for weeks while sre, writer,
+    streaming and pm were added to agents/registry.py and put on schedules.
+    Driving the parametrize off the registry means adding an agent and
+    forgetting runlog.JOB_KIND fails a test instead of silently filing the new
+    agent as a batch job.
+    """
+    from agents.registry import AGENTS
+
+    # agent_daemon is not in the registry -- it is the daemon that RUNS the
+    # registry -- but it logs runs under its own job name and needs the kind
+    # for the same reason, so it is named explicitly.
+    return sorted(set(AGENTS) | {"agent_daemon"})
+
+
+@pytest.mark.parametrize("job", _registered_agents())
 def test_every_agent_has_a_job_kind(job):
     """Without this a job falls through to the default and cannot be filtered
-    out of the batch view it does not belong in."""
+    out of the batch view it does not belong in.
+
+    Concretely: DEFAULT_KIND is "batch", and the Grafana pipeline dashboard
+    counts `kind = 'batch' AND age_h > 26` as stale jobs. An unlisted weekly
+    agent reports itself broken four days out of seven.
+    """
     from shared import runlog
 
     assert runlog.JOB_KIND.get(job) == "agent"

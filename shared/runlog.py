@@ -78,11 +78,24 @@ MAX_ERROR_CHARS = 400
 #            run" is meaningless because it never stops.
 #   service  a long-running process. Its failure is not listening on a port;
 #            see doctor.check_services.
+#   agent    an LLM run. Cadences vary from a weekly sweep to a 10-minute
+#            heartbeat, and cost -- not absence -- is the usual thing to watch,
+#            so it must NOT be judged by the batch freshness rule.
 #
 # Defined HERE rather than in the UI because Grafana and Datasette read SQLite
 # directly and cannot call Python. shared/views.py builds a CASE expression
 # from this dict, so the dashboards and the page classify jobs from one source
 # instead of two that drift.
+#
+# EVERY NAME IN agents.registry.AGENTS MUST APPEAR HERE, and the omission is
+# silent: DEFAULT_KIND is "batch", so an agent left out is filed as a batch job
+# and then judged by the batch rule. That is not theoretical -- when the other
+# four agents went on a schedule (412ed66) only `analyst` and `coverage_audit`
+# were listed, so the weekly `writer` sat at 61h and counted itself into the
+# "batch job stale > 26h" stat on the Grafana pipeline dashboard, which reads
+# `WHERE kind = 'batch' AND age_h > 26`. A weekly agent is not a late batch.
+# tests/test_agent_visibility.py::test_every_agent_has_a_job_kind drives its
+# parametrize off the registry so the next agent added cannot repeat it.
 JOB_KIND = {
     "sync_games": "batch", "settle_outcomes": "batch",
     "snapshot_lines": "batch", "compact_events": "batch",
@@ -91,6 +104,7 @@ JOB_KIND = {
     "sample_metrics": "batch", "merge_teams": "batch",
     "settle_espn": "batch", "push_compare": "batch",
     "analyst": "agent", "agent_daemon": "agent",
+    "sre": "agent", "writer": "agent", "streaming": "agent", "pm": "agent",
     "stream": "stream", "collect": "stream",
 }
 
