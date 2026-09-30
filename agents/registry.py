@@ -199,10 +199,19 @@ STREAMING = Agent(
     role="Gets every PrizePicks board row matched to something to price it against",
     profile="write",
     schedule="daily 06:30",
+    context=("inbox",),
     writes=("shared/feeds/**", "shared/identity*.py", "shared/boardstore.py",
             "batch_pickem/league_markets.py", "batch_pickem/parse.py",
             "run/sync_games.py", "run/coverage_audit.py", "run/stream*.py",
-            "phx/board_live/lib/board_live/streaming/**", "tests/**"),
+            "phx/board_live/lib/board_live/streaming/**",
+            # MATCHING IS COVERAGE, NOT PRICING. matcher.ex and market_map.ex
+            # decide WHETHER a board row finds a book quote at all, which is
+            # exactly this agent's remit; recommendations/** -- what a matched
+            # row is then worth -- stays fenced in agents/fence.py. The split
+            # was found the hard way: subscribing a new sport requires fixing
+            # the period guard at matcher.ex:239 in the same change, and without
+            # this the agent could add the sport and not the guard.
+            "phx/board_live/lib/board_live/matching/**", "tests/**"),
     goal="""
 THE GOAL: every row visible on the PrizePicks board has something to compare
 it against. A row nobody can price is a row the recommender cannot see.

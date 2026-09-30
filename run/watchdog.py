@@ -686,6 +686,7 @@ def dispatch_sre(findings: list[dict], dry_run: bool = False) -> dict | None:
 
     payload = {
         "written_at": datetime.datetime.now().isoformat(timespec="seconds"),
+        "source": "the watchdog",
         "host": socket.gethostname(),
         "findings": [{"issue": f["issue"], "title": f["title"],
                       "body": f.get("body", "")} for f in actionable],

@@ -101,7 +101,12 @@ def _inbox_text(agent: Agent, consume: bool = True) -> str:
     except (OSError, ValueError) as e:
         return f"\n=== inbox unreadable ({type(e).__name__}: {e}) ==="
 
-    lines = [f"\n=== WHAT THE WATCHDOG FOUND at {doc.get('written_at')} ===",
+    # The source is named rather than assumed. It read "WHAT THE WATCHDOG
+    # FOUND" unconditionally, which is true for run/watchdog.py and a lie for a
+    # task a human queued -- and an agent told the wrong thing about where its
+    # instructions came from will weigh them wrongly.
+    src = doc.get("source") or "the watchdog"
+    lines = [f"\n=== DISPATCHED BY {src.upper()} at {doc.get('written_at')} ===",
              "These are the findings you were dispatched for. Work these "
              "first; the standing task above is context."]
     for f in doc.get("findings", []):
