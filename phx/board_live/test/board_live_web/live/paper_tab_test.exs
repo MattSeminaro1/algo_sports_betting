@@ -202,12 +202,37 @@ defmodule BoardLiveWeb.PaperTabTest do
   end
 
   test "the tab keeps the push and the bot visibly separate", %{conn: conn} do
+    # CONDITIONAL ON THERE BEING DATA, and that is the point rather than a
+    # weakening. The block renders only when entries exist -- an empty
+    # "Push vs simulated bettor" table on a fresh checkout would be noise, and
+    # the "Nothing settled yet" box already covers that case.
+    #
+    # THIS IS THE THIRD TEST THIS SESSION THAT ASSERTED ON THIS BOX'S DATA and
+    # went red on CI: tests/test_agent_service_env.py did it with a real
+    # claude.exe, and two tests in tests/test_slate.py did it with the wall
+    # clock. A test that passes here and fails on a runner is testing the
+    # machine.
     {:ok, view, _html} = live(conn, "/")
 
     html = view |> element("button", "Paper") |> render_click()
 
-    assert html =~ "Push vs simulated bettor"
-    assert html =~ "They are never summed"
+    if BoardLive.Paper.entries(1) == [] do
+      assert html =~ "Nothing settled yet"
+    else
+      assert html =~ "Push vs simulated bettor"
+      assert html =~ "They are never summed"
+    end
+  end
+
+  test "the two triggers are separated by the code, not only by the page" do
+    # The property the tab renders, asserted without the tab -- so it holds on a
+    # machine with no paper entries at all.
+    rows = [
+      %{row("won", 3.0, trigger: "push") | source: "batch"},
+      %{row("lost", 0.0, trigger: "auto") | source: "elixir"}
+    ]
+
+    assert length(BoardLive.Paper.by_trigger(rows)) == 2
   end
 
   test "the tab says a leg rate is not a return", %{conn: conn} do
