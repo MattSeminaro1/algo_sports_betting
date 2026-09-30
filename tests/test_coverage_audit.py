@@ -97,3 +97,63 @@ class TestThePromptCarriesItsGuards:
 
     def test_it_requires_a_summary_for_the_operator(self):
         assert "coverage_summary.txt" in PROMPT
+
+
+class TestACliFailureIsNotASilentSuccess:
+    """`ok` from `decide()` was assigned and never read.
+
+    A timeout, a session limit or a missing CLI all leave the working tree
+    clean, so the job fell through to the "no change made" branch -- notified
+    the operator as though the agent had looked and found nothing to map, and
+    recorded `ok` in the run log. v_job_health is the only surface anybody
+    reads for this job, and it would have shown a healthy daily audit.
+
+    Same defect, same day, in agents/runner.py::_run_writer; see
+    tests/test_agent_runner.py for that half.
+    """
+
+    def _args(self):
+        return type("A", (), {"dry_run": False, "no_apply": False})()
+
+    def _stub(self, monkeypatch, tmp_path, ok):
+        from run import coverage_audit as ca
+
+        # ROOT too: _main prints EVIDENCE.relative_to(ROOT).
+        monkeypatch.setattr(ca, "ROOT", tmp_path)
+        monkeypatch.setattr(ca, "EVIDENCE", tmp_path / "data" / "evidence.json")
+        monkeypatch.setattr(ca, "gather", lambda: {
+            "board_total_rows": 100, "board_mapped_rows": 44, "leagues": []})
+        monkeypatch.setattr(ca, "git", lambda *a, **k: type(
+            "R", (), {"stdout": "" if a[0] == "status" else "abc1234"})())
+        monkeypatch.setattr(ca, "decide", lambda: (ok, "claude timed out"))
+        monkeypatch.setattr(ca, "_notify_none", lambda said: None)
+        return ca
+
+    def test_a_failed_decision_marks_the_run_failed(self, monkeypatch, tmp_path):
+        ca = self._stub(monkeypatch, tmp_path, ok=False)
+        rec = _Rec()
+        ca._main(self._args(), rec)
+        assert rec.failed and "timed out" in rec.failed
+
+    def test_a_clean_tree_after_a_SUCCESSFUL_call_is_still_ok(
+            self, monkeypatch, tmp_path):
+        """"I looked and nothing needed mapping" is the ordinary outcome and
+        must stay green -- the distinction the missing check erased."""
+        ca = self._stub(monkeypatch, tmp_path, ok=True)
+        rec = _Rec()
+        ca._main(self._args(), rec)
+        assert rec.failed is None
+
+
+class _Rec:
+    """Stand-in for a runlog Run."""
+
+    def __init__(self):
+        self.metrics = {}
+        self.failed = None
+
+    def update(self, **kw):
+        self.metrics.update(kw)
+
+    def fail(self, error):
+        self.failed = error

@@ -141,6 +141,7 @@ class Run:
         self.run_id: int | None = None
         self.started = time.time()
         self._metrics: dict = {}
+        self._failure: str | None = None
 
     def metric(self, key: str, value) -> None:
         """Record a number worth trending. Called freely; nothing is written
@@ -149,6 +150,24 @@ class Run:
 
     def update(self, **kw) -> None:
         self._metrics.update(kw)
+
+    def fail(self, error: str) -> None:
+        """Record this run as failed WITHOUT raising.
+
+        For work that reports its failure by RETURN VALUE instead of by
+        exception. `agents.claude_cli.ask_privileged` is the reason this
+        exists: it returns `(False, why)` for a timeout, a rate limit, a
+        max-turns stop and a missing CLI, deliberately, because its callers
+        each hold their own recovery. `track` marks a run failed only on an
+        exception, so every one of those outcomes was recorded `ok`.
+
+        Measured: run 1206, sre, 2026-09-28 16:37:39 -- 0.1s, cost_usd null,
+        status `ok`, and the report it wrote was one line, "claude CLI not
+        found". v_job_health showed sre 2 runs / 0 failures that day. The
+        analyst is the only agent whose failures ever appeared there, and the
+        only reason is that the read-only `ask` raises where this one returns.
+        """
+        self._failure = (error or "").strip() or "failed"
 
     # -- lifecycle, all failure-swallowing on purpose --
 
@@ -205,6 +224,9 @@ class track:
     An exception is recorded as failed and then RE-RAISED. Swallowing it would
     make the run log a place where errors go to be hidden, which is the
     opposite of the point.
+
+    A job that finished normally but knows it failed calls `run.fail(why)` --
+    see `Run.fail` for the agent runs that were recorded `ok` without it.
     """
 
     def __init__(self, job: str):
@@ -216,7 +238,8 @@ class track:
 
     def __exit__(self, exc_type, exc, tb) -> bool:
         if exc_type is None:
-            self.run._finish(OK, None)
+            self.run._finish(*((FAILED, self.run._failure)
+                               if self.run._failure else (OK, None)))
         else:
             # Last line first: "ScrapeError: HTTP 403 for ..." is the headline,
             # not the runpy frame at the top of the stack.

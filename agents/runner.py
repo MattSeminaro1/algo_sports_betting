@@ -269,6 +269,17 @@ def _run_writer(agent: Agent, rec) -> dict:
     ok_call, said = claude_cli.ask_privileged(
         prompt, trace_name=agent.name, timeout=25 * 60)
     rec.update(profile="write", cost_usd=claude_cli.LAST_COST.get(agent.name))
+    # ok_call WENT INTO THE RETURNED DICT AND NEVER INTO THE RUN LOG, so the
+    # one surface anybody reads said the run was fine. The sre run at
+    # 2026-09-28 16:37 got "claude CLI not found", wrote that single line as
+    # its report, and v_job_health recorded 0.1s / ok. A 25-minute timeout or
+    # a session limit lands in exactly the same place, having spent the quota.
+    #
+    # NOT an early return. A run that timed out may still have left work in
+    # the tree, and that work must go through the scope and test gates below
+    # rather than be abandoned there unexamined.
+    if not ok_call:
+        rec.fail(said)
     print(said)
 
     # THE UNION OF BOTH WAYS AN AGENT CAN CHANGE THIS REPO: files left in the

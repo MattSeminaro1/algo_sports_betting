@@ -119,10 +119,31 @@ def test_no_change_is_a_success_not_a_failure(monkeypatch):
                         lambda *a, **k: (True, "nothing needed doing"))
     monkeypatch.setattr("agents.fence.changed_paths", lambda: [])
 
-    r = runner._run_writer(_writer_agent(), _Rec())
+    rec = _Rec()
+    r = runner._run_writer(_writer_agent(), rec)
 
     assert r["ok"] is True
     assert r["changed"] == []
+    assert rec.failed is None
+
+
+def test_a_cli_that_never_ran_is_recorded_as_a_failure(monkeypatch):
+    """"claude CLI not found" and "timed out after 25 min" both arrive as a
+    RETURN VALUE, not an exception, so runlog.track sees a clean exit and
+    records `ok` unless the runner tells it otherwise. That is how the sre run
+    at 2026-09-28 16:37 sat in v_job_health as a healthy 0.1s sweep whose
+    entire report was one line saying the CLI was missing."""
+    monkeypatch.setattr("agents.fence.git",
+                        lambda *a, **k: type("R", (), {"stdout": ""})())
+    monkeypatch.setattr("agents.claude_cli.ask_privileged",
+                        lambda *a, **k: (False, "claude CLI not found."))
+    monkeypatch.setattr("agents.fence.changed_paths", lambda: [])
+
+    rec = _Rec()
+    r = runner._run_writer(_writer_agent(), rec)
+
+    assert r["ok"] is False
+    assert rec.failed and "claude CLI not found" in rec.failed
 
 
 def test_an_in_scope_passing_patch_is_committed(monkeypatch):
@@ -215,6 +236,10 @@ class _Rec:
 
     def __init__(self):
         self.metrics = {}
+        self.failed = None
 
     def update(self, **kw):
         self.metrics.update(kw)
+
+    def fail(self, error):
+        self.failed = error

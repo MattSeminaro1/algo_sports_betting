@@ -147,6 +147,17 @@ about.
 **It never breaks the job it measures.** Every write is wrapped; a locked
 database degrades this to silence rather than taking down the scrape.
 
+**An exception is not the only way to fail.** `track` marks a run failed when
+the block raises; a job that knows it failed but exits normally must say so with
+`run.fail(why)`. The agents are why: `agents.claude_cli.ask_privileged` returns
+`(False, why)` — for a timeout, a rate limit, a max-turns stop or a missing CLI
+— rather than raising, because each caller carries its own recovery. Until
+2026-09-30 both callers dropped that value, so the `sre` run on 2026-09-28 that
+got "claude CLI not found" and produced a one-line report was recorded `ok` in
+`v_job_health`. The read-only `analyst` was the only agent whose failures ever
+appeared there, purely because the sandboxed `ask` raises where this one
+returns.
+
 Metrics were chosen for what fails silently:
 
 | job | metric | why |

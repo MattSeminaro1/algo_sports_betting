@@ -393,6 +393,14 @@ def _main(args, rec=None) -> None:
 
     print("\nasking Claude to decide the mappings…")
     ok, said = decide()
+    # THE SAME DROPPED RETURN VALUE AS agents/runner.py::_run_writer, in the
+    # other caller of ask_privileged -- fixing one and not the other is the
+    # recurring shape of bugs here (see run/taskcodes.py). `ok` was assigned
+    # and never read: a timeout or a session limit leaves the tree clean, so
+    # this fell through to "no change made", notified as though the agent had
+    # looked and found nothing, and recorded `ok`.
+    if not ok and rec:
+        rec.fail(said)
     if not git("status", "--porcelain").stdout.strip():
         print("no change made.")
         _notify_none(said)

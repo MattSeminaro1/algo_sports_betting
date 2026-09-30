@@ -60,6 +60,34 @@ class TestTrack:
             pass
         assert runlog.last("demo")["host"]
 
+    def test_a_job_that_returns_its_failure_is_recorded_failed(self):
+        """Not every failure arrives as an exception. ask_privileged returns
+        (False, why) on a timeout, a rate limit or a missing CLI, so without
+        this the sre run that produced nothing on 2026-09-28 was recorded ok.
+        """
+        with runlog.track("demo") as run:
+            run.fail("claude CLI not found. Install it, or put it on PATH.")
+        r = runlog.last("demo")
+        assert r["status"] == runlog.FAILED
+        assert "claude CLI not found" in r["error"]
+
+    def test_a_returned_failure_still_keeps_the_metrics(self):
+        """The cost and the profile of a failed run are the interesting ones --
+        a 25-minute timeout spent the quota and has nothing to show."""
+        with runlog.track("demo") as run:
+            run.update(profile="write", cost_usd=None)
+            run.fail("claude timed out after 25 min")
+        r = runlog.last("demo")
+        assert r["status"] == runlog.FAILED
+        assert json.loads(r["metrics"])["profile"] == "write"
+
+    def test_a_blank_reason_is_still_a_failure(self):
+        """A caller passing the CLI's empty stdout must not silently pass for
+        success, which `error or None` would have done."""
+        with runlog.track("demo") as run:
+            run.fail("")
+        assert runlog.last("demo")["status"] == runlog.FAILED
+
 
 class TestOrphans:
     def test_the_start_row_exists_before_the_job_finishes(self):
