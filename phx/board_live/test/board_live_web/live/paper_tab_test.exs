@@ -107,6 +107,33 @@ defmodule BoardLiveWeb.PaperTabTest do
     assert Enum.map(BoardLive.Paper.by_section(rows), & &1.section) == ["promo"]
   end
 
+  test "batch and elixir are compared as recommenders, not merged" do
+    rows = [
+      %{row("won", 3.0) | source: "batch"},
+      %{row("lost", 0.0) | source: "elixir"},
+      %{row("ungradeable", nil, graded: 0) | source: "elixir"}
+    ]
+
+    by = BoardLive.Paper.by_source(rows)
+    batch = Enum.find(by, &(&1.source == "batch"))
+    elixir = Enum.find(by, &(&1.source == "elixir"))
+
+    assert_in_delta batch.roi, 2.0, 0.0001
+    assert_in_delta elixir.roi, -1.0, 0.0001
+    # The elixir ungradeable entry is visible but did not reach the return.
+    assert elixir.recorded == 2 and elixir.settled == 1
+    assert_in_delta elixir.gradeable_pct, 50.0, 0.001
+  end
+
+  test "a recommender with nothing settled has no return rather than zero" do
+    rows = [%{row("ungradeable", nil, graded: 0) | source: "elixir"}]
+
+    elixir = hd(BoardLive.Paper.by_source(rows))
+
+    assert elixir.roi == nil
+    assert elixir.gradeable_pct == 0.0
+  end
+
   test "the equity curve accumulates settled entries in slate order" do
     rows = [
       row("won", 3.0, slate: "2026-09-02", id: 2),
@@ -133,6 +160,7 @@ defmodule BoardLiveWeb.PaperTabTest do
     html = view |> element("button", "Paper") |> render_click()
 
     assert html =~ "Paper record" or html =~ "Nothing settled yet"
+    assert html =~ "By recommender"
     assert html =~ "By section"
   end
 
@@ -160,6 +188,19 @@ defmodule BoardLiveWeb.PaperTabTest do
     # the joined phrase tests the source formatting rather than the page.
     assert html =~ "these are units, not"
     assert html =~ "The real ledger is the Performance tab"
+  end
+
+  test "the tab says the two recommenders are not two rankings of one board",
+       %{conn: conn} do
+    # They routinely recommend different LEAGUES -- Elixir prices off live quotes
+    # for the sports it streams, batch off a daily match across all of them -- so
+    # reading the two ROIs as a like-for-like contest would be wrong.
+    {:ok, view, _html} = live(conn, "/")
+
+    html = view |> element("button", "Paper") |> render_click()
+
+    assert html =~ "not two rankings of one board"
+    assert html =~ "6.0x against 5.5x"
   end
 
   test "the tab says suppression can only turn a section off", %{conn: conn} do

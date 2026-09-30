@@ -266,6 +266,37 @@ def pnl(source: str | None = None, section: str | None = None,
     }
 
 
+def by_source(days: float = 365.0) -> list[dict]:
+    """batch vs elixir, in money.
+
+    THE COMPARISON push_comparisons AND run/shadow.py CANNOT MAKE. The first
+    records that the two disagreed and never says who was right; the second
+    answers in LEGS, which does not convert to a return. They also differ
+    structurally rather than by a ranking tweak -- Elixir prices off live book
+    quotes for the sports it streams, batch off a once-daily match across every
+    league -- so on 2026-09-30 Elixir offered three NHL/WNBA entries and batch
+    three MLB postseason ones. A leg comparison of those is mostly a comparison
+    of which leagues each could see; an entry comparison is a comparison of
+    whether either made money.
+
+    They also quote different multipliers for the same size: batch reads 6.0x
+    from POWER_MULT, Elixir 5.5x. Each entry carries the breakeven it was
+    actually shown, so the returns are on each recommender's own terms.
+    """
+    out = []
+    for r in db.connect().execute(
+            "SELECT source, COUNT(*) AS total, "
+            "SUM(status IN ('won','lost','void')) AS settled "
+            "FROM paper_entries GROUP BY source"):
+        d = pnl(source=r["source"], days=days)
+        d["source"] = r["source"]
+        d["recorded"] = r["total"]
+        d["gradeable_pct"] = (round(100.0 * (r["settled"] or 0) / r["total"], 1)
+                              if r["total"] else 0.0)
+        out.append(d)
+    return sorted(out, key=lambda d: (d.get("roi") is None, d.get("roi") or 0))
+
+
 def by_section(days: float = 365.0) -> list[dict]:
     """ROI per section, with how much of each section can be graded at all.
 

@@ -21,6 +21,7 @@ defmodule BoardLiveWeb.PaperPanel do
   use BoardLiveWeb, :html
 
   attr :summary, :map, required: true
+  attr :sources, :list, default: []
   attr :sections, :list, required: true
   attr :entries, :list, required: true
   attr :curve, :list, default: []
@@ -100,6 +101,62 @@ defmodule BoardLiveWeb.PaperPanel do
           </p>
         </div>
       </div>
+
+      <%!-- BATCH vs ELIXIR, above the section split. It is the comparison the
+            other two tools cannot make: push_comparisons says they disagreed and
+            never who was right, and run/shadow.py answers in legs, which does
+            not convert to a return. --%>
+      <h3 class="text-sm font-medium mb-2">By recommender</h3>
+      <div class="overflow-x-auto mb-4">
+        <table class="w-full text-xs">
+          <thead class="text-gray-500 border-b">
+            <tr>
+              <th class="text-left py-1 pr-3">recommender</th>
+              <th class="text-right py-1 pr-3">recorded</th>
+              <th class="text-right py-1 pr-3">settled</th>
+              <th class="text-right py-1 pr-3">grade%</th>
+              <th class="text-right py-1 pr-3">W</th>
+              <th class="text-right py-1 pr-3">L</th>
+              <th class="text-right py-1">ROI</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr :for={d <- @sources} class="border-b last:border-0">
+              <td class="py-1 pr-3 font-mono">{d.source}</td>
+              <td class="py-1 pr-3 text-right tabular-nums">{d.recorded}</td>
+              <td class="py-1 pr-3 text-right tabular-nums">{d.settled}</td>
+              <td class={[
+                "py-1 pr-3 text-right tabular-nums",
+                if(d.gradeable_pct == 0.0, do: "text-amber-700 font-medium")
+              ]}>
+                {round(d.gradeable_pct)}%
+              </td>
+              <td class="py-1 pr-3 text-right tabular-nums text-green-700">{d.won}</td>
+              <td class="py-1 pr-3 text-right tabular-nums text-red-700">{d.lost}</td>
+              <td class={[
+                "py-1 text-right tabular-nums font-medium",
+                cond do
+                  d.roi == nil -> "text-gray-400"
+                  d.roi > 0 -> "text-green-700"
+                  true -> "text-red-700"
+                end
+              ]}>
+                {pct(d.roi)}
+              </td>
+            </tr>
+            <tr :if={@sources == []}>
+              <td colspan="7" class="py-2 text-gray-500">nothing recorded yet</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="text-xs text-gray-500 mb-4">
+        They are not two rankings of one board: Elixir prices off live book quotes
+        for the sports it streams, batch off a once-daily match across every
+        league — so they routinely recommend different leagues entirely. They also
+        quote different multipliers for the same size (6.0x against 5.5x), and
+        each entry is scored against the breakeven it was actually shown.
+      </p>
 
       <h3 class="text-sm font-medium mb-2">By section</h3>
       <div class="overflow-x-auto mb-4">

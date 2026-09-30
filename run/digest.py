@@ -251,6 +251,13 @@ def build(days: float = 1.0) -> tuple[str, str]:
         # HOW MUCH OF THE BOARD THIS CAN SEE AT ALL, because the sections it
         # cannot grade are the ones with the biggest claimed EVs -- a promo entry
         # bets a flash line no book offers, so graded_legs has no counterpart.
+        # BOTH RECOMMENDERS, so the morning push carries the comparison rather
+        # than one number that silently belongs to whichever source happens to
+        # have settled entries.
+        for d in paperstore.by_source(days=60.0):
+            roi = (f"{d['roi']:+.1%}" if d.get("roi") is not None
+                   else f"nothing settled of {d.get('recorded', 0)}")
+            L.append(f"         {d['source']:<7} {roi}")
         blind = [d for d in paperstore.by_section(days=60.0)
                  if d.get("gradeable_pct", 0) == 0 and d.get("recorded", 0)]
         if blind:

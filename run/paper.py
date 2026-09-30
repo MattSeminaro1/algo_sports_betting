@@ -96,6 +96,95 @@ def record_today(report_path=None) -> dict:
             "report": Path(report_path).name}
 
 
+def record_elixir(body: str | None = None, slate: str | None = None) -> dict:
+    """Record what the Elixir recommender would have placed.
+
+    WHY THIS IS WORTH HAVING SEPARATELY. run/compare_push.py already records that
+    the two disagreed; it never says which was right, and run/shadow.py answers
+    that in LEGS. Paper-trading both sources answers it in money, which is the
+    only comparison that decides anything -- and they differ structurally rather
+    than by a ranking tweak: Elixir prices off live book quotes for the sports it
+    streams, batch prices off a once-daily match across every league. On
+    2026-09-30 the Elixir shortlist was three NHL/WNBA entries and the batch
+    report was three MLB postseason ones. A leg-level comparison of those is
+    mostly a comparison of which leagues each could see.
+
+    THE OFFLINE PREVIEW, not the live node, and for compare_push's reason:
+    asking the running service compares against what is DEPLOYED, which can be
+    several commits behind, so a diff keeps re-measuring code already fixed. The
+    offline path runs the current tree against the same board.
+    """
+    import subprocess
+    from pathlib import Path
+
+    from run.compare_push import BOARD_LIVE_DIR, parse_legs
+
+    slate = slate or paperstore.today()
+    if body is None:
+        r = subprocess.run(
+            ["cmd", "/c", "mix", "board_live.shortlist_preview"],
+            cwd=str(BOARD_LIVE_DIR), capture_output=True, text=True,
+            encoding="utf-8", errors="replace")
+        out = r.stdout or ""
+        if "TITLE:" not in out:
+            return {"recorded": 0, "found": 0, "slate": slate,
+                    "why": "offline preview failed; is the Elixir tree built?"}
+        body = out
+    plays = _parse_elixir_plays(body, parse_legs)
+    n = paperstore.record(slate, "elixir", plays)
+    return {"recorded": n, "found": len(plays), "slate": slate,
+            "report": "shortlist_preview"}
+
+
+def _parse_elixir_plays(body: str, parse_legs) -> list[dict]:
+    """The numbered entries in an Elixir push.
+
+        #1  [LOW]  19.0% EV  |  3-leg  |  need 5.5x+   [locks in 22h28m]
+          - Ryan Nugent-Hopkins Over 0.5 Points  (LOW, 1 book, confirm active)
+
+    SECTION IS NOT IN THE TEXT, so every Elixir entry is recorded under
+    "shortlist". Inventing a finer split from the leg mix would be a guess, and a
+    section that means something different per source would make the by-section
+    table incomparable -- the one place these numbers are meant to be read side
+    by side.
+
+    ENTRIES UNDER BREAKEVEN ARE RECORDED TOO. The push shows the best available
+    even when nothing clears, tagging them [UNDER BREAKEVEN], and dropping those
+    would keep only the entries the model felt good about -- a flattering
+    denominator. What was shown is what gets scored.
+    """
+    import re
+
+    head = re.compile(
+        r"^#(?P<n>\d+)\s+\[(?P<conf>HIGH|MED|LOW)\]\s+"
+        r"(?P<ev>-?[\d.]+)%\s*EV\s*\|\s*(?P<legs>\d+)-leg\s*\|\s*"
+        r"need\s+(?P<be>[\d.]+)x")
+    out, cur = [], None
+    for raw in (body or "").splitlines():
+        m = head.match(raw.strip())
+        if m:
+            if cur:
+                out.append(cur)
+            cur = {"confidence": m.group("conf"),
+                   "ev": float(m.group("ev")) / 100.0,
+                   "section": "shortlist",
+                   "breakeven": float(m.group("be")),
+                   "legs": [], "_body": []}
+            continue
+        # BEST SINGLE LEG is explicitly "not placeable alone" in the push, so it
+        # must not be swept into the entry above it as a fourth leg.
+        if raw.strip().startswith("BEST SINGLE LEG"):
+            break
+        if cur is not None and raw.lstrip().startswith("- "):
+            cur["_body"].append(raw)
+    if cur:
+        out.append(cur)
+
+    for p in out:
+        p["legs"] = parse_legs("\n".join(p.pop("_body")), "elixir")
+    return [p for p in out if p["legs"]]
+
+
 def _parse_top_plays(body: str, parse_legs) -> list[dict]:
     """The TOP PLAYS block, one dict per entry.
 
@@ -144,7 +233,10 @@ def _parse_top_plays(body: str, parse_legs) -> list[dict]:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--record", action="store_true",
-                    help="read the latest report and record its TOP PLAYS")
+                    help="record BOTH recommenders: the batch report's TOP "
+                         "PLAYS and the Elixir shortlist")
+    ap.add_argument("--source", choices=("batch", "elixir", "both"),
+                    default="both", help="which recommender to record")
     ap.add_argument("--settle", action="store_true",
                     help="grade every pending entry that can be graded")
     ap.add_argument("--slate", help="one slate date, for --settle")
@@ -154,10 +246,21 @@ def main() -> int:
     a = ap.parse_args()
 
     if a.record:
-        r = record_today()
-        print(f"{r['report'] if 'report' in r else '?'}: found "
-              f"{r.get('found', 0)} play(s), recorded {r['recorded']} new")
-        return 0
+        # BOTH BY DEFAULT. Recording only one would make the by-source table look
+        # like a comparison while being a measurement of one thing.
+        ok = True
+        if a.source in ("batch", "both"):
+            r = record_today()
+            print(f"batch  {r.get('report', '?')}: found {r.get('found', 0)} "
+                  f"play(s), recorded {r['recorded']} new"
+                  + (f"  [{r['why']}]" if r.get("why") else ""))
+            ok = ok and not r.get("why")
+        if a.source in ("elixir", "both"):
+            r = record_elixir()
+            print(f"elixir {r.get('report', '?')}: found {r.get('found', 0)} "
+                  f"play(s), recorded {r['recorded']} new"
+                  + (f"  [{r['why']}]" if r.get("why") else ""))
+        return 0 if ok else 0
 
     if a.settle:
         slates = ([a.slate] if a.slate else

@@ -85,6 +85,40 @@ defmodule BoardLive.Paper do
   end
 
   @doc """
+  batch vs elixir, in money.
+
+  THE COMPARISON THE OTHER TWO CANNOT MAKE. `push_comparisons` records that the
+  two recommenders disagreed and never says who was right; `run/shadow.py`
+  answers in LEGS, which does not convert to a return. They also differ
+  structurally rather than by a ranking tweak -- Elixir prices off live book
+  quotes for the sports it streams, batch off a once-daily match across every
+  league -- and they quote different multipliers for the same entry size (6.0x
+  against 5.5x). Each entry carries the breakeven it was actually shown, so the
+  returns are on each recommender's own terms.
+  """
+  def by_source(rows) do
+    rows
+    |> Enum.group_by(& &1.source)
+    |> Enum.map(fn {source, group} ->
+      s = summary(group)
+
+      %{
+        source: source,
+        recorded: s.recorded,
+        settled: s.settled,
+        won: s.won,
+        lost: s.lost,
+        pending: s.pending,
+        ungradeable: s.ungradeable,
+        roi: s.roi,
+        gradeable_pct:
+          if(s.recorded > 0, do: 100.0 * s.settled / s.recorded, else: 0.0)
+      }
+    end)
+    |> Enum.sort_by(&{is_nil(&1.roi), &1.roi || 0.0})
+  end
+
+  @doc """
   Per section: how much was recorded, how much could be settled AT ALL, and the
   return on what could.
 
