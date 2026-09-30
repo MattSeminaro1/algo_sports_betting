@@ -41,19 +41,51 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 GIT = ROOT / ".tools" / "mingit" / "cmd" / "git.exe"
 
-# NO AGENT MAY TOUCH THESE, whatever its own scope allows. Every one of them
-# decides what a bet is WORTH, and every one has already been wrong in a way
-# that looked like an improvement:
+# NO AGENT MAY TOUCH THESE, whatever its own scope allows.
+#
+# THE PRICING FILES ARE NO LONGER ON THIS LIST. They were, and the repo owner
+# removed the boundary deliberately on 2026-09-29 after it had blocked two
+# requested changes. What remains is a narrower and different claim: these are
+# not judgment, they are things an edit cannot be UNDONE from.
+#
+#   config.local.json   live API keys and the ntfy command secret. An agent that
+#                       can edit it can commit it, and a key in a pushed commit
+#                       is a key to rotate, not a diff to revert.
+#   data/board.db       the archive. 137,728 graded legs that money cannot
+#                       recreate -- there is no rerun that brings back a season.
+#   .github/workflows/* the test gate itself. An agent that can edit CI can
+#                       switch off the thing that proves its own patch works,
+#                       which makes every other rail here decorative.
+#
+# None of those is a pricing decision and none is what was asked to go.
+DENY_ALWAYS = (
+    "config.local.json",
+    "data/board.db",
+    ".github/workflows/*",
+)
+
+# THE OLD DENY LIST, KEPT AS A WATCH LIST. Every file here decides what a bet is
+# WORTH, and every one has already been wrong in a way that looked like an
+# improvement:
 #
 #   payouts.py        quoted 3-picks at 6.0x while the app paid 5.5x, so every
 #                     EV in the system was overstated
 #   devig.py          the ranking rule maximised edge by selecting the
 #                     worst-quality book
-#   correlations.py   pair lifts looked strong and replicated at r=0.027
+#   correlations.py   pair lifts looked strong and replicated at r = 0.027
+#   corr_providers.py WNBA teammate lift read 1.66x; pooled it is 0.998x, and
+#                     the code was SELECTING the maximum of a noise distribution
 #   tier_prob.ex      the goblin/demon split that decides what gets bet
 #
-# A test suite cannot catch any of that. A human reading the diff can.
-DENY_ALWAYS = (
+# A TEST SUITE CANNOT CATCH ANY OF THAT, which is exactly why the boundary
+# existed and exactly what changes now that it is gone: for these files the
+# green suite is not evidence. So the replacement is not a gate, it is a
+# SIGNAL -- agents/runner.py pushes the commit id and the file list to the
+# operator's phone the moment such a patch lands, because the only working check
+# on a pricing change is a human reading the diff, and that only happens if they
+# are told there is one. Same reasoning as run/coverage_audit.py putting its sha
+# in a notification rather than relying on anyone checking git log.
+PRICING_PATHS = (
     "batch_pickem/payouts.py",
     "batch_pickem/corr_bets.py",
     "batch_pickem/corr_providers.py",
@@ -61,18 +93,13 @@ DENY_ALWAYS = (
     "shared/correlations.py",
     "shared/boardedge.py",
     "shared/alerts.py",
-    "phx/board_live/lib/board_live/recommendations/payouts.ex",
-    "phx/board_live/lib/board_live/recommendations/tier_prob.ex",
-    "phx/board_live/lib/board_live/recommendations/consensus.ex",
-    "phx/board_live/lib/board_live/recommendations/correlation.ex",
-    "phx/board_live/lib/board_live/recommendations/correlations.ex",
-    "phx/board_live/lib/board_live/recommendations/parlay_builder.ex",
-    # Secrets and the archive itself. Neither is code and neither is
-    # recoverable from a bad edit.
-    "config.local.json",
-    "data/board.db",
-    ".github/workflows/*",
+    "phx/board_live/lib/board_live/recommendations/*.ex",
 )
+
+
+def pricing_touched(paths) -> list[str]:
+    """Which of these change what a bet is worth. See PRICING_PATHS."""
+    return [p for p in paths if _matches(p, PRICING_PATHS)]
 
 
 def git(*args: str, timeout: int = 300) -> subprocess.CompletedProcess:

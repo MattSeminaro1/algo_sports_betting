@@ -275,6 +275,13 @@ def summary(days: float = 14.0) -> list[dict]:
             "AND duration_s IS NOT NULL ORDER BY duration_s", (d["job"], since))]
         d["p50_s"] = durations[len(durations) // 2] if durations else None
         d["age_h"] = (time.time() - d["last_start"]) / 3600 if d["last_start"] else None
+        # CARRIED HERE so callers do not have to re-derive it and get it wrong.
+        # run/digest.py had its own STALE_JOB_H rule fed by this function and no
+        # way to know a job's kind, so the WEEKLY writer was reported as "last
+        # ran 3.1d ago" in the morning push -- the same false alarm f7c171e
+        # fixed for the Grafana panel, in the adjacent representation that fix
+        # did not reach. Exactly the drift CLAUDE.md is about.
+        d["kind"] = JOB_KIND.get(d["job"], DEFAULT_KIND)
         out.append(d)
     return out
 

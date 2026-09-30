@@ -32,6 +32,17 @@ from shared import db, identity, linestore, outcomestore, runlog
 ROOT = Path(__file__).resolve().parent.parent
 
 STALE_JOB_H = 30.0
+# AN AGENT IS NOT A LATE BATCH JOB, and this digest had no way to tell the
+# difference until runlog.summary started carrying `kind`. The morning push led
+# with "writer last ran 3.1d ago" as its headline PROBLEM -- the writer is
+# weekly, so 3.1d is healthy. f7c171e fixed the same false alarm for the Grafana
+# panel by filling in runlog.JOB_KIND, and missed this because the digest
+# computes staleness independently.
+#
+# Cadences vary from a weekly sweep to a ten-minute heartbeat, so there is no
+# single freshness number for them. They are judged by their own run log and by
+# check_missing_jobs in run/watchdog.py, which knows each one's expected window.
+STALE_KINDS = ("batch",)
 
 
 def _tiers(legs) -> dict:
@@ -105,7 +116,8 @@ def build(days: float = 1.0) -> tuple[str, str]:
     # --- what is wrong, if anything ---
     problems = []
     for j in jobs:
-        if j["age_h"] is not None and j["age_h"] > STALE_JOB_H:
+        if (j.get("kind", "batch") in STALE_KINDS
+                and j["age_h"] is not None and j["age_h"] > STALE_JOB_H):
             problems.append(f"{j['job']} last ran {j['age_h'] / 24:.1f}d ago")
         last = runlog.last(j["job"]) or {}
         if last.get("status") == "failed":
@@ -162,7 +174,8 @@ def build(days: float = 1.0) -> tuple[str, str]:
         state = "ok"
         if (runlog.last(j["job"]) or {}).get("status") == "failed":
             state = "FAILED"
-        elif j["age_h"] is not None and j["age_h"] > STALE_JOB_H:
+        elif (j.get("kind", "batch") in STALE_KINDS
+              and j["age_h"] is not None and j["age_h"] > STALE_JOB_H):
             state = "LATE"
         L.append(f"  {j['job']:<17} {state:<7} {j['runs']}x  "
                  f"last {j['age_h']:.0f}h  p50 {(j['p50_s'] or 0):.1f}s")

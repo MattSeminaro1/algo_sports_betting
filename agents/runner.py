@@ -331,7 +331,44 @@ def _commit(agent: Agent, changed: list[str], said: str) -> str:
     push = fence.git("push", "origin", "HEAD")
     print(f"committed {sha}; push "
           f"{'ok' if push.returncode == 0 else 'FAILED'}", file=sys.stderr)
+    _notify_if_pricing(agent, sha, changed)
     return sha
+
+
+def _notify_if_pricing(agent: Agent, sha: str, changed: list[str]) -> None:
+    """Page the operator when an agent changes what a bet is WORTH.
+
+    THIS IS WHAT REPLACED THE FENCE. Those files were refused outright until
+    2026-09-29; now they are allowed and this is the only check left, because
+    the test suite genuinely cannot evaluate them -- a wrong payout multiplier
+    or devig rule passes every test in the repo and shows up weeks later as a
+    drifting EV nobody can date.
+
+    So the commit id goes to the phone the same way run/coverage_audit.py's
+    does, and for the same reason: a human reading the diff is the working
+    check, and they only read it if they are told it exists. Silence would mean
+    the boundary was removed and nothing took its place.
+    """
+    hits = fence.pricing_touched(changed)
+    if not hits:
+        return
+    body = (f"{agent.name} changed what a bet is worth.\n\n"
+            + "\n".join(f"  {h}" for h in hits)
+            + f"\n\ncommit {sha}, already pushed to main. The test suite CANNOT "
+              f"check these files -- that is why they were fenced until today. "
+              f"Read the diff:\n  git show {sha}")
+    try:
+        from shared import notify
+
+        notify.push(f"PRICING CHANGED by {agent.name}  [{sha}]", body,
+                    priority="high", tags="warning")
+    except Exception as e:  # noqa: BLE001 -- never fail a good commit over this
+        # LOUD on stderr, because a swallowed notification here means a pricing
+        # change landed and nobody was told, which is the whole failure this
+        # function exists to prevent.
+        print(f"WARNING: pricing changed in {sha} and the push FAILED "
+              f"({type(e).__name__}: {e}) -- review it by hand: {hits}",
+              file=sys.stderr)
 
 
 def _write_report(agent: Agent, said: str) -> Path:

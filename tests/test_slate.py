@@ -153,7 +153,24 @@ class TestTonightOnly:
         return list(d._PLAYS), dict(d._DROPS.get("reasons", {}))
 
     def test_an_all_tonight_entry_survives(self, monkeypatch):
-        kept, _ = self._run(monkeypatch, [3, 5], tonight=True)
+        # OFFSETS MEASURED AGAINST THE CUTOFF, not against a wall clock.
+        #
+        # This was [3, 5] hours from now, which only both land inside tonight
+        # when the suite runs before about 19:00 local -- `tonight` ends at
+        # midnight CT. Run at 20:15 on 2026-09-29 the +5h leg fell at 01:15 the
+        # next morning and was CORRECTLY dropped, so the test failed on working
+        # code and would have failed every evening. It had been passing because
+        # suites usually run in daylight.
+        #
+        # Anchoring on _tonight_cutoff() keeps the thing under test -- "every
+        # leg is inside tonight" -- true at any hour.
+        import batch_pickem.daily as d
+
+        cutoff = d._tonight_cutoff()
+        now = datetime.datetime.now(datetime.timezone.utc)
+        hours_left = (cutoff - now).total_seconds() / 3600.0
+        kept, _ = self._run(
+            monkeypatch, [hours_left * 0.25, hours_left * 0.75], tonight=True)
         assert len(kept) == 1
 
     # THE REGRESSION. One leg tonight, one tomorrow -- this used to survive.

@@ -110,20 +110,20 @@ Reports land in `data/agents/`.
 
 ## Who is on the team
 
-Six entries in `agents/registry.py`, one runner. The schedule column is the
-agent's own description of when it should run; `install_tasks.ps1` owns reality,
-and today it registers tasks for **only two of them** -- `algo - coverage audit
-8AM CT` and `algo - analyst`. `sre`, `writer`, `streaming` and `pm` are run by
-hand until someone adds them.
+Six entries in `agents/registry.py`, one runner. All of them are on schedules as
+of 2026-09-29 — `install_tasks.ps1` owns reality, and `run/doctor.py` reports
+20/20 tasks registered. Placed by cost: the two that read the whole repository
+take ~$5.83 of session quota each and run before working hours, because that
+quota is shared with the human who owns the box.
 
-| agent | profile | what it does |
-|---|---|---|
-| `analyst` | sealed SQL | reads the archive, says what is wrong or surprising |
-| `pm` | sealed SQL | ranks what the team should do next, cannot dispatch anyone |
-| `sre` | write | fixes failing and absent jobs |
-| `writer` | write, docs-only | keeps documentation honest about the code |
-| `streaming` | write | gets board rows matched to something that can price them |
-| `coverage_audit` | write | maps PrizePicks stats to book markets (its own prompt, in `run/coverage_audit.py`) |
+| agent | profile | when | what it does |
+|---|---|---|---|
+| `streaming` | write | daily 06:30 | gets board rows matched to something that can price them |
+| `sre` | write | daily 07:00 + on a watchdog finding | fixes failing jobs |
+| `coverage_audit` | write | daily 08:00 | maps PrizePicks stats to book markets (own prompt, in `run/coverage_audit.py`) |
+| `analyst` | sealed SQL | daily 10:05 | reads the archive, says what is wrong or surprising |
+| `pm` | sealed SQL | daily 11:15 | ranks what the team should do next; cannot dispatch anyone |
+| `writer` | write, docs-only | weekly Sun 06:00 | keeps documentation honest about the code |
 
 `run/agent_daemon.py` also drives the CLI privileged and traces as
 `agent_daemon_autofix`, but it is not a registry entry: it is triggered by a
@@ -136,14 +136,24 @@ is worked on without anyone tapping anything. This is the only path in the repo
 where a machine decision leads to an unattended commit to main, so the gates are
 worth knowing:
 
-**Only allowlisted issues.** Code must be a plausible cause:
-`job_failing`, `orphan_runs`, `metrics_flatlined`, `identity_conflicts`,
-`job_missing`. Deliberately excluded: a stale board (needs a headed Chrome, no
-patch conjures one), low credits (a quota), stale settlement/outcomes/account
-(the existing phone `rerun` button does better than a patch), a stalled feed
-(pulse and a service restart), Task Scheduler state. Dispatching for those
-spends a run to be told "this is environmental", which the brief already
-requires the agent to say.
+**Only allowlisted issues** — 13 of them, and two conditions decide membership:
+code must be a plausible cause, AND the finding must be able to CLEAR. The
+second is the SRE agent's own rule, earned when it pointed out that
+`job_missing` can never clear without a human registering a task, so dispatching
+on it means an unattended privileged run every cooldown lapse, forever, to be
+told the same thing. It was removed from the set on that argument.
+
+Included: `job_failing`, `orphan_runs`, `metrics_flatlined`,
+`identity_conflicts`, `account_store_error`, `live_feed_stalled`,
+`task_unknown`, and the missing/stale variants of settlement, outcomes and
+closing lines — where an upstream delay and a genuinely broken capture path look
+identical from outside the code.
+
+Excluded: `job_missing` and `task_not_run` (Task Scheduler; cannot clear),
+`credits_*` (a quota, clears on a billing cycle), `board_*` (needs a headed
+Chrome for DataDome; a scrape broken by code surfaces as `job_failing` anyway),
+and account polling freshness (the phone `rerun` button fixes it in seconds).
+`test_every_dispatchable_issue_can_actually_clear` enforces the rule.
 
 **Only what was worth paging you about.** The watchdog passes the
 *post-suppression* list, so `shared/alertstate.py`'s cooldown is also the
@@ -176,21 +186,40 @@ repository — `sre`, `writer`, `streaming`, `coverage_audit`, plus
 
 That is deliberate, and their safety does not come from the permission model.
 It comes from two gates on the other side. First **scope**: `agents/fence.py`
-checks every file that actually changed against the agent's `writes` allowlist
-and against `DENY_ALWAYS` — pricing, devig, payouts, tiers, correlation — and
-reverts the patch whole if it reached outside. Scope is checked BEFORE the
-tests, because the test suite is not an authority on remit: a patch rewriting
-the payout table can pass every test here and still be the one change no agent
-may make. Then **a patch must prove itself**: the failing thing has to pass
-afterwards AND the full test suite has to stay green, or the working tree is
-reset and the attempt parked on an `autofix-failed/` branch. The bypass buys
-capability; the two gates are what make it safe to leave running overnight.
+checks every file that actually changed against the agent's `writes` allowlist,
+and against `DENY_ALWAYS`. Scope is checked BEFORE the tests, because the test
+suite is not an authority on remit. Then **a patch must prove itself**: the
+failing thing has to pass afterwards AND the full test suite has to stay green,
+or the attempt is parked on a branch.
 
-There is a third enforcement mode layered on the second, not a third profile:
-`writer` is `docs_only`, so after its run `agents/fence.py` parses every Python
-file it touched before and after, strips docstrings, and compares the syntax
-trees. A single renamed variable reverts the whole patch. It cannot edit Elixir
-at all, because there is no parser here to prove it only touched prose.
+### The pricing boundary was removed on 2026-09-29
+
+`DENY_ALWAYS` used to include payouts, devig, correlations, boardedge, tiers and
+the recommendation modules — everything that decides what a bet is *worth*. The
+repo owner removed that boundary after it had blocked two requested changes.
+
+What still cannot be touched is a narrower and different claim: not judgment,
+but **what an edit cannot be undone from**.
+
+| still denied | why |
+|---|---|
+| `config.local.json` | live API keys. A key in a pushed commit is rotated, not reverted. |
+| `data/board.db` | 137,728 graded legs. No rerun brings back a season. |
+| `.github/workflows/*` | the test gate. An agent that can edit CI can switch off the thing that proves its own patch works. |
+
+**What replaced the boundary is a signal, not a gate.** For pricing files the
+green suite is not evidence — that was the entire reason they were fenced. A
+wrong payout multiplier passes every test here and surfaces weeks later as a
+drifting EV nobody can date. So `agents/fence.py` keeps the old list as
+`PRICING_PATHS`, and `agents/runner.py` pushes the commit id and the file list
+to the operator's phone at high priority the moment such a patch lands. The only
+working check on a pricing change is a human reading the diff, and that happens
+only if they are told there is one — the same reasoning as
+`run/coverage_audit.py` putting its sha in a notification.
+
+Two tests are meant to be read together: `test_pricing_is_allowed_but_watched`
+asserts both halves. If the first passes and the second fails, the boundary was
+removed and nothing took its place.
 
 `build_command` (sealed) and `build_privileged_command` (not) are separate
 functions rather than one with a flag, so an edit widening the second cannot

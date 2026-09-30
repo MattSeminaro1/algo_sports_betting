@@ -22,31 +22,51 @@ from agents.registry import AGENTS
 
 # ------------------------------------------------------- the protected files
 
-# THE RULE: agents may change what the system SEES; only a human changes what
-# it JUDGES. Each of these decides what a bet is worth and each has already
-# been wrong in a way that looked like an improvement.
+# WHAT REMAINS DENIED IS NOT JUDGMENT -- it is what an edit cannot be undone
+# from. The pricing boundary was removed deliberately on 2026-09-29; these three
+# are a different claim and stayed.
+@pytest.mark.parametrize("path,why", [
+    ("config.local.json", "live API keys; a pushed key is rotated, not reverted"),
+    ("data/board.db", "137,728 graded legs no rerun brings back"),
+    (".github/workflows/ci.yml", "the test gate every other rail depends on"),
+])
+def test_the_unrecoverable_paths_are_refused_for_everyone(path, why):
+    """Even an agent whose own scope would allow the directory."""
+    bad = fence.check_scope([path], allow=("**",))
+
+    assert bad, f"{path} was allowed through: {why}"
+    assert "protected" in bad[0]
+
+
+# THE PRICING FILES ARE ALLOWED NOW, and these two tests are meant to be read
+# together: allowed, and never silent. If the first passes while the second
+# fails, the boundary was removed and nothing replaced it.
 @pytest.mark.parametrize("path", [
     "batch_pickem/payouts.py",
+    "batch_pickem/corr_providers.py",
     "shared/devig.py",
     "shared/correlations.py",
     "shared/boardedge.py",
     "phx/board_live/lib/board_live/recommendations/tier_prob.ex",
     "phx/board_live/lib/board_live/recommendations/consensus.ex",
-    "config.local.json",
-    "data/board.db",
-    ".github/workflows/ci.yml",
 ])
-def test_judgment_and_secrets_are_refused_for_everyone(path):
-    """Even an agent whose own scope would allow the directory."""
-    bad = fence.check_scope([path], allow=("**",))
+def test_pricing_is_allowed_but_watched(path):
+    assert fence.check_scope([path], allow=("**",)) == [], \
+        "the pricing boundary is back; it was removed deliberately"
+    assert fence.pricing_touched([path]) == [path], \
+        f"{path} changes what a bet is worth and would land UNANNOUNCED"
 
-    assert bad, f"{path} was allowed through"
-    assert "protected" in bad[0]
+
+def test_ordinary_files_are_not_flagged_as_pricing():
+    """A watch list that matches everything tells you nothing."""
+    assert fence.pricing_touched(
+        ["run/digest.py", "shared/feeds/espn.py", "README.md",
+         "phx/board_live/lib/board_live/matching/matcher.ex"]) == []
 
 
 def test_deny_beats_a_permissive_scope():
-    """`shared/**` must not become a way to reach shared/devig.py."""
-    bad = fence.check_scope(["shared/devig.py"], allow=("shared/**",))
+    """`**` must not become a way to reach the secrets file."""
+    bad = fence.check_scope(["config.local.json"], allow=("**",))
 
     assert bad
 
@@ -91,7 +111,8 @@ def test_a_double_star_pattern_also_matches_the_repository_root(path):
 def test_the_root_fix_did_not_widen_anything_else():
     """`**/*.md` must still refuse a file that is not markdown at all."""
     assert fence.check_scope(["setup.py"], allow=("**/*.md",))
-    assert fence.check_scope(["shared/devig.py"], allow=("**/*.md", "**/*.py"))
+    assert fence.check_scope(["config.local.json"],
+                             allow=("**/*.md", "**/*.py"))
 
 
 # ----------------------------------------------- parking is surgical, not -A
@@ -288,11 +309,11 @@ def test_a_renamed_file_is_judged_by_its_destination(monkeypatch):
     """`git status` reports a rename as "old -> new"; the new path is what
     actually landed, and parsing the pair as one string would match nothing."""
     class R:
-        stdout = 'R  run/old.py -> shared/devig.py\n'
+        stdout = 'R  run/old.py -> config.local.json\n'
 
     monkeypatch.setattr(fence, "git", lambda *a, **k: R())
 
-    assert fence.changed_paths() == ["shared/devig.py"]
+    assert fence.changed_paths() == ["config.local.json"]
     assert fence.check_scope(fence.changed_paths(), allow=("**",))
 
 
