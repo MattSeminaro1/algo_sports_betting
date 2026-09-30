@@ -44,7 +44,31 @@ EXPECTED_OUTPUT = (
 
 
 def _system(agent: Agent) -> str:
-    return f"{HOUSE_RULES}\n\n{agent.briefing}".strip()
+    """The agent's standing identity: house rules, its brief, and its own
+    measured mistakes.
+
+    LESSONS GO IN THE BRIEFING, not in optional context, and every agent gets
+    them. They are a record of where an ORACLE disagreed with this agent -- see
+    agents/grader.py -- so there is no agent for which reading them is not worth
+    the tokens, and no reason to make it opt-in and then forget to opt one in.
+
+    This is the whole of the "learning": a measured failure becomes a line the
+    next run reads. It is in-context, not a weight update, and the distinction
+    matters -- nothing here is reinforcement learning and calling it that would
+    misrepresent what happens. It is also the only part of this that has
+    demonstrably worked: the analyst's capture-failure false positive was fixed
+    exactly this way, by hand, and the re-run found something real.
+    """
+    from agents import grader
+
+    parts = [HOUSE_RULES, agent.briefing]
+    learned = grader.lessons(agent.name).strip()
+    if learned:
+        parts.append(
+            "WHERE YOU HAVE BEEN WRONG BEFORE. Each of these is a claim you "
+            "made that a source you do not write contradicted. Read them as "
+            "your own history, not as general advice:\n\n" + learned)
+    return "\n\n".join(p for p in parts if p).strip()
 
 
 def _context(agent: Agent, consume: bool = True) -> str:
@@ -211,13 +235,27 @@ def _run_writer(agent: Agent, rec) -> dict:
         rec.update(refused=why)
         return {"ok": False, "why": why}
 
-    # No `head = git rev-parse HEAD` here. It was assigned and never read --
-    # the vestige of a guard that would have compared the end state against the
-    # start, which the SRE agent pointed out on its first live run. It cannot be
-    # revived as written: HEAD does not move during a run, so diffing against it
-    # is exactly what changed_paths() already does, and it still cannot tell the
-    # agent's edits from a human's. The real answer is a git worktree per run,
-    # which is a design change rather than a line.
+    # HEAD BEFORE THE RUN, AND IT DOES MOVE. I removed this line on 2026-09-29
+    # after the SRE agent correctly noted it was assigned and never read, and
+    # wrote "HEAD does not move during a run" in its place. That was wrong, and
+    # the streaming agent disproved it the same evening:
+    #
+    #   19:54:09  run starts
+    #   20:08:25  THE AGENT RUNS `git commit` ITSELF and pushes 8 files
+    #   20:09:11  run ends; the runner sees a clean tree, records changed=0,
+    #             and takes the "no change was needed" early return
+    #
+    # So the scope check ran against an empty list, THE TEST SUITE NEVER RAN,
+    # and no pricing notification could fire. Every write agent holds
+    # --dangerously-skip-permissions and `git` is right there; a brief asking it
+    # not to commit is a request, and only agent_daemon's inline prompt even
+    # makes that request. The gates assumed changes would be waiting in the
+    # working tree, and an agent that commits its own work walks past all of
+    # them.
+    #
+    # Comparing against this sha closes it: whatever the agent did -- left in the
+    # tree, committed, or both -- the union is gated before anything is pushed.
+    head = fence.git("rev-parse", "HEAD").stdout.strip()
     prompt = f"{agent.goal}\n\n{EXPECTED_OUTPUT}"
     # CONTEXT GOES TO WRITE AGENTS TOO. It did not: only _run_reader assembled
     # it, so the SRE -- the one agent the whole watchdog handoff exists for, and
@@ -233,14 +271,35 @@ def _run_writer(agent: Agent, rec) -> dict:
     rec.update(profile="write", cost_usd=claude_cli.LAST_COST.get(agent.name))
     print(said)
 
-    changed = fence.changed_paths()
+    # THE UNION OF BOTH WAYS AN AGENT CAN CHANGE THIS REPO: files left in the
+    # working tree, and files it committed itself. Only the first was checked
+    # until 2026-09-29; see the `head` comment above for what that cost.
+    now_head = fence.git("rev-parse", "HEAD").stdout.strip()
+    self_committed = now_head != head
+    committed_files = []
+    if self_committed:
+        committed_files = [
+            p.strip().replace("\\", "/")
+            for p in fence.git("diff", "--name-only", f"{head}..{now_head}"
+                               ).stdout.splitlines() if p.strip()]
+
+    changed = sorted(set(fence.changed_paths()) | set(committed_files))
     if not changed:
         # Not a failure. "I looked and there was nothing to fix" is the correct
         # outcome most days, and an agent that felt obliged to produce a diff
         # every run would be actively dangerous.
-        rec.update(changed=0)
+        rec.update(changed=0, self_committed=False)
         return {"ok": ok_call, "said": said, "changed": [],
                 "why": "no change was needed"}
+
+    rec.update(self_committed=self_committed)
+    if self_committed:
+        # Recorded rather than refused: the work may be perfectly good, and it
+        # still has to pass the same gates as work left in the tree. What is NOT
+        # acceptable is it passing them by not being looked at.
+        print(f"NOTE: {agent.name} committed its own work ({head[:7]}..."
+              f"{now_head[:7]}, {len(committed_files)} file(s)). Gating it "
+              f"anyway.", file=sys.stderr)
 
     violations = fence.check_scope(changed, agent.writes)
     if agent.docs_only and not violations:
@@ -271,13 +330,40 @@ def _run_writer(agent: Agent, rec) -> dict:
 
     ok_tests, test_out = _run_tests()
     if not ok_tests:
-        branch = _park(agent, "tests failed", changed)
-        rec.update(changed=len(changed), rejected="tests")
+        # A SELF-COMMIT HAS TO BE UNDONE, not merely left unpushed. Its work is
+        # already in the branch's history, so parking the working tree would
+        # leave the failing patch on main -- the opposite of the gate's purpose.
+        # The commits are preserved on a branch first, exactly as a working-tree
+        # rejection is, and then main is moved back.
+        if self_committed:
+            branch = (f"agent-rejected/{agent.name}-"
+                      f"{datetime.datetime.now():%Y%m%d-%H%M%S}")
+            fence.git("branch", branch, now_head)
+            fence.git("reset", "--hard", head)
+            print(f"REJECTED (tests failed) and the agent had already "
+                  f"committed. Its commits are on {branch}; main is back at "
+                  f"{head[:7]}.", file=sys.stderr)
+        else:
+            branch = _park(agent, "tests failed", changed)
+        rec.update(changed=len(changed), rejected="tests",
+                   self_committed=self_committed)
         return {"ok": False, "said": said, "why": "the test suite failed",
                 "tests": test_out, "branch": branch}
 
-    sha = _commit(agent, changed, said)
-    rec.update(changed=len(changed), commit=sha)
+    if self_committed and not fence.git("status", "--porcelain").stdout.strip():
+        # The agent committed and left nothing behind. It passed both gates, so
+        # keep its commit as it stands rather than making an empty one on top --
+        # but the pricing notification still has to fire, which is the half that
+        # was silently skipped while self-commits went ungated.
+        sha = fence.git("rev-parse", "--short", "HEAD").stdout.strip()
+        push = fence.git("push", "origin", "HEAD")
+        print(f"kept the agent's own commit {sha}; push "
+              f"{'ok' if push.returncode == 0 else 'FAILED'}", file=sys.stderr)
+        _notify_if_pricing(agent, sha, changed)
+    else:
+        sha = _commit(agent, changed, said)
+    rec.update(changed=len(changed), commit=sha,
+               self_committed=self_committed)
     return {"ok": True, "said": said, "changed": changed, "commit": sha}
 
 
