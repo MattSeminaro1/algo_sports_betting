@@ -2,18 +2,27 @@ defmodule BoardLive.ParlaySupervisor do
   @moduledoc """
   Supervises one BoardLive.ParlaySocket per sport.
 
-  Deliberately a SMALL, fixed list to start -- not the ~40 sports
-  run/stream.py's own MAX_STREAMS allows on this key. This is the first time
-  this app has ever opened a live connection on a freshly dedicated key;
-  proving 4 sports work correctly (right protocol, right reconnect
-  behavior, no fighting the cap) before dialing anywhere near 40 is the same
-  judgment call as landing ParlayProtocol tested-but-unwired last session
-  rather than rushing straight to a live socket. Mirrors run/stream.py's own
-  DEFAULT_SPORTS -- the set its own author already chose as a sane default
-  before board-driven sport selection existed.
+  Deliberately a SMALL, fixed list -- not the ~40 sports the key's own
+  MAX_STREAMS allows. This was the first time this app had ever opened a live
+  connection on a freshly dedicated key; proving 4 sports worked correctly
+  (right protocol, right reconnect behavior, no fighting the cap) before
+  dialing anywhere near 40 was the same judgment call as landing
+  ParlayProtocol tested-but-unwired the session before rather than rushing
+  straight to a live socket. The original four mirrored run/stream.py's
+  DEFAULT_SPORTS -- the set its own author had already chosen as a sane
+  default before board-driven sport selection existed. THAT FILE NO LONGER
+  EXISTS (the Python collector was retired 2026-09-14 and deleted), so this
+  list is now the only place the streamed set is written down, and additions
+  are judged against the board rather than against it.
 
-  Extending this to more sports later is a one-line change to @sports, not
-  a redesign -- each is an independent, independently-reconnecting process.
+  ADDING A SPORT IS NOT A ONE-LINE CHANGE, which this moduledoc claimed until
+  2026-09-29 and the icehockey_nhl note on @sports below disproves in detail.
+  The supervision shape is genuinely one line -- each sport is an independent,
+  independently-reconnecting process. Making the sport SEEABLE takes two more
+  edits outside this file, in BoardLive.MarketMap and BoardLive.Matcher's
+  period guard, and skipping either yields a socket that connects and prices
+  nothing or one that prices the wrong span of game. Check both before adding
+  to @sports.
   """
   use Supervisor
 
@@ -31,7 +40,40 @@ defmodule BoardLive.ParlaySupervisor do
   # two-sided player lines (Alyssa Thomas, Points, 14.5, -116/-115), 80 of 80
   # passed _usable, and 62 matchable pairs came out. The listing sample had
   # landed on a parlay. See that file for the full record.
-  @sports ~w(baseball_mlb americanfootball_nfl americanfootball_ncaaf basketball_nba basketball_wnba)
+  #
+  # icehockey_nhl ADDED 2026-09-29, and it is THREE changes in one commit
+  # rather than the one-line change the moduledoc above promises -- because
+  # subscribing a sport is only the first of the three things that have to be
+  # true before a single row of it can be priced, and the other two were both
+  # false for hockey:
+  #
+  #   1. this list (the socket opens at all),
+  #   2. BoardLive.MarketMap (the feed's market keys mean something) -- it had
+  #      NO hockey keys, so NHL would have connected, delivered frames, and
+  #      matched zero rows: "connected, 0% useful", which every aggregate
+  #      reads as healthy,
+  #   3. BoardLive.Matcher's period_league? guard (the rows it reaches measure
+  #      the same span of game the book is quoting) -- its regex was
+  #      `\d(H|Q)$` and hockey numbers its periods with P, so NHL1P's 247 rows
+  #      carry stat names byte-identical to full-game NHL and would have
+  #      rematerialised the units bug commit 1f60930 fixed.
+  #
+  # WHY NOW: the NHL regular season is underway and MLB's ended 2026-09-27, so
+  # this is a swap in what the fleet is pointed at more than an expansion of
+  # it. The board carries 1,544 NHL full-game rows across 351 players and 19
+  # games tonight; the feed carries icehockey_nhl (confirmed in /v1/sports).
+  # What it cost to be missing, measured the same night: one live flash leg
+  # (Kevin Lankinen, Goalie Saves 27.5 -> 21.5) produced no play at all,
+  # because a flash leg needs a partner and PrizePicks requires 2+ legs, so
+  # Shortlist.ranked_plays/1 returned 0 from a correctly-detected signal.
+  #
+  # WHAT THIS REACHES, stated honestly rather than as the headline row count:
+  # @default_tiers in BoardLive.Matcher is `standard` only, and just 163 of
+  # those 1,544 NHL rows are standard (1,208 are demon, 173 goblin). So the
+  # default-tier reach is 163 rows, not 1,544 -- the larger number is what
+  # becomes reachable when an operator widens the tier filter, not what
+  # matches tonight.
+  @sports ~w(baseball_mlb americanfootball_nfl americanfootball_ncaaf basketball_nba basketball_wnba icehockey_nhl)
 
   def sports, do: @sports
 

@@ -1,8 +1,17 @@
 defmodule BoardLive.MarketMap do
   @moduledoc """
   ParlayAPI market key -> PrizePicks stat_type string, for the markets
-  actually observed live on the 4 streamed sports (baseball_mlb,
-  americanfootball_nfl, americanfootball_ncaaf, basketball_nba).
+  actually observed live on the sports BoardLive.ParlaySupervisor streams --
+  six as of 2026-09-29: baseball_mlb, americanfootball_nfl,
+  americanfootball_ncaaf, basketball_nba, basketball_wnba (added 2026-09-19)
+  and icehockey_nhl (added 2026-09-29).
+
+  SPORT-BLIND BY CONSTRUCTION: one flat market_key -> stat_type map with no
+  league dimension, because BoardLive.Matcher looks a row up by name_key and
+  stat_type alone. That is safe only as long as no two STREAMED sports use the
+  same feed key for different events, which is a property of @sports and not
+  of this file -- see the CS2 note beside the hockey entries for the one
+  collision already known to be waiting.
 
   THIS IS A DELIBERATE SUBSET, NOT A PORT OF batch_pickem/league_markets.py.
   That module is a large, hand-curated table across every league and market
@@ -43,7 +52,43 @@ defmodule BoardLive.MarketMap do
     "player_longest_reception" => "Longest Reception",
     "player_points" => "Points",
     "player_rebounds" => "Rebounds",
-    "player_assists" => "Assists"
+    "player_assists" => "Assists",
+    # --- HOCKEY, added 2026-09-29 alongside icehockey_nhl's subscription in
+    # BoardLive.ParlaySupervisor. Without these four keys that subscription
+    # reaches ZERO board rows: the socket connects, frames arrive, and
+    # BoardLive.Matcher drops every one of them at the
+    # `MarketMap.to_stat_type(quote_.market)` clause -- "connected, 0%
+    # useful", which reads healthier in every aggregate than a sport that is
+    # plainly down. `player_points` and `player_assists` above already carry
+    # NHL by coincidence (hockey and basketball spell both stats the same),
+    # which is why this is four entries and not six.
+    #
+    # NOT GUESSED, AND NOT TOKEN-MATCHED -- the failure mode this module's
+    # moduledoc exists to warn about. These are transcribed from
+    # batch_pickem/league_markets.py's NHL_MAP, which probed icehockey_nhl on
+    # 2026-09-23 and corrected its own reasons on 2026-09-29, and which
+    # carries exactly six ACCEPTED hockey mappings against ten explicit
+    # rejections. The rejections are as load-bearing as the acceptances and
+    # are deliberately NOT reproduced here: Power Play Points (83 rows on
+    # tonight's board), Plus/Minus (54), Time On Ice (21), Hits (19),
+    # Faceoffs Won (9), Goals Allowed (8) and Fantasy Score all have a
+    # plausible-looking feed key and are rejected there for reasons this file
+    # cannot re-derive -- no consensus book behind them, or a key that does
+    # not normalise, or both. Read that file before adding any of them.
+    #
+    # ONE TRAP WORTH NAMING, because it is the reason this map's sport-
+    # blindness is safe only by accident: league_markets.py records that
+    # esports/CS2's own `player_shots_on_goal` is labelled "Headshots on Maps
+    # 1+2". This map has no sport dimension, so if `esports_cs2` is ever added
+    # to @sports, a CS2 headshot quote will match an NHL shots-on-goal board
+    # row through this entry. Tonight that cannot happen -- CS2 is not
+    # subscribed, and no non-NHL league on the board uses the stat_type string
+    # "Shots On Goal" at all (measured: 340 NHL rows, 105 NHL1P, nothing
+    # else). Adding CS2 means splitting this map by sport first.
+    "player_shots_on_goal" => "Shots On Goal",
+    "player_goals" => "Goals",
+    "player_blocked_shots" => "Blocked Shots",
+    "player_total_saves" => "Goalie Saves"
   }
 
   @doc "The PrizePicks stat_type string for a ParlayAPI market key, or nil."

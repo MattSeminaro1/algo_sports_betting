@@ -187,7 +187,7 @@ defmodule BoardLiveWeb.DocsPanel do
           <rect x="20" y="106" width="190" height="52" rx="6" fill="#f0fdf4" stroke="#86efac" />
           <text x="115" y="127" text-anchor="middle">BoardLive.ParlaySocket</text>
           <text x="115" y="143" text-anchor="middle" font-size="10" fill="#6b7280">
-            x4 sports, :gun, live
+            x{length(BoardLive.ParlaySupervisor.sports())} sports, :gun, live
           </text>
           <rect x="590" y="106" width="190" height="52" rx="6" fill="#fefce8" stroke="#fde047" />
           <text x="685" y="127" text-anchor="middle">Python: scheduled</text>
@@ -439,7 +439,7 @@ defmodule BoardLiveWeb.DocsPanel do
             <td class="py-1 pr-3 font-mono text-xs whitespace-nowrap">BoardLive.ParlaySocket</td>
             <td class="py-1 pr-3">
               The real, live ParlayAPI websocket client -- one process per
-              sport, 4 sports, built on :gun.
+              sport, {length(BoardLive.ParlaySupervisor.sports())} sports, built on :gun.
             </td>
           </tr>
           <tr class="border-b border-gray-100">
@@ -551,7 +551,7 @@ defmodule BoardLiveWeb.DocsPanel do
             <td class="py-1 pr-3">Live Board</td>
             <td class="py-1 pr-3 text-green-600">live</td>
             <td class="py-1 pr-3">
-              BoardLive.ParlaySocket streams 4 sports over a real websocket,
+              BoardLive.ParlaySocket streams {length(BoardLive.ParlaySupervisor.sports())} sports over a real websocket,
               reconnecting on its own backoff schedule when a connection
               drops. See below.
             </td>
@@ -622,16 +622,65 @@ defmodule BoardLiveWeb.DocsPanel do
       <h2 class="text-lg font-semibold">The live socket is real now</h2>
       <p>
         <code>BoardLive.ParlaySocket</code>
-        (one process per sport, built on <code>:gun</code>) connects to ParlayAPI for real: <code>baseball_mlb</code>, <code>americanfootball_nfl</code>, <code>americanfootball_ncaaf</code>,
-        <code>basketball_nba</code>
+        (one process per sport, built on <code>:gun</code>) connects to ParlayAPI for real. The streamed set is
+        <code>BoardLive.ParlaySupervisor.sports/0</code>
+        itself, rendered rather than copied so this paragraph cannot drift from it:
+        <code :for={s <- BoardLive.ParlaySupervisor.sports()} class="mr-1">{s}</code>
         --
-        the same default set run/stream.py's own author already chose,
-        not an arbitrary pick. Not all ~40 sports the key could hold at
-        once: this is the first time this app has opened a live connection
-        on a freshly dedicated key, and proving 4 sports behave correctly
-        came before dialing anywhere near the cap. Verified directly, not
-        assumed: 685 real rows in 15 seconds across 4 sports on first
-        connect, zero refusals.
+        {length(BoardLive.ParlaySupervisor.sports())} sports, not all ~40 the key could hold at
+        once. The original four were the default set run/stream.py's own
+        author had already chosen; that file has since been deleted, so this
+        list is now the only place the streamed set is written down.
+        <code>basketball_wnba</code>
+        was added 2026-09-19 (batch_pickem was recommending WNBA legs this app
+        could not see) and
+        <code>icehockey_nhl</code>
+        on 2026-09-29 (the NHL season started, MLB's ended 2026-09-27).
+        Verified directly, not assumed: 685 real rows in 15 seconds across the
+        first 4 sports on first connect, zero refusals.
+      </p>
+      <p>
+        <strong>ADDING A SPORT IS THREE CHANGES, NOT ONE</strong>, which is
+        what icehockey_nhl cost on 2026-09-29 and what
+        <code>BoardLive.ParlaySupervisor</code>
+        claimed otherwise until that day. The subscription above only opens the
+        socket. The sport is not SEEABLE until
+        <code>BoardLive.MarketMap</code>
+        holds its feed market keys -- NHL had none, so it would have connected,
+        delivered frames and matched zero rows, which reads healthier in every
+        aggregate than a sport that is plainly down -- and until
+        <code>BoardLive.Matcher</code>'s
+        period guard covers the way that sport spells its periods. Hockey
+        numbers them (NHL1P, NHL2P) and the old guard matched only
+        <code>H</code>
+        and <code>Q</code>, so NHL1P's 247 rows -- carrying stat names
+        byte-identical to full-game NHL -- would have rematerialised the
+        first-quarter units bug in a new sport. All three landed together, with
+        a test in <code>parlay_supervisor_test.exs</code>
+        that fails if a seventh sport is ever added without a mapping.
+      </p>
+      <p>
+        The same guard was widened a SECOND time in that change, to
+        <code>SZN</code>,
+        and this one was already live. PrizePicks lists whole-season totals as
+        their own leagues --
+        <code>NHLSZN</code>, <code>NFLSZN</code>, <code>NBASZN</code>
+        -- with the same stat names as the single game, so the units bug runs
+        the other way and much further: NHLSZN quotes "Points" at 57.5-128.5
+        against a book's 0.5.
+        <code>Enum.min_by</code>
+        on line distance hid it whenever the player also had a full-game row,
+        which is why it had never been seen; on the 2026-09-29 board, 22 of
+        NHLSZN's 45 "Points" rows and 36 of its 72 "Goals" rows had no
+        full-game sibling, and 156 of its 175 rows are
+        <code>standard</code>, so the default tier filter would not have
+        screened them either.
+        <strong>NFLSZN is the live one</strong>: NFL streams today and NFLSZN's
+        "Pass Yards" (3499.5-3999.5), "Pass TDs" (19.5-29.5), "Receiving Yards"
+        and "Rush Yards" are all already mapped. It had never produced a bad
+        match only because all 47 of its rows are demon or goblin and the
+        default tier filter admits neither -- luck, not a guard, and one
+        tier-filter click from being untrue.
       </p>
       <p>
         <code>BoardLive.ParlayProtocol</code> is what makes the reconnect
@@ -712,9 +761,43 @@ defmodule BoardLiveWeb.DocsPanel do
         own docstring requires judgment an LLM makes ("Player Touchdowns"
         scored a perfect token-overlap match against the wrong market, and
         catching that needed reading comprehension, not a formula). This
-        covers the 17 markets actually observed live across the 4 streamed
+        covers the {map_size(BoardLive.MarketMap.known_markets_map())} markets actually observed live across the
+        {length(BoardLive.ParlaySupervisor.sports())} streamed
         sports, verified against real stat_type strings pulled from the
         board -- real coverage, deliberately narrower than the full system.
+        Both counts are rendered from the modules themselves, so neither can
+        go stale the way "17 markets across 4 sports" had by 2026-09-29.
+      </p>
+      <p>
+        The four hockey keys added 2026-09-29 were TRANSCRIBED from
+        <code>league_markets.py</code>'s
+        own <code>NHL_MAP</code>, not derived here:
+        <code>player_shots_on_goal</code>, <code>player_goals</code>,
+        <code>player_blocked_shots</code>, <code>player_total_saves</code>
+        (<code>player_points</code>
+        and <code>player_assists</code>
+        already carried NHL, since hockey and basketball spell both stats the
+        same). Its ten REJECTED hockey markets are deliberately not reproduced
+        -- Power Play Points, Plus/Minus, Time On Ice, Hits, Faceoffs Won,
+        Goals Allowed and the rest each have a plausible-looking feed key and
+        are rejected there for a reason this app cannot re-derive: no consensus
+        book behind them, or a key that does not normalise, or both.
+        <code>market_map_test.exs</code>
+        pins all of them as nil, so a future commit that "completes" the hockey
+        map by pattern-matching names fails a test.
+      </p>
+      <p>
+        One trap is worth naming because this map has NO sport dimension:
+        <code>league_markets.py</code>
+        records that esports/CS2's own <code>player_shots_on_goal</code>
+        is labelled "Headshots on Maps 1+2". Adding
+        <code>esports_cs2</code>
+        to the streamed set would therefore match a CS2 headshot quote against
+        an NHL shots-on-goal board row through the same entry. Safe today --
+        CS2 is not subscribed, and no non-NHL league on the board uses the
+        stat_type string "Shots On Goal" at all (measured 2026-09-29: 340 NHL
+        rows, 105 NHL1P, nothing else) -- but adding CS2 means splitting this
+        map by sport first.
       </p>
       <p>
         Recommendations ranks by |fair probability - 0.50|, not real

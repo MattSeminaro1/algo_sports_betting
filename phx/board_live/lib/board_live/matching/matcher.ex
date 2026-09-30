@@ -236,7 +236,49 @@ defmodule BoardLive.Matcher do
   # its LEAGUES map, so it never prices them. This is the same decision made
   # explicitly. Pricing them properly needs period-aware book quotes (the feed
   # does carry a `period` field), which is a real feature rather than a guard.
-  @period_leagues ~r/\d(H|Q)$/
+  #
+  # WIDENED 2026-09-29, TWICE, in the same change that subscribed
+  # icehockey_nhl -- because both new holes are holes that subscription itself
+  # would have opened. The original `\d(H|Q)$` was written against a board on
+  # which NFL and CFB were the only streamed leagues with period markets, and
+  # it encodes "period" as the two suffix letters those two happened to use.
+  #
+  # 1. `P` -- HOCKEY NUMBERS ITS PERIODS, and PrizePicks spells them NHL1P and
+  #    NHL2P. Measured on tonight's board: 247 NHL1P rows and 2 NHL2P, and
+  #    their stat names are BYTE-IDENTICAL to the full-game NHL ones --
+  #    "Shots On Goal" (105), "Points" (67), "Goals" (39), "Goalie Saves"
+  #    (36). Not merely similar: the same strings MarketMap now maps. So
+  #    subscribing NHL with the old regex would have reintroduced exactly the
+  #    Malik Washington bug above, in a new sport, on the same day the fix for
+  #    it was being relied on elsewhere.
+  #
+  # 2. `SZN` -- SEASON-LONG LINES, the same units bug pointing the other way
+  #    and considerably further. PrizePicks lists whole-season totals as their
+  #    own leagues (NHLSZN, NFLSZN, NBASZN), and their stat names collide too:
+  #    NHLSZN carries "Points" at lines from 57.5 to 128.5 and "Goals" from
+  #    7.5 to 45.5, against a single-game book quote of 0.5 or 1.5.
+  #
+  #    Enum.min_by on |line_score - quote.line| below hides this whenever the
+  #    same player ALSO has a full-game row for the stat -- the full-game line
+  #    is always nearer -- which is why it has never been seen. It stops
+  #    hiding it the moment a player has the season row and not the game row:
+  #    22 of NHLSZN's 45 "Points" rows and 36 of its 72 "Goals" rows have no
+  #    full-game sibling on tonight's board. 156 of NHLSZN's 175 rows are
+  #    `standard`, so @default_tiers does not screen them either.
+  #
+  #    NFLSZN is the same shape and is streamed TODAY (10 "Receiving Yards",
+  #    6 "Pass TDs" at 19.5-29.5, 4 "Pass Yards" at 3499.5-3999.5) -- it has
+  #    simply never bitten because all 47 of its rows are demon or goblin and
+  #    @default_tiers admits neither. That is luck, not a guard, and it is one
+  #    tier-filter click from being untrue.
+  #
+  # The name stays `period_league?` -- callers and the existing test file both
+  # use it -- but what it means is now "this row's league measures a DIFFERENT
+  # SPAN of the game than a full-game book quote", which is the property the
+  # single call site in match/3 actually needs. Mapping any of these to book
+  # quotes properly is period-aware (or season-aware) PRICING, still out of
+  # scope and still deliberately not attempted.
+  @period_leagues ~r/(\d[HQP]|SZN)$/
   @doc false
   def period_league?(row) do
     case Map.get(row, :league) do

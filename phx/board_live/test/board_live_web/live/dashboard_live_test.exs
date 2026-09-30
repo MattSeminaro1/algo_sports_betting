@@ -754,6 +754,37 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     assert html =~ "live, real traffic on :8788"
     assert html =~ "retired 2026-09-14"
     assert html =~ "db preferred when populated"
+    # THE SPORT COUNT, IN BOTH REPRESENTATIONS. The diagram label said
+    # "x4 sports" and three prose paragraphs said "4 sports" for ten days
+    # after basketball_wnba made it five -- the exact prose/diagram drift
+    # CLAUDE.md's rule is about. Both now render
+    # BoardLive.ParlaySupervisor.sports/0, so this asserts the rendered
+    # number tracks the module rather than pinning a literal that would
+    # itself go stale on the next sport.
+    n = length(BoardLive.ParlaySupervisor.sports())
+    assert html =~ "x#{n} sports, :gun, live", "the SVG diagram's sport count is stale"
+    assert html =~ "#{n} sports over a real websocket", "the Tab status prose is stale"
+    assert html =~ "sport, #{n} sports, built on :gun", "the ingestion table is stale"
+    assert html =~ "#{n} streamed", "the MarketMap paragraph's sport count is stale"
+
+    # Every streamed sport named in the prose, rendered from the list itself.
+    for sport <- BoardLive.ParlaySupervisor.sports() do
+      assert html =~ sport, "#{sport} is streamed but the Docs tab never names it"
+    end
+
+    # The market count is rendered too -- same reason as the sport count.
+    assert html =~ "#{map_size(BoardLive.MarketMap.known_markets_map())} markets actually observed"
+
+    # ADDING A SPORT IS THREE CHANGES, and the two that aren't the
+    # subscription are the ones a reader of these docs would otherwise miss.
+    assert html =~ "ADDING A SPORT IS THREE CHANGES"
+    assert html =~ "NHL1P"
+    assert html =~ "Headshots on Maps 1+2"
+    assert html =~ "player_total_saves"
+    # The season-league half of the guard widening, including the fact that
+    # NFLSZN was the already-live exposure rather than a hockey-only concern.
+    assert html =~ "NFLSZN"
+    assert html =~ "luck, not a guard"
     # The board/account write scope itself, not just that Relay exists --
     # regression guard for the same class of drift as the diagram: this
     # session's CLAUDE.md rule now requires checking BOTH.
