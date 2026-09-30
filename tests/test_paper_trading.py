@@ -13,11 +13,16 @@ The arithmetic these tests defend, in order of how expensive getting it wrong is
      read -16.6% when the ledger said -7.1%.
   2. AN UNGRADEABLE ENTRY IS NOT A LOSS either. It is unknown, and counting
      unknowns as losses turns a coverage gap into a fake losing record.
-  3. AN UNDER IS NOT over_hit. `over_hit` is recorded from the over's point of
-     view always; reading it directly for an under yields its own complement.
-  4. THE LINE IS PART OF THE KEY. The same player and stat is offered at several
-     lines, and matching on stat alone settles a recommendation against a
-     different offer.
+  3. AN UNDER IS NOT AN OVER. The side taken decides the comparison, and a side
+     spelling nothing recognises must not fall through to the under branch --
+     that would grade every over as its own complement.
+  4. A FLASH LINE MUST GRADE. Settlement is keyed on (player, stat) and compares
+     the ACTUAL VALUE, not on (player, stat, line) against a graded row. The
+     first version did the latter, so an entry settled only if the board had
+     carried that exact line -- and a flash sale is by definition a line no book
+     offers. I wrote in shared/paperstore.py that promo "can never settle";
+     it can, and the fix is that a value is a fact about the game rather than
+     about the offer.
 """
 
 import json
@@ -46,25 +51,24 @@ def _entry(legs, **kw):
     return {"entry_id": 1, "legs_json": json.dumps(legs), **kw}
 
 
-class _Row(dict):
-    """A graded_legs row: over_hit and is_push, as sqlite3.Row behaves."""
+def _idx(*triples):
+    """(player, stat, actual value) -> the value index settle() now takes.
 
-
-def _outcome(over_hit, is_push=0):
-    return _Row(over_hit=over_hit, is_push=is_push)
-
-
-def _idx(*pairs):
+    KEYED WITHOUT THE LINE, which is what makes a flash sale gradeable: the
+    actual value does not depend on which line was offered. Stafford threw 327
+    yards on 2026-09-22 and graded_legs carries that same 327.0 against all
+    eight lines the board listed.
+    """
     from shared.names import name_key
 
-    return {(name_key(p), s.lower(), float(l)): o for p, s, l, o in pairs}
+    return {(name_key(p), s.lower()): float(v) for p, s, v in triples}
 
 
 # ----------------------------------------------------------------- settlement
 
 def test_all_legs_hit_pays_the_full_multiplier():
     legs = [_leg("A", "hits", 1.5), _leg("B", "hits", 1.5)]
-    idx = _idx(("A", "hits", 1.5, _outcome(1)), ("B", "hits", 1.5, _outcome(1)))
+    idx = _idx(("A", "hits", 2.0), ("B", "hits", 3.0))     # both clear 1.5
 
     r = paperstore.settle(_entry(legs), idx)
 
@@ -75,7 +79,7 @@ def test_all_legs_hit_pays_the_full_multiplier():
 def test_one_miss_loses_the_whole_entry():
     """All-must-hit. One miss ends it however well the others did."""
     legs = [_leg("A", "hits", 1.5), _leg("B", "hits", 1.5)]
-    idx = _idx(("A", "hits", 1.5, _outcome(1)), ("B", "hits", 1.5, _outcome(0)))
+    idx = _idx(("A", "hits", 2.0), ("B", "hits", 1.0))     # B missed
 
     r = paperstore.settle(_entry(legs), idx)
 
@@ -87,9 +91,9 @@ def test_a_push_reprices_rather_than_losing():
     2-pick rung; treating it as a loss is how 37 refunds became -16.6% ROI."""
     legs = [_leg("A", "hits", 1.0), _leg("B", "hits", 1.5),
             _leg("C", "hits", 1.5)]
-    idx = _idx(("A", "hits", 1.0, _outcome(0, is_push=1)),
-               ("B", "hits", 1.5, _outcome(1)),
-               ("C", "hits", 1.5, _outcome(1)))
+    idx = _idx(("A", "hits", 1.0),      # lands exactly on a 1.0 line -> push
+               ("B", "hits", 2.0),
+               ("C", "hits", 2.0))
 
     r = paperstore.settle(_entry(legs), idx)
 
@@ -100,8 +104,7 @@ def test_a_push_reprices_rather_than_losing():
 
 def test_every_leg_pushing_returns_the_stake():
     legs = [_leg("A", "hits", 1.0), _leg("B", "hits", 2.0)]
-    idx = _idx(("A", "hits", 1.0, _outcome(0, is_push=1)),
-               ("B", "hits", 2.0, _outcome(0, is_push=1)))
+    idx = _idx(("A", "hits", 1.0), ("B", "hits", 2.0))     # both land exactly
 
     r = paperstore.settle(_entry(legs), idx)
 
@@ -110,8 +113,8 @@ def test_every_leg_pushing_returns_the_stake():
 
 def test_a_push_alongside_a_miss_still_loses():
     legs = [_leg("A", "hits", 1.0), _leg("B", "hits", 1.5)]
-    idx = _idx(("A", "hits", 1.0, _outcome(0, is_push=1)),
-               ("B", "hits", 1.5, _outcome(0)))
+    idx = _idx(("A", "hits", 1.0),      # push
+               ("B", "hits", 1.0))      # missed 1.5
 
     assert paperstore.settle(_entry(legs), idx)["status"] == "lost"
 
@@ -120,7 +123,7 @@ def test_an_ungradeable_leg_makes_the_entry_UNKNOWN_not_lost():
     """Counting unknowns as losses turns a coverage gap into a losing record,
     and would make the number look worse the less of the board can be graded."""
     legs = [_leg("A", "hits", 1.5), _leg("Nobody", "hits", 1.5)]
-    idx = _idx(("A", "hits", 1.5, _outcome(1)))
+    idx = _idx(("A", "hits", 2.0))
 
     r = paperstore.settle(_entry(legs), idx)
 
@@ -132,30 +135,55 @@ def test_an_ungradeable_leg_makes_the_entry_UNKNOWN_not_lost():
 # AN UNDER IS NOT over_hit. over_hit is recorded from the OVER's point of view
 # always, so reading it directly for an under gives exactly the wrong answer --
 # and a shadow record that is its own complement looks plausible either way.
-@pytest.mark.parametrize("side,over_hit,expected", [
-    ("Over", 1, "won"),
-    ("Over", 0, "lost"),
-    ("Under", 0, "won"),
-    ("Under", 1, "lost"),
-    ("MORE", 1, "won"),
-    ("LESS", 1, "lost"),
+@pytest.mark.parametrize("side,value,expected", [
+    ("Over", 2.0, "won"),
+    ("Over", 1.0, "lost"),
+    ("Under", 1.0, "won"),
+    ("Under", 2.0, "lost"),
+    ("MORE", 2.0, "won"),
+    ("LESS", 2.0, "lost"),
+    # A spelling nothing recognises must not fall through to the under branch
+    # and silently grade every over as its own complement.
+    ("o", 2.0, "won"),
 ])
-def test_the_side_taken_decides_whether_the_leg_hit(side, over_hit, expected):
+def test_the_side_taken_decides_whether_the_leg_hit(side, value, expected):
     legs = [_leg("A", "hits", 1.5, side=side)]
-    idx = _idx(("A", "hits", 1.5, _outcome(over_hit)))
+    idx = _idx(("A", "hits", value))
 
     assert paperstore.settle(_entry(legs), idx)["status"] == expected
 
 
-def test_the_line_is_part_of_the_match_key():
-    """PrizePicks offers one player and stat at several lines -- a demon at 7.5
-    and a goblin at 4.5. Matching on stat alone settles the recommendation
-    against a different offer, the same shape as an earlier check that matched
-    on player name and reported 82% of a population that was 9% of it."""
-    legs = [_leg("A", "hits", 4.5)]
-    idx = _idx(("A", "hits", 7.5, _outcome(1)))       # a DIFFERENT offer
+# A FLASH LINE IS GRADEABLE, which I claimed on 2026-09-30 it could never be.
+#
+# The first version matched (player, stat, LINE) against a graded_legs row and
+# read its `over_hit`, so an entry settled only if the board had carried that
+# exact line -- and a flash sale's whole point is a line no book offers. I wrote
+# that promo "can never settle". Wrong: the actual VALUE does not depend on the
+# line, so taking the value and computing the hit here grades any line at all.
+def test_a_flash_line_the_board_never_offered_still_grades():
+    """Stafford threw 327 yards; a flash sale at 0.5 is a win, and no book ever
+    quoted 0.5 passing yards."""
+    legs = [_leg("Matthew Stafford", "pass yards", 0.5)]
+    idx = _idx(("Matthew Stafford", "pass yards", 327.0))
 
-    assert paperstore.settle(_entry(legs), idx)["status"] == "ungradeable"
+    r = paperstore.settle(_entry(legs), idx)
+
+    assert r["status"] == "won"
+    assert r["graded_legs"] == 1
+
+
+def test_grading_by_value_cannot_settle_against_a_different_offer():
+    """The line match existed to stop an entry settling against ANOTHER offer's
+    over_hit, which is line-dependent. A value is a fact about the game rather
+    than about the offer, so that failure mode cannot occur -- the same value
+    grades the 4.5 and the 7.5 line to different answers, correctly."""
+    idx = _idx(("A", "hits", 5.0))
+
+    lo = paperstore.settle(_entry([_leg("A", "hits", 4.5)]), idx)
+    hi = paperstore.settle(_entry([_leg("A", "hits", 7.5)]), idx)
+
+    assert lo["status"] == "won", "5 hits clears a 4.5 line"
+    assert hi["status"] == "lost", "5 hits does not clear a 7.5 line"
 
 
 # --------------------------------------------------------------- the record

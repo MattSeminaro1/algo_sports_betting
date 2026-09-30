@@ -18,10 +18,12 @@ defmodule BoardLive.Paper do
     * PRESENT A LEG RATE AS A RETURN. Goblin legs land 65.9% of the time and a
       3-pick containing one pays 3.5x, which loses. The Performance tab's tier
       rates and this tab's ROI answer different questions.
-    * HIDE WHAT IT CANNOT SEE. A promo entry bets a flash line no book offers, so
-      `graded_legs` has no counterpart and it can NEVER settle -- and promo is
-      where the largest claimed EVs live. A table showing only settled entries
-      would report the one measurable section and imply the rest were fine.
+    * HIDE WHAT IT CANNOT SEE. A low grade% used to mean a flash line, which was
+      a settlement bug fixed 2026-09-30 -- grading now compares the actual value,
+      which does not depend on the line. What is left is per-league coverage: no
+      outcome for that player and date, no outcome feed for esports at all, or a
+      season-long total no single game can settle. A table showing only settled
+      entries would report the measurable sections and imply the rest were fine.
   """
 
   @statuses ~w(won lost void ungradeable)
@@ -123,7 +125,10 @@ defmodule BoardLive.Paper do
   return on what could.
 
   `gradeable_pct` is the column that matters as much as the ROI. Measured
-  2026-09-30 on the first fifteen entries: edge 67%, promo 0%, WNBA 0%, Dota2 0%.
+  2026-09-30 on the first eighteen entries: edge 67%, and 0% for promo, WNBA and
+  Dota2 -- at that point because settlement matched the exact line, which a flash
+  sale never has. With value-based grading the remaining zeroes are coverage: 33
+  of 34 unmatched legs had no outcome recorded for that player on that date.
   """
   def by_section(rows) do
     rows

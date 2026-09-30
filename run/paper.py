@@ -304,11 +304,15 @@ def main() -> int:
         print()
         print("grade% is the share of recorded entries that could be settled "
               "AT ALL.")
-        print("A promo entry bets a flash line no book offers, so graded_legs "
-              "has no")
-        print("counterpart and it can never settle -- so the sections with the "
-              "biggest")
-        print("claimed EVs are exactly the ones this record cannot see.")
+        print("A FLASH LINE IS NO LONGER A REASON: settlement compares the "
+              "player's actual")
+        print("value, which does not depend on the line, so a 0.5 promo line "
+              "grades fine.")
+        print("A low grade% now means no outcome in the archive for at least "
+              "one leg -- a")
+        print("player ungraded that date, esports (no outcome feed at all), or "
+              "a season")
+        print("total that no single game can settle.")
         return 0
 
     overall = paperstore.pnl(days=a.days)

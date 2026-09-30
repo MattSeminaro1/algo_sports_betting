@@ -1177,13 +1177,20 @@ defmodule BoardLiveWeb.DocsPanel do
         an under read directly off it yields exactly its own complement.
       </p>
       <p>
-        <strong>The grade% column matters as much as the ROI.</strong> A promo
-        entry bets a flash line no sportsbook quotes, so the archive has no
-        outcome to settle it against and never will -- measured 2026-09-30 on the
-        first fifteen entries: edge 67% gradeable, promo 0%, WNBA 0%, Dota2 0%.
-        The sections this record cannot see are exactly the ones carrying the
-        largest claimed EVs, so the tab names them above the returns instead of
-        omitting them.
+        <strong>The grade% column matters as much as the ROI.</strong> It read
+        0% for promo, WNBA and Dota2 on the first eighteen entries against edge's
+        67%, and the reason was a settlement bug rather than a fact about the
+        board: grading matched the exact LINE against a <code>graded_legs</code>
+        row, so a flash sale -- by definition a line no sportsbook quotes -- had
+        nothing to match. Fixed 2026-09-30 by comparing the player's ACTUAL
+        VALUE, which does not depend on the line: Stafford's 327 passing yards
+        grades a 0.5 flash line as easily as a 229.5 one. What remains behind a
+        low grade% is ordinary coverage -- 33 of 34 unmatched legs had no outcome
+        recorded for that player on that date, including esports, which has no
+        outcome feed at all, and season-long totals (NHLSZN quotes points at
+        57.5-128.5) that no single game can settle. Those close as coverage
+        improves, so the tab names them above the returns rather than omitting
+        them.
       </p>
       <p>
         <strong>The feedback is off-only.</strong>

@@ -116,7 +116,31 @@ def pending(slate_date: str | None = None) -> list[dict]:
 
 
 def settle(entry: dict, outcomes: dict) -> dict:
-    """Grade one entry. `outcomes` maps (key, stat, line) -> graded leg row.
+    """Grade one entry. `outcomes` maps (key, stat) -> the player's ACTUAL VALUE.
+
+    KEYED ON PLAYER AND STAT, NOT ON THE LINE, and that is what makes a promo
+    entry gradeable. The first version matched (key, stat, line) against a
+    `graded_legs` row and read its `over_hit`, which meant an entry could only
+    settle if the board had carried that exact line -- so a flash sale, whose
+    whole point is a line no book offers, could never settle. Measured
+    2026-09-30: promo 0 of 6, WNBA 0 of 2, Dota2 0 of 1, and I wrote that those
+    sections "can never settle". That was wrong.
+
+    The actual value does not depend on the line. Matthew Stafford threw 327
+    yards on 2026-09-22 and `graded_legs` carries that same 327.0 against every
+    one of the eight lines the board offered. So taking the VALUE and computing
+    the hit here grades any line, including one that was never on the board.
+
+    IT IS ALSO STRICTLY SAFER than the line match it replaces. That version
+    existed to stop a recommendation settling against a DIFFERENT offer's
+    `over_hit`, which is line-dependent. A value is a fact about the game rather
+    than about the offer, so the failure mode it guarded against cannot occur.
+
+    NO LOOKAHEAD IS INTRODUCED, which is the question to ask of any grading that
+    skips `graded_legs`'s pre-game guard. That guard exists because a board row
+    priced after first pitch is not a prediction. Here the PREDICTION IS THE
+    PAPER ENTRY, written at 17:25 before the games; nothing about reading the
+    outcome afterwards can leak backwards into it.
 
     WHAT EACH STATUS MEANS, because the distinction between "lost" and "cannot
     be graded" is the one that decides whether a rate means anything:
@@ -128,16 +152,23 @@ def settle(entry: dict, outcomes: dict) -> dict:
       lost         any graded leg missed. All-must-hit, so one miss ends it.
       won          every leg hit or pushed, and at least one hit.
     """
+    from batch_pickem.pushes import outcome as grade_leg
+
     legs = json.loads(entry["legs_json"])
     graded, pushed, missed = 0, 0, 0
     for leg in legs:
-        row = outcomes.get(_leg_key(leg))
-        if row is None:
+        value = outcomes.get(_leg_key(leg))
+        if value is None:
             continue
         graded += 1
-        if row["is_push"]:
+        # batch_pickem.pushes.outcome already knows which stats are integer
+        # valued and can therefore land exactly on a whole-number line. Calling
+        # it rather than comparing here keeps one push rule in the codebase.
+        got = grade_leg(value, float(leg.get("line") or 0),
+                        _side(leg.get("side")), leg.get("stat") or "")
+        if got == "push":
             pushed += 1
-        elif not _hit(row, leg["side"]):
+        elif got != "win":
             missed += 1
 
     if graded < len(legs):
@@ -158,42 +189,56 @@ def settle(entry: dict, outcomes: dict) -> dict:
             "payout": float(mult or 0.0)}
 
 
-def _hit(row, side: str) -> bool:
-    """Did the leg the recommender took actually land?
+def _side(side: str) -> str:
+    """Normalise to what batch_pickem.pushes.outcome expects.
 
-    `over_hit` is recorded from the OVER's point of view, always. A leg taken
-    UNDER wins exactly when the over did not -- reading over_hit directly for
-    an under is how a hit rate comes out as its own complement.
+    The two recommenders spell the same thing four ways -- "Over"/"Under" from
+    Elixir, "MORE"/"LESS" from the batch report -- and `outcome` compares
+    `side == "over"` exactly. An unrecognised spelling falling through to the
+    under branch would silently grade every over as its own complement, which is
+    the failure this project has already made once with `over_hit`.
     """
-    over = bool(row["over_hit"])
-    return over if side in ("over", "Over", "MORE") else not over
+    s = (side or "").strip().lower()
+    return "over" if s in ("over", "more", "o") else "under"
 
 
 def _leg_key(leg: dict) -> tuple:
+    """(player, stat). NO LINE -- see settle()."""
     from shared.names import name_key
 
     return (leg.get("key") or name_key(leg.get("player", "")),
-            (leg.get("stat") or "").lower(), float(leg.get("line") or 0))
+            (leg.get("stat") or "").lower())
 
 
 def outcome_index(slate_date: str) -> dict:
-    """(key, stat, line) -> graded leg, for one slate.
+    """(key, stat) -> the player's ACTUAL VALUE for that stat, for one slate.
 
-    Keyed on the LINE as well as the stat: PrizePicks lists the same player and
-    stat at several lines (a demon at 7.5, a goblin at 4.5), and matching on
-    stat alone would settle a recommendation against a different offer. That is
-    the same mistake a far-out-props check made earlier in this project's
-    history, where matching on player name alone reported 82% of a population
-    that turned out to be 9% of it.
+    THE VALUE, NOT A GRADED ROW, and that is the change that made promo entries
+    gradeable. `graded_legs` holds one row per OFFERED LINE and they all carry
+    the same `value` -- Stafford's 327 passing yards appears against all eight
+    lines the board listed on 2026-09-22. So a value index grades any line,
+    including a flash sale's 0.5, which no book ever quoted and which therefore
+    had no row to match.
+
+    MAX(value) rather than an arbitrary pick: the rows agree by construction, and
+    an aggregate makes that explicit instead of depending on which row SQLite
+    happens to return last.
+
+    Falls back to `outcomes` for nothing: this deliberately reads `graded_legs`
+    rather than `outcomes` directly, because graded_legs already carries the
+    player NAME and the board's own stat spelling. Going to `outcomes` would
+    require resolving name -> player_id and stat -> stat_key here, duplicating
+    identity resolution that shared/identity.py already owns.
     """
     from shared.names import name_key
 
     idx = {}
     for r in db.connect().execute(
-            "SELECT player, stat, line, over_hit, is_push FROM graded_legs "
-            "WHERE game_date = ?", (slate_date,)):
-        idx[(name_key(r["player"] or ""), (r["stat"] or "").lower(),
-             float(r["line"]))] = r
+            "SELECT player, stat, MAX(value) AS value FROM graded_legs "
+            "WHERE game_date = ? GROUP BY player, stat", (slate_date,)):
+        if r["value"] is not None:
+            idx[(name_key(r["player"] or ""), (r["stat"] or "").lower())] = \
+                float(r["value"])
     return idx
 
 
@@ -300,11 +345,18 @@ def by_source(days: float = 365.0) -> list[dict]:
 def by_section(days: float = 365.0) -> list[dict]:
     """ROI per section, with how much of each section can be graded at all.
 
-    `gradeable_pct` IS NOT A DETAIL. Measured 2026-09-30 on the first fifteen
-    recorded entries: `edge` graded 4 of 6, `promo` graded 0 of 6, WNBA 0 of 2,
-    Dota2 0 of 1. A flash sale's whole point is a line no book offers -- 0.5
-    passing yards -- and `graded_legs` carries the real board lines, so a promo
-    entry has no counterpart to settle against and never will.
+    `gradeable_pct` IS NOT A DETAIL. Measured 2026-09-30 on the first eighteen
+    recorded entries: `edge` graded 4 of 6, `promo` 0 of 6, WNBA 0 of 2, Dota2
+    0 of 1, elixir 0 of 3.
+
+    THE FIRST EXPLANATION FOR THAT WAS WRONG, and it is worth keeping because it
+    was convincing: a flash sale's whole point is a line no book offers, and
+    settlement matched the exact line, so promo looked structurally unsettleable
+    and this docstring said "never will". Grading against the player's actual
+    value fixed it -- see settle(). It unlocked ZERO legs in this sample, which is
+    the honest result: 33 of the 34 unmatched legs had no outcome recorded for
+    that player on that date, so the flash line was never the binding constraint
+    here. It would have been the moment coverage improved.
 
     So the record sees ONE section, and it is not a random one: the sections it
     cannot see are where the largest claimed EVs live. A suppression rule reading

@@ -12,11 +12,18 @@ defmodule BoardLiveWeb.PaperPanel do
   recorded before the games and settled after. Neither is a substitute for the
   other, and the design keeps them apart: no dollar signs here, only units.
 
-  THE COLUMN THAT MATTERS AS MUCH AS THE ROI is `grade%`. A promo entry bets a
-  flash line no sportsbook offers, so `graded_legs` has no counterpart and the
-  entry can never settle -- and promo carries the largest claimed EVs on the
-  board. A table showing only settled entries would report the one measurable
-  section and silently imply the rest were fine.
+  THE COLUMN THAT MATTERS AS MUCH AS THE ROI is `grade%`. It used to read 0% for
+  promo because settlement matched the exact LINE, so a flash sale -- by
+  definition a line no book offers -- had nothing to match. That was fixed on
+  2026-09-30 by grading against the player's ACTUAL VALUE instead, which does not
+  depend on the line, and this moduledoc said "can never settle" until then.
+
+  What remains behind a low grade% is ORDINARY COVERAGE: a player with no outcome
+  recorded for that date, an esports leg with no outcome feed at all, or a season
+  -long total (NHLSZN quotes points at 57.5-128.5) that no single game can settle.
+  Those are per-league gaps that close as coverage improves, not a structural
+  impossibility. A table showing only settled entries would still imply the rest
+  were fine, so every section is listed.
   """
   use BoardLiveWeb, :html
 
@@ -42,8 +49,8 @@ defmodule BoardLiveWeb.PaperPanel do
         <div class="text-sm font-medium text-amber-900">Nothing settled yet</div>
         <p class="text-xs text-amber-800 mt-1">
           {@summary.recorded} entry(ies) recorded, {@summary.pending} awaiting
-          grading and {@summary.ungradeable} that can never be graded. A return
-          needs settled entries; give it a week or two of slates.
+          grading and {@summary.ungradeable} with no outcome in the archive. A
+          return needs settled entries; give it a week or two of slates.
         </p>
       </div>
 
@@ -93,11 +100,14 @@ defmodule BoardLiveWeb.PaperPanel do
             </span>
           </p>
           <p class="text-xs text-amber-800 mt-1">
-            A promo entry bets a flash line no sportsbook quotes, so the archive
-            has no outcome to settle it against and never will. These sections
-            carry the largest claimed EVs on the board, so the ROI above
-            describes the part that can be checked — not the part most worth
-            checking.
+            Nothing in the archive records an outcome for at least one leg of
+            every entry in these sections. A <strong>flash line</strong> is no
+            longer a reason — settlement compares the player's actual value, so a
+            0.5 promo line grades fine. What is left is ordinary coverage: a
+            player with no outcome for that date, an esports leg with no outcome
+            feed at all, or a season-long total no single game can settle. So the
+            ROI above describes the part that can be checked, and these are the
+            parts that cannot be — yet.
           </p>
         </div>
       </div>
@@ -284,8 +294,10 @@ defmodule BoardLiveWeb.PaperPanel do
   defp fmt(x), do: to_string(x)
 
   # PENDING AND UNGRADEABLE READ DIFFERENTLY ON PURPOSE. "pending" means the
-  # answer is coming; "no outcome" means it never will, and a reader who conflates
-  # them will keep waiting for a number that cannot arrive.
+  # games have not been graded yet; "no outcome" means the archive holds nothing
+  # for at least one leg, which may or may not arrive later -- settle_espn and
+  # backfill both widen coverage over time, so only pending entries are ever
+  # revisited and an ungradeable one is re-examined when re-settled by hand.
   defp label(%{status: nil}), do: "pending"
   defp label(%{status: "ungradeable", graded_legs: g, n_legs: n}),
     do: "no outcome (#{g || 0}/#{n})"
