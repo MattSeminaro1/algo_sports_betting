@@ -29,6 +29,7 @@ defmodule BoardLiveWeb.PaperPanel do
 
   attr :summary, :map, required: true
   attr :sources, :list, default: []
+  attr :triggers, :list, default: []
   attr :sections, :list, required: true
   attr :entries, :list, required: true
   attr :curve, :list, default: []
@@ -110,6 +111,56 @@ defmodule BoardLiveWeb.PaperPanel do
             parts that cannot be — yet.
           </p>
         </div>
+      </div>
+
+      <%!-- THE PUSH AGAINST THE SIMULATED BETTOR. Shown before the other
+            splits because it is the one distinction a reader must not miss:
+            push is what a human was sent, auto is a bot acting on every +EV
+            call, and summing them would report the maximum of many draws as
+            one recommendation. --%>
+      <div :if={@triggers != []} class="border rounded p-3 mb-4">
+        <div class="text-sm font-medium mb-1">Push vs simulated bettor</div>
+        <table class="w-full text-xs">
+          <thead class="text-gray-500 border-b">
+            <tr>
+              <th class="text-left py-1 pr-3">trigger</th>
+              <th class="text-right py-1 pr-3">recorded</th>
+              <th class="text-right py-1 pr-3">settled</th>
+              <th class="text-right py-1 pr-3">W</th>
+              <th class="text-right py-1 pr-3">L</th>
+              <th class="text-right py-1">ROI</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr :for={d <- @triggers} class="border-b last:border-0">
+              <td class="py-1 pr-3 font-mono">{d.trigger}</td>
+              <td class="py-1 pr-3 text-right tabular-nums">{d.recorded}</td>
+              <td class="py-1 pr-3 text-right tabular-nums">{d.settled}</td>
+              <td class="py-1 pr-3 text-right tabular-nums text-green-700">{d.won}</td>
+              <td class="py-1 pr-3 text-right tabular-nums text-red-700">{d.lost}</td>
+              <td class={[
+                "py-1 text-right tabular-nums font-medium",
+                cond do
+                  d.roi == nil -> "text-gray-400"
+                  d.roi > 0 -> "text-green-700"
+                  true -> "text-red-700"
+                end
+              ]}>
+                {pct(d.roi)}
+              </td>
+            </tr>
+          </tbody>
+        </table>
+        <p class="text-xs text-gray-500 mt-2">
+          <strong>push</strong> is what you were actually sent, including entries
+          shown under breakeven. <strong>auto</strong> is a bot placing every +EV
+          call the board offered during the day &mdash; more data, sooner, and a
+          narrower question. They are never summed: sampling one board repeatedly
+          and keeping the best is how <code>max_by(line_edge)</code> once
+          maximised reported edge by selecting the worst data. Re-sampling an
+          unchanged recommendation records nothing, so the count grows only when
+          the recommendation does.
+        </p>
       </div>
 
       <%!-- BATCH vs ELIXIR, above the section split. It is the comparison the
@@ -221,6 +272,7 @@ defmodule BoardLiveWeb.PaperPanel do
           <thead class="text-gray-500 border-b">
             <tr>
               <th class="text-left py-1 pr-3">slate</th>
+              <th class="text-left py-1 pr-3">from</th>
               <th class="text-left py-1 pr-3">section</th>
               <th class="text-right py-1 pr-3">legs</th>
               <th class="text-right py-1 pr-3">needed</th>
@@ -233,6 +285,18 @@ defmodule BoardLiveWeb.PaperPanel do
             <%= for e <- @entries do %>
               <tr class="border-b last:border-0 align-top">
                 <td class="py-1 pr-3 font-mono whitespace-nowrap">{e.slate_date}</td>
+                <%!-- WHICH RECOMMENDER, and whether a human was sent it. Without
+                      these the entries table is a list of bets with no way to
+                      tell whose they were -- and batch and elixir routinely
+                      recommend different leagues entirely. --%>
+                <td class="py-1 pr-3 whitespace-nowrap">
+                  <span class="font-mono">{e.source}</span>
+                  <span
+                    :if={(e.trigger || "push") == "auto"}
+                    class="ml-1 text-[10px] px-1 py-0.5 rounded bg-blue-100 text-blue-800"
+                    title="placed by the simulated bettor during the day, not in a push"
+                  >auto</span>
+                </td>
                 <td class="py-1 pr-3 font-mono">{e.section}</td>
                 <td class="py-1 pr-3 text-right tabular-nums">{e.n_legs}</td>
                 <td class="py-1 pr-3 text-right tabular-nums">
@@ -257,7 +321,7 @@ defmodule BoardLiveWeb.PaperPanel do
                 </td>
               </tr>
               <tr :if={@open_entry == e.entry_id}>
-                <td colspan="7" class="pb-2 pl-2">
+                <td colspan="8" class="pb-2 pl-2">
                   <div :for={l <- BoardLive.Paper.legs(e)} class="text-[11px] text-gray-600 font-mono">
                     {l["side"]} {l["player"]} {l["stat"]} {l["line"]}
                   </div>
@@ -265,7 +329,7 @@ defmodule BoardLiveWeb.PaperPanel do
               </tr>
             <% end %>
             <tr :if={@entries == []}>
-              <td colspan="7" class="py-2 text-gray-500">no entries recorded</td>
+              <td colspan="8" class="py-2 text-gray-500">no entries recorded</td>
             </tr>
           </tbody>
         </table>

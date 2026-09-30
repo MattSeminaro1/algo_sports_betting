@@ -96,7 +96,8 @@ def record_today(report_path=None) -> dict:
             "report": Path(report_path).name}
 
 
-def record_elixir(body: str | None = None, slate: str | None = None) -> dict:
+def record_elixir(body: str | None = None, slate: str | None = None,
+                  trigger: str = "push", min_ev: float | None = None) -> dict:
     """Record what the Elixir recommender would have placed.
 
     WHY THIS IS WORTH HAVING SEPARATELY. run/compare_push.py already records that
@@ -131,9 +132,66 @@ def record_elixir(body: str | None = None, slate: str | None = None) -> dict:
                     "why": "offline preview failed; is the Elixir tree built?"}
         body = out
     plays = _parse_elixir_plays(body, parse_legs)
-    n = paperstore.record(slate, "elixir", plays)
-    return {"recorded": n, "found": len(plays), "slate": slate,
-            "report": "shortlist_preview"}
+    found = len(plays)
+    if min_ev is not None:
+        # The +EV subset only, for the simulated bettor. The push trigger keeps
+        # recording everything shown, including the under-breakeven entries, so
+        # nothing is lost by filtering here -- the two triggers are the +EV subset
+        # and the whole set.
+        plays = [p for p in plays if (p.get("ev") or 0.0) > min_ev]
+    n = paperstore.record(slate, "elixir", plays, trigger=trigger)
+    return {"recorded": n, "found": found, "eligible": len(plays),
+            "slate": slate, "report": "shortlist_preview"}
+
+
+# WHAT THE SIMULATED BETTOR WILL PLACE without being asked.
+#
+# Only entries the recommender itself calls +EV at its own quoted breakeven. That
+# is a SELECTION and has to be named as one: it measures the recommender's +EV
+# calls, which is a narrower and more flattering population than everything it
+# says. The daily push records both -- it shows the best available even when
+# nothing clears -- so the two triggers together give the +EV subset and the whole
+# set, which is more informative than either alone.
+#
+# Zero rather than a margin, deliberately. A threshold like +5% would be a second
+# unmeasured decision on top of an EV number this project has repeatedly found
+# unreliable, and the point of the record is to find out whether the +EV calls are
+# real. `ev_claimed` is stored on every row, so the answer can be bucketed by
+# claimed edge later without re-running anything.
+AUTO_MIN_EV = 0.0
+
+
+def auto_place(slate: str | None = None) -> dict:
+    """Let the simulated bettor act on whatever the board offers right now.
+
+    WHY THIS EXISTS. The daily push records three to six entries, so `edge` needs
+    a fortnight to reach a sample worth reading. The board changes continuously --
+    the websocket and the extension rewrite it all day -- so a recommendation at
+    11am is a genuinely different recommendation from the 5pm one, and PrizePicks
+    entries lock at game time, which makes it a real placeable bet rather than a
+    retrospective pick.
+
+    WHAT STOPS IT BECOMING `max_by(line_edge)` AGAIN. Sampling the same board
+    twelve times and keeping what looks best is that failure exactly, so:
+
+      * the unique index dedupes on the LEG SET, so re-sampling an unchanged
+        recommendation records nothing. The count grows only when the
+        recommendation itself changes.
+      * these rows are tagged `trigger='auto'` and never merged into the push's
+        ROI without saying so -- see paperstore.by_trigger.
+      * the threshold is the recommender's own +EV claim, recorded per row, not a
+        number tuned to make the record look better.
+
+    ELIXIR ONLY, and that is not an oversight. The batch report is generated once
+    a day by a scrape that opens a headed Chrome; asking it for a fresh opinion
+    hourly would cost a browser session and ~24 ParlayAPI credits each time, and
+    it would return almost the same answer because its inputs have not changed.
+    Elixir prices off the live board, so re-asking it is both cheap and
+    meaningful.
+    """
+    slate = slate or paperstore.today()
+    r = record_elixir(slate=slate, trigger="auto", min_ev=AUTO_MIN_EV)
+    return r
 
 
 def _parse_elixir_plays(body: str, parse_legs) -> list[dict]:
@@ -237,6 +295,12 @@ def main() -> int:
                          "PLAYS and the Elixir shortlist")
     ap.add_argument("--source", choices=("batch", "elixir", "both"),
                     default="both", help="which recommender to record")
+    ap.add_argument("--auto", action="store_true",
+                    help="let the simulated bettor place any +EV entry the "
+                         "board offers right now (Elixir only; tagged 'auto' "
+                         "and never merged into the push's ROI)")
+    ap.add_argument("--triggers", action="store_true",
+                    help="the daily push against the simulated bettor")
     ap.add_argument("--settle", action="store_true",
                     help="grade every pending entry that can be graded")
     ap.add_argument("--slate", help="one slate date, for --settle")
@@ -244,6 +308,37 @@ def main() -> int:
     ap.add_argument("--suppressed", action="store_true")
     ap.add_argument("--days", type=float, default=60.0)
     a = ap.parse_args()
+
+    if a.auto:
+        r = auto_place()
+        print(f"auto: {r.get('found', 0)} play(s) offered, "
+              f"{r.get('eligible', 0)} cleared +EV, {r['recorded']} newly placed"
+              + (f"  [{r['why']}]" if r.get("why") else ""))
+        if r.get("found") and not r.get("recorded"):
+            print("  (nothing new -- the same recommendation is not a second "
+                  "bet; the leg set is deduped)")
+        return 0
+
+    if a.triggers:
+        rows = paperstore.by_trigger(days=a.days)
+        if not rows:
+            print("nothing recorded yet")
+            return 0
+        print(f"{'trigger':<8} {'rec':>4} {'set':>4} {'grade%':>7} {'won':>4} "
+              f"{'lost':>4} {'roi':>8}")
+        print("-" * 44)
+        for d in rows:
+            roi = f"{d['roi']:+.1%}" if d.get("roi") is not None else "-"
+            print(f"{d['trigger']:<8} {d.get('recorded', 0):>4} "
+                  f"{d['entries']:>4} {d.get('gradeable_pct', 0):>6.0f}% "
+                  f"{d.get('won', 0):>4} {d.get('lost', 0):>4} {roi:>8}")
+        print()
+        print("push = what a human was actually sent, including entries under")
+        print("       breakeven. auto = a bot placing every +EV call it saw.")
+        print("THESE ARE DIFFERENT QUESTIONS and are never summed: sampling one")
+        print("board repeatedly and keeping the best is how max_by(line_edge)")
+        print("maximised reported edge by selecting the worst data.")
+        return 0
 
     if a.record:
         # BOTH BY DEFAULT. Recording only one would make the by-source table look

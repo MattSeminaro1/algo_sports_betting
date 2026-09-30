@@ -244,6 +244,29 @@ $Jobs = @(
      Arg  = "-m run.paper --record"
      At   = "17:25"
      Desc = "Records what the report recommended, before the games are played" },
+  # THE SIMULATED BETTOR, hourly from 09:00 through the evening.
+  #
+  # WHY MORE OFTEN THAN THE PUSH. The 17:25 record captures three to six entries
+  # a day, so a section needs a fortnight to reach a sample worth reading. The
+  # board is rewritten continuously by the websocket and the extension, so an
+  # 11am recommendation is a genuinely different one from the 5pm push -- and
+  # PrizePicks entries lock at game time, which makes it a real placeable bet
+  # rather than a retrospective pick.
+  #
+  # WHY IT IS NOT max_by(line_edge) IN DISGUISE: the unique index dedupes on the
+  # LEG SET, so re-sampling an unchanged recommendation records nothing, and
+  # these rows are tagged trigger='auto' and never summed with the push. See the
+  # trigger column comment in shared/paperstore.py.
+  #
+  # ELIXIR ONLY -- the batch report needs a headed Chrome and ~24 ParlayAPI
+  # credits per run and would return almost the same answer, since its inputs
+  # have not changed.
+  @{ Name = "algo - paper auto"
+     Cmd  = Join-Path $Root ".venv\Scripts\python.exe"
+     Arg  = "-m run.paper --auto"
+     At   = "09:00"
+     EveryHours = 1
+     Desc = "Simulated bettor: places any +EV entry the live board offers" },
   @{ Name = "algo - paper settle"
      Cmd  = Join-Path $Root ".venv\Scripts\python.exe"
      Arg  = "-m run.paper --settle"

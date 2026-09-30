@@ -43,7 +43,7 @@ defmodule BoardLive.Paper do
       """
       SELECT entry_id, slate_date, source, section, confidence, n_legs,
              breakeven, ev_claimed, stake, status, graded_legs, pushed,
-             payout, legs_json
+             payout, legs_json, COALESCE(trigger, 'push') AS trigger
       FROM paper_entries
       ORDER BY slate_date DESC, entry_id DESC
       LIMIT ?
@@ -51,7 +51,7 @@ defmodule BoardLive.Paper do
       [limit],
       [:entry_id, :slate_date, :source, :section, :confidence, :n_legs,
        :breakeven, :ev_claimed, :stake, :status, :graded_legs, :pushed,
-       :payout, :legs_json]
+       :payout, :legs_json, :trigger]
     )
   end
 
@@ -118,6 +118,34 @@ defmodule BoardLive.Paper do
       }
     end)
     |> Enum.sort_by(&{is_nil(&1.roi), &1.roi || 0.0})
+  end
+
+  @doc """
+  The daily push against the simulated bettor, never merged into one figure.
+
+  `push` is what a human was actually sent, including the entries shown under
+  breakeven. `auto` is a bot placing every +EV call it saw during the day.
+  Summing them would report the maximum of many draws as though it were one
+  recommendation -- the max_by(line_edge) failure in a new costume.
+  """
+  def by_trigger(rows) do
+    rows
+    |> Enum.group_by(&(&1.trigger || "push"))
+    |> Enum.map(fn {trigger, group} ->
+      s = summary(group)
+
+      %{
+        trigger: trigger,
+        recorded: s.recorded,
+        settled: s.settled,
+        won: s.won,
+        lost: s.lost,
+        roi: s.roi,
+        gradeable_pct:
+          if(s.recorded > 0, do: 100.0 * s.settled / s.recorded, else: 0.0)
+      }
+    end)
+    |> Enum.sort_by(& &1.trigger)
   end
 
   @doc """

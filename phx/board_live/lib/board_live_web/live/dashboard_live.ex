@@ -62,6 +62,7 @@ defmodule BoardLiveWeb.DashboardLive do
      |> assign(:paper_summary, nil)
      |> assign(:paper_sections, [])
      |> assign(:paper_sources, [])
+     |> assign(:paper_triggers, [])
      |> assign(:paper_open, nil)
      |> assign(:agents, [])
      |> assign(:agent_answers, %{})
@@ -730,6 +731,7 @@ defmodule BoardLiveWeb.DashboardLive do
     |> assign(:paper_summary, BoardLive.Paper.summary(rows))
     |> assign(:paper_sections, BoardLive.Paper.by_section(rows))
     |> assign(:paper_sources, BoardLive.Paper.by_source(rows))
+    |> assign(:paper_triggers, BoardLive.Paper.by_trigger(rows))
   end
 
   defp select_tab(socket, tab) do
@@ -1782,6 +1784,7 @@ defmodule BoardLiveWeb.DashboardLive do
         :if={@tab == "paper" and @paper_summary != nil}
         summary={@paper_summary}
         sources={@paper_sources}
+        triggers={@paper_triggers}
         sections={@paper_sections}
         entries={@paper_entries}
         open_entry={@paper_open}

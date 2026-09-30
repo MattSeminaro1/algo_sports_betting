@@ -532,6 +532,7 @@ def check_raw_snapshots() -> Check:
 EXPECTED_TASKS = ["algo - coverage audit 8AM CT", "algo - account batch",
                   "algo - analyst", "algo - agent streaming",
                   "algo - paper record", "algo - paper settle",
+                  "algo - paper auto",
                   "algo - agent sre", "algo - agent pm", "algo - agent writer",
                   "algo - watchdog", "algo - compact events", "algo - sync games",
                   "algo - settle outcomes", "algo - settle espn",

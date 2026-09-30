@@ -52,6 +52,12 @@ CREATE TABLE IF NOT EXISTS paper_entries(
     ev_claimed  REAL,               -- what the recommender said the EV was
     stake       REAL NOT NULL DEFAULT 1.0,
     legs_json   TEXT NOT NULL,      -- [{player,key,side,line,stat}, ...]
+    -- push | auto. See the ensure_column call below for what the distinction
+    -- means and why the two are never summed. It is declared HERE as well so a
+    -- fresh database has it: the schema describes a new install and
+    -- ensure_column migrates a live one, and a column that exists in only one of
+    -- those places works in production and fails in every test.
+    trigger     TEXT DEFAULT 'push',
     -- filled by settlement, NULL until then
     status      TEXT,               -- won | lost | void | ungradeable
     graded_legs INTEGER,            -- how many of n_legs could be graded
@@ -69,9 +75,31 @@ CREATE INDEX IF NOT EXISTS ix_paper_status ON paper_entries(status, slate_date);
 
 db.register(_SCHEMA)
 
+# WHAT PROMPTED THE ENTRY, added 2026-09-30 and kept separate from `source` on
+# purpose. `source` is WHICH RECOMMENDER said it; this is WHY it was recorded:
+#
+#   push   it was in the report or shortlist a human was actually sent. This is
+#          the question "would following the daily push have made money".
+#   auto   a simulated bettor watching the board through the day placed it
+#          because the recommender called it +EV. A different question: "would a
+#          bot acting on every +EV call have made money".
+#
+# THEY MUST NOT BE MERGED INTO ONE ROI WITHOUT SAYING SO, and the reason is this
+# repo's oldest lesson. `max_by(line_edge)` maximised reported edge by selecting
+# the worst-quality book; sampling the same board twelve times a day and keeping
+# what looks best is the same operation wearing a different hat. Mixing the two
+# would report the maximum of many draws as though it were one recommendation.
+#
+# What makes `auto` legitimate rather than that failure: PrizePicks entries lock
+# at game time, so an entry the board offered at 10am for a 7pm game is a real
+# placeable bet and not a retrospective pick. And the unique index dedupes on the
+# LEG SET, so re-sampling the same recommendation hourly records it once -- the
+# count grows only when the recommendation itself changes.
+db.ensure_column("paper_entries", "trigger", "TEXT DEFAULT 'push'")
+
 
 def record(slate_date: str, source: str, plays: list[dict],
-           stake: float = 1.0) -> int:
+           stake: float = 1.0, trigger: str = "push") -> int:
     """Write what would have been placed. Returns rows actually inserted.
 
     `INSERT OR IGNORE` against the unique index, so re-recording the same
@@ -93,6 +121,7 @@ def record(slate_date: str, source: str, plays: list[dict],
             # sort_keys so the same entry serialises identically every time;
             # without it the unique index would not deduplicate.
             json.dumps(legs, sort_keys=True),
+            trigger,
         ))
     if not rows:
         return 0
@@ -100,8 +129,8 @@ def record(slate_date: str, source: str, plays: list[dict],
         cur = con.executemany(
             "INSERT OR IGNORE INTO paper_entries("
             "placed_ts, slate_date, source, section, confidence, n_legs, "
-            "breakeven, ev_claimed, stake, legs_json) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?)", rows)
+            "breakeven, ev_claimed, stake, legs_json, trigger) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?)", rows)
         con.commit()
     return cur.rowcount or 0
 
@@ -270,7 +299,8 @@ def settle_slate(slate_date: str) -> dict:
 
 
 def pnl(source: str | None = None, section: str | None = None,
-        days: float = 365.0, min_entries: int = 1) -> dict:
+        days: float = 365.0, min_entries: int = 1,
+        trigger: str | None = None) -> dict:
     """Return per unit staked, over SETTLED entries only.
 
     UNGRADEABLE ENTRIES ARE EXCLUDED FROM BOTH SIDES, not counted as losses.
@@ -287,6 +317,9 @@ def pnl(source: str | None = None, section: str | None = None,
     if section:
         where.append("section = ?")
         args.append(section)
+    if trigger:
+        where.append("COALESCE(trigger, 'push') = ?")
+        args.append(trigger)
 
     rows = [dict(r) for r in db.connect().execute(
         f"SELECT stake, payout, status, slate_date FROM paper_entries "
@@ -340,6 +373,27 @@ def by_source(days: float = 365.0) -> list[dict]:
                               if r["total"] else 0.0)
         out.append(d)
     return sorted(out, key=lambda d: (d.get("roi") is None, d.get("roi") or 0))
+
+
+def by_trigger(days: float = 365.0) -> list[dict]:
+    """The daily push against the simulated bettor, never merged.
+
+    See the `trigger` column comment: these answer different questions, and one
+    combined ROI over both would report the maximum of many draws as though it
+    were a single recommendation -- the `max_by(line_edge)` failure again.
+    """
+    out = []
+    for r in db.connect().execute(
+            "SELECT COALESCE(trigger, 'push') AS trigger, COUNT(*) AS total, "
+            "SUM(status IN ('won','lost','void')) AS settled "
+            "FROM paper_entries GROUP BY 1"):
+        d = pnl(trigger=r["trigger"], days=days)
+        d["trigger"] = r["trigger"]
+        d["recorded"] = r["total"]
+        d["gradeable_pct"] = (round(100.0 * (r["settled"] or 0) / r["total"], 1)
+                              if r["total"] else 0.0)
+        out.append(d)
+    return sorted(out, key=lambda d: d["trigger"])
 
 
 def by_section(days: float = 365.0) -> list[dict]:

@@ -173,16 +173,39 @@ class TestTonightOnly:
             monkeypatch, [hours_left * 0.25, hours_left * 0.75], tonight=True)
         assert len(kept) == 1
 
+    @staticmethod
+    def _mixed_offsets():
+        """Offsets for one leg TONIGHT and one TOMORROW, whatever the hour.
+
+        Fixed offsets cannot express this. [5, 26] means "tonight and tomorrow"
+        only while more than five hours remain before the cutoff -- run at 22:02
+        local, `now + 5h` is already past midnight and BOTH legs are tomorrow, so
+        the test failed on working code. Same fault as
+        test_an_all_tonight_entry_survives, which was anchored on 2026-09-30; these
+        two were left behind because the suite happened to run before 19:00 that
+        day and they passed.
+        """
+        import datetime
+
+        import batch_pickem.daily as d
+
+        now = datetime.datetime.now(datetime.timezone.utc)
+        hours_left = (d._tonight_cutoff() - now).total_seconds() / 3600.0
+        # Half the remaining window is comfortably inside tonight; the cutoff
+        # plus an hour is comfortably outside it.
+        return [hours_left * 0.5, hours_left + 1.0]
+
     # THE REGRESSION. One leg tonight, one tomorrow -- this used to survive.
     def test_a_leg_tomorrow_disqualifies_the_whole_entry(self, monkeypatch):
-        kept, reasons = self._run(monkeypatch, [5, 26], tonight=True)
+        kept, reasons = self._run(monkeypatch, self._mixed_offsets(),
+                                  tonight=True)
 
         assert kept == [], "an entry with a leg tomorrow survived --tonight"
         assert any("after tonight" in r for r in reasons), \
             f"dropped without naming why: {reasons}"
 
     def test_without_the_flag_a_mixed_entry_is_kept(self, monkeypatch):
-        kept, _ = self._run(monkeypatch, [5, 26], tonight=False)
+        kept, _ = self._run(monkeypatch, self._mixed_offsets(), tonight=False)
 
         assert len(kept) == 1, "--tonight must be opt-in, not the default"
 

@@ -336,3 +336,92 @@ def test_an_unreadable_record_suppresses_nothing(monkeypatch):
     d._apply_paper_suppression()
 
     assert len(d._PLAYS) == 1
+
+
+# ------------------------------------------- the simulated bettor (trigger=auto)
+
+def test_the_simulated_bettor_is_recorded_separately_from_the_push():
+    """THE DISTINCTION THAT STOPS THIS BECOMING max_by(line_edge). Sampling one
+    board repeatedly and keeping what looks best is that failure exactly; the two
+    triggers answer different questions and are never summed."""
+    plays = [{"section": "edge", "confidence": "MED", "ev": 0.2,
+              "breakeven": 3.2, "legs": [_leg("A"), _leg("B")]}]
+    other = [{"section": "edge", "confidence": "MED", "ev": 0.2,
+              "breakeven": 3.2, "legs": [_leg("C"), _leg("D")]}]
+
+    paperstore.record("2026-09-30", "elixir", plays, trigger="push")
+    paperstore.record("2026-09-30", "elixir", other, trigger="auto")
+
+    triggers = {d["trigger"]: d for d in paperstore.by_trigger()}
+
+    assert triggers["push"]["recorded"] == 1
+    assert triggers["auto"]["recorded"] == 1
+
+
+def test_resampling_an_unchanged_recommendation_places_nothing():
+    """The property that makes hourly sampling honest rather than inflationary:
+    the same leg set is one bet however often it is offered."""
+    plays = [{"section": "edge", "confidence": "MED", "ev": 0.2,
+              "breakeven": 3.2, "legs": [_leg("A"), _leg("B")]}]
+
+    first = paperstore.record("2026-09-30", "elixir", plays, trigger="auto")
+    again = paperstore.record("2026-09-30", "elixir", plays, trigger="auto")
+
+    assert first == 1
+    assert again == 0, "re-sampling the same board recorded a second bet"
+
+
+def test_the_bettor_only_places_what_the_recommender_calls_positive_ev(monkeypatch):
+    from run import paper
+
+    body = """
+TITLE: whatever
+#1  [MED]  12.0% EV  |  2-leg  |  need 3.00x+
+  - Good Player Over 1.5 Hits  (HIGH, 3 books)
+  - Second Player Over 0.5 Hits  (HIGH, 3 books)
+
+#2  [LOW]  -8.0% EV  |  2-leg  |  need 3.00x+   [UNDER BREAKEVEN]
+  - Bad Player Under 2.5 Hits  (LOW, 1 book)
+  - Other Player Under 1.5 Hits  (LOW, 1 book)
+"""
+    r = paper.record_elixir(body=body, slate="2026-09-30", trigger="auto",
+                            min_ev=0.0)
+
+    assert r["found"] == 2, "both entries were parsed"
+    assert r["eligible"] == 1, "only the +EV entry is placeable"
+    assert r["recorded"] == 1
+
+
+def test_the_push_records_the_under_breakeven_entries_too(monkeypatch):
+    """The bettor filters; the push must not. Recording only what the model felt
+    good about would be a flattering denominator."""
+    from run import paper
+
+    body = """
+TITLE: whatever
+#1  [LOW]  -8.0% EV  |  2-leg  |  need 3.00x+   [UNDER BREAKEVEN]
+  - Bad Player Under 2.5 Hits  (LOW, 1 book)
+  - Other Player Under 1.5 Hits  (LOW, 1 book)
+"""
+    r = paper.record_elixir(body=body, slate="2026-09-30")
+
+    assert r["recorded"] == 1, "an under-breakeven entry was dropped from the push"
+
+
+def test_the_best_single_leg_is_not_swept_into_an_entry():
+    """The push prints it as explicitly not placeable alone."""
+    from run import paper
+    from run.compare_push import parse_legs
+
+    body = """
+#1  [MED]  12.0% EV  |  2-leg  |  need 3.00x+
+  - First Player Over 1.5 Hits  (HIGH, 3 books)
+  - Second Player Over 0.5 Hits  (HIGH, 3 books)
+
+BEST SINGLE LEG (not placeable alone)
+  - Third Player Over 2.5 Hits
+"""
+    plays = paper._parse_elixir_plays(body, parse_legs)
+
+    assert len(plays) == 1
+    assert len(plays[0]["legs"]) == 2, "the single leg became a third leg"

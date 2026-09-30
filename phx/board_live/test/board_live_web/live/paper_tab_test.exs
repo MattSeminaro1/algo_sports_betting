@@ -33,6 +33,7 @@ defmodule BoardLiveWeb.PaperTabTest do
       graded_legs: Keyword.get(opts, :graded, 2),
       pushed: Keyword.get(opts, :pushed, 0),
       payout: payout,
+      trigger: Keyword.get(opts, :trigger, "push"),
       legs_json: ~s([{"player":"A","stat":"hits","line":1.5,"side":"Over"}])
     }
   end
@@ -134,6 +135,32 @@ defmodule BoardLiveWeb.PaperTabTest do
     assert elixir.gradeable_pct == 0.0
   end
 
+  test "the push and the simulated bettor are never summed into one ROI" do
+    # push shows everything a human was sent, including under-breakeven entries;
+    # auto is a bot acting on every +EV call. Summing them would report the
+    # maximum of many draws as one recommendation.
+    rows = [
+      %{row("won", 3.0, trigger: "push") | source: "batch"},
+      %{row("lost", 0.0, trigger: "auto") | source: "elixir"}
+    ]
+
+    by = BoardLive.Paper.by_trigger(rows)
+    push = Enum.find(by, &(&1.trigger == "push"))
+    auto = Enum.find(by, &(&1.trigger == "auto"))
+
+    assert_in_delta push.roi, 2.0, 0.0001
+    assert_in_delta auto.roi, -1.0, 0.0001
+    assert length(by) == 2, "the two triggers were merged"
+  end
+
+  test "an entry with no trigger recorded counts as a push" do
+    # Rows written before the column existed have it NULL. They came from the
+    # daily report, so push is the truthful default -- not a third bucket.
+    rows = [%{row("won", 3.0) | trigger: nil}]
+
+    assert hd(BoardLive.Paper.by_trigger(rows)).trigger == "push"
+  end
+
   test "the equity curve accumulates settled entries in slate order" do
     rows = [
       row("won", 3.0, slate: "2026-09-02", id: 2),
@@ -162,6 +189,25 @@ defmodule BoardLiveWeb.PaperTabTest do
     assert html =~ "Paper record" or html =~ "Nothing settled yet"
     assert html =~ "By recommender"
     assert html =~ "By section"
+  end
+
+  test "the entries table names the recommender", %{conn: conn} do
+    # Without it the table is a list of bets with no way to tell whose they were,
+    # and batch and elixir routinely recommend different leagues entirely.
+    {:ok, view, _html} = live(conn, "/")
+
+    html = view |> element("button", "Paper") |> render_click()
+
+    assert html =~ ">from<", "the entries table has no recommender column"
+  end
+
+  test "the tab keeps the push and the bot visibly separate", %{conn: conn} do
+    {:ok, view, _html} = live(conn, "/")
+
+    html = view |> element("button", "Paper") |> render_click()
+
+    assert html =~ "Push vs simulated bettor"
+    assert html =~ "They are never summed"
   end
 
   test "the tab says a leg rate is not a return", %{conn: conn} do
