@@ -226,6 +226,29 @@ $Jobs = @(
   # legs from them. data/raw still holds the boards, so replaying them
   # recovers what the prune removed. Cheap: 6 snapshots, no network beyond
   # the free schedule and box-score calls both settle jobs already make.
+  # PAPER TRADING, in two halves at the two moments they can work.
+  #
+  # RECORD at 17:25, just after push compare (17:20) and the snapshot (17:10):
+  # the report exists, the games have not started, and the entry is therefore a
+  # PREDICTION rather than a backtest. That ordering is the whole value -- this
+  # archive has produced a correlation lift that backtested beautifully and
+  # replicated at r = 0.027, so a record fixed before the outcome existed is
+  # worth more than a much larger one that was not.
+  #
+  # SETTLE at 11:05, after settle_outcomes (10:20), settle_espn (10:35) and
+  # backfill (10:50) have written the ground truth. Settling before them finds
+  # nothing gradeable and marks good entries "ungradeable" -- which is honest but
+  # wastes the slate, since only pending entries are ever revisited.
+  @{ Name = "algo - paper record"
+     Cmd  = Join-Path $Root ".venv\Scripts\python.exe"
+     Arg  = "-m run.paper --record"
+     At   = "17:25"
+     Desc = "Records what the report recommended, before the games are played" },
+  @{ Name = "algo - paper settle"
+     Cmd  = Join-Path $Root ".venv\Scripts\python.exe"
+     Arg  = "-m run.paper --settle"
+     At   = "11:05"
+     Desc = "Prices yesterday's recommendations against what actually happened" },
   @{ Name = "algo - backfill graded"
      Cmd  = Join-Path $Root ".venv\Scripts\python.exe"
      Arg  = "-m run.backfill --all-leagues --limit 6"

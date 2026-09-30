@@ -294,6 +294,50 @@ def _in_slate(legs: list) -> list:
     return out
 
 
+def _apply_paper_suppression() -> None:
+    """Drop sections the PAPER RECORD has measured as losing.
+
+    THE ONLY PLACE A MEASUREMENT CHANGES WHAT GETS RECOMMENDED, and it can only
+    ever subtract. That is the repo's existing rule, from shared/alerts.py: a
+    simulation may turn something off, never on. "This looks profitable in the
+    record" is the claim this project has been wrong about most often -- a
+    correlation lift that replicated at r = 0.027, a ranking rule that maximised
+    edge by choosing the worst book, a 67.5% goblin rate that pays -41%. Losing
+    is the easier thing to establish: a negative return over thirty entries is
+    evidence; a positive one is a coin that came up heads.
+
+    Nothing is written down. run.paper derives the suppression from the record
+    every time it is asked, so it cannot outlive the evidence for it -- a section
+    comes back on its own when its return does.
+
+    WHY THE DROP IS ANNOUNCED IN _DROPS: a play vanishing from TOP PLAYS with no
+    reason given is indistinguishable from the model not finding one, and this
+    report's whole design is that the absence of a recommendation says WHY.
+    """
+    try:
+        from run.paper import suppressed_sections
+    except Exception:  # noqa: BLE001 -- the report must never fail over this
+        return
+    try:
+        sup = {d["section"] for d in suppressed_sections()
+               if d.get("source") == "batch"}
+    except Exception:  # noqa: BLE001 -- an unreadable record suppresses nothing
+        return
+    if not sup:
+        return
+    before = len(_PLAYS)
+    kept = [p for p in _PLAYS if p.section not in sup]
+    for p in _PLAYS:
+        if p.section in sup:
+            _bump(_DROPS.setdefault("reasons", {}),
+                  f"section {p.section} is suppressed: the paper record has it "
+                  f"losing (python -m run.paper --sections)")
+    _PLAYS[:] = kept
+    if before != len(kept):
+        print(f"suppressed {before - len(kept)} play(s) from measured-losing "
+              f"section(s): {', '.join(sorted(sup))}")
+
+
 def _apply_locks(tonight_only: bool = False) -> None:
     """Drop already-locked plays and annotate the rest with minutes-to-lock.
 
@@ -1505,6 +1549,7 @@ def _build_report() -> None:
 
     _apply_locks(tonight_only="--tonight" in sys.argv)  # drop locked (and,
     # with --tonight, tomorrow's) plays; annotate minutes-to-lock
+    _apply_paper_suppression()
     top_block, concentration = _top_plays_block()
     parts = [
         f"# Daily edge report -- {today} {time.strftime('%H:%M')}",

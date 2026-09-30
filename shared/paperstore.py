@@ -1,0 +1,303 @@
+"""Entries the recommender WOULD have placed, and what they would have paid.
+
+WHY THIS AND NOT run/shadow.py, which already grades what was recommended: that
+module scores LEGS, and says so in its own docstring. An entry is all-must-hit,
+so a leg rate does not convert to money by any route a human can do in their
+head. The goblin tier settled that argument on 2026-09-29: 67.5% of legs land,
+the rate replicates across halves, and a real 3-pick containing one pays 3.5x
+for a -41% expected return. A leg scoreboard reading "67%" beside that is not
+wrong, it is unrelated to the question.
+
+So this records the ENTRY -- its legs, its size, the multiplier it needed and the
+one it would have been paid -- and settles it against `graded_legs` afterwards.
+
+NOTHING IS TUNED ON THIS, WHICH IS THE POINT. Every row is written before the
+games are played, from a report that was already generated for a human. That
+makes it a forward record rather than a backtest, and the difference is the
+whole value: this archive has produced a pair-correlation lift that backtested
+beautifully and replicated at r = 0.027, and a ranking rule that maximised
+reported edge by selecting the worst-quality book. A forward record is immune to
+both, because the prediction was fixed before the outcome existed.
+
+A PUSH IS NOT A LOSS and the arithmetic has to know it. A whole-number line that
+lands exactly voids the leg and re-prices the entry at the rung for its
+surviving size -- a 3-pick with one push pays the 2-pick multiplier. Counting it
+as a loss is how reported ROI once read -16.6% when the ledger said -7.1%:
+thirty-seven refunds treated as total losses. `batch_pickem.pushes` already
+holds that table; this defers to it rather than restating it.
+
+STAKE IS FLAT AND FICTIONAL. One unit per entry, so the P&L is a return per
+entry and not a bankroll simulation. Kelly sizing on an edge this archive has
+not established would be a second unmeasured decision stacked on the first.
+"""
+
+from __future__ import annotations
+
+import datetime
+import json
+import time
+
+from shared import db
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS paper_entries(
+    entry_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+    placed_ts   REAL NOT NULL,
+    slate_date  TEXT NOT NULL,
+    source      TEXT NOT NULL,      -- batch | elixir
+    section     TEXT,               -- edge | promo | corr-<league>
+    confidence  TEXT,               -- HIGH | MED | LOW
+    n_legs      INTEGER NOT NULL,
+    breakeven   REAL,               -- multiplier the app had to show to be +EV
+    ev_claimed  REAL,               -- what the recommender said the EV was
+    stake       REAL NOT NULL DEFAULT 1.0,
+    legs_json   TEXT NOT NULL,      -- [{player,key,side,line,stat}, ...]
+    -- filled by settlement, NULL until then
+    status      TEXT,               -- won | lost | void | ungradeable
+    graded_legs INTEGER,            -- how many of n_legs could be graded
+    pushed      INTEGER,            -- legs that landed exactly on the line
+    payout      REAL,               -- multiple returned, 0.0 for a loss
+    settled_ts  REAL
+);
+-- ONE ENTRY PER (slate, source, section, legs). A report re-read at 17:20 and
+-- again at 17:40 is the same recommendation, not two, and counting it twice
+-- would inflate every rate by however often the job happened to run.
+CREATE UNIQUE INDEX IF NOT EXISTS ux_paper_entry
+    ON paper_entries(slate_date, source, section, legs_json);
+CREATE INDEX IF NOT EXISTS ix_paper_status ON paper_entries(status, slate_date);
+"""
+
+db.register(_SCHEMA)
+
+
+def record(slate_date: str, source: str, plays: list[dict],
+           stake: float = 1.0) -> int:
+    """Write what would have been placed. Returns rows actually inserted.
+
+    `INSERT OR IGNORE` against the unique index, so re-recording the same
+    report is free and idempotent -- the 17:20 job and a hand re-run on the same
+    slate must not produce two entries for one recommendation.
+    """
+    if not plays:
+        return 0
+    con = db.connect()
+    rows = []
+    for p in plays:
+        legs = p.get("legs") or []
+        if not legs:
+            continue
+        rows.append((
+            time.time(), slate_date, source, p.get("section"),
+            p.get("confidence"), len(legs), p.get("breakeven"),
+            p.get("ev"), stake,
+            # sort_keys so the same entry serialises identically every time;
+            # without it the unique index would not deduplicate.
+            json.dumps(legs, sort_keys=True),
+        ))
+    if not rows:
+        return 0
+    with db.write_lock:
+        cur = con.executemany(
+            "INSERT OR IGNORE INTO paper_entries("
+            "placed_ts, slate_date, source, section, confidence, n_legs, "
+            "breakeven, ev_claimed, stake, legs_json) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?)", rows)
+        con.commit()
+    return cur.rowcount or 0
+
+
+def pending(slate_date: str | None = None) -> list[dict]:
+    """Entries with no settlement yet."""
+    sql = ("SELECT * FROM paper_entries WHERE status IS NULL"
+           + (" AND slate_date = ?" if slate_date else "")
+           + " ORDER BY entry_id")
+    args = (slate_date,) if slate_date else ()
+    return [dict(r) for r in db.connect().execute(sql, args)]
+
+
+def settle(entry: dict, outcomes: dict) -> dict:
+    """Grade one entry. `outcomes` maps (key, stat, line) -> graded leg row.
+
+    WHAT EACH STATUS MEANS, because the distinction between "lost" and "cannot
+    be graded" is the one that decides whether a rate means anything:
+
+      ungradeable  at least one leg has no outcome in the archive. The entry is
+                   NOT a loss -- it is unknown, and counting unknowns as losses
+                   is how a coverage gap turns into a fake losing record.
+      void         every leg that could be graded pushed. Stake returned.
+      lost         any graded leg missed. All-must-hit, so one miss ends it.
+      won          every leg hit or pushed, and at least one hit.
+    """
+    legs = json.loads(entry["legs_json"])
+    graded, pushed, missed = 0, 0, 0
+    for leg in legs:
+        row = outcomes.get(_leg_key(leg))
+        if row is None:
+            continue
+        graded += 1
+        if row["is_push"]:
+            pushed += 1
+        elif not _hit(row, leg["side"]):
+            missed += 1
+
+    if graded < len(legs):
+        return {"status": "ungradeable", "graded_legs": graded,
+                "pushed": pushed, "payout": None}
+    if missed:
+        return {"status": "lost", "graded_legs": graded, "pushed": pushed,
+                "payout": 0.0}
+
+    from batch_pickem.pushes import entry_multiplier_after_pushes
+
+    mult = entry_multiplier_after_pushes(len(legs), pushed)
+    if pushed == len(legs):
+        # Every leg voided: the entry never resolved and the stake comes back.
+        return {"status": "void", "graded_legs": graded, "pushed": pushed,
+                "payout": 1.0}
+    return {"status": "won", "graded_legs": graded, "pushed": pushed,
+            "payout": float(mult or 0.0)}
+
+
+def _hit(row, side: str) -> bool:
+    """Did the leg the recommender took actually land?
+
+    `over_hit` is recorded from the OVER's point of view, always. A leg taken
+    UNDER wins exactly when the over did not -- reading over_hit directly for
+    an under is how a hit rate comes out as its own complement.
+    """
+    over = bool(row["over_hit"])
+    return over if side in ("over", "Over", "MORE") else not over
+
+
+def _leg_key(leg: dict) -> tuple:
+    from shared.names import name_key
+
+    return (leg.get("key") or name_key(leg.get("player", "")),
+            (leg.get("stat") or "").lower(), float(leg.get("line") or 0))
+
+
+def outcome_index(slate_date: str) -> dict:
+    """(key, stat, line) -> graded leg, for one slate.
+
+    Keyed on the LINE as well as the stat: PrizePicks lists the same player and
+    stat at several lines (a demon at 7.5, a goblin at 4.5), and matching on
+    stat alone would settle a recommendation against a different offer. That is
+    the same mistake a far-out-props check made earlier in this project's
+    history, where matching on player name alone reported 82% of a population
+    that turned out to be 9% of it.
+    """
+    from shared.names import name_key
+
+    idx = {}
+    for r in db.connect().execute(
+            "SELECT player, stat, line, over_hit, is_push FROM graded_legs "
+            "WHERE game_date = ?", (slate_date,)):
+        idx[(name_key(r["player"] or ""), (r["stat"] or "").lower(),
+             float(r["line"]))] = r
+    return idx
+
+
+def apply_settlement(entry_id: int, result: dict) -> None:
+    con = db.connect()
+    with db.write_lock:
+        con.execute(
+            "UPDATE paper_entries SET status=?, graded_legs=?, pushed=?, "
+            "payout=?, settled_ts=? WHERE entry_id=?",
+            (result["status"], result["graded_legs"], result["pushed"],
+             result["payout"], time.time(), entry_id))
+        con.commit()
+
+
+def settle_slate(slate_date: str) -> dict:
+    """Settle every pending entry for one slate. Returns a tally."""
+    rows = pending(slate_date)
+    if not rows:
+        return {"slate": slate_date, "settled": 0}
+    idx = outcome_index(slate_date)
+    tally: dict = {"slate": slate_date, "settled": 0, "won": 0, "lost": 0,
+                   "void": 0, "ungradeable": 0}
+    for e in rows:
+        r = settle(e, idx)
+        apply_settlement(e["entry_id"], r)
+        tally["settled"] += 1
+        tally[r["status"]] += 1
+    return tally
+
+
+def pnl(source: str | None = None, section: str | None = None,
+        days: float = 365.0, min_entries: int = 1) -> dict:
+    """Return per unit staked, over SETTLED entries only.
+
+    UNGRADEABLE ENTRIES ARE EXCLUDED FROM BOTH SIDES, not counted as losses.
+    They are a coverage fact, and folding them in would make the record look
+    worse the less of the board the archive can grade -- rewarding narrow
+    coverage with a flattering number.
+    """
+    since = time.time() - days * 86400
+    where = ["placed_ts >= ?", "status IN ('won','lost','void')"]
+    args: list = [since]
+    if source:
+        where.append("source = ?")
+        args.append(source)
+    if section:
+        where.append("section = ?")
+        args.append(section)
+
+    rows = [dict(r) for r in db.connect().execute(
+        f"SELECT stake, payout, status, slate_date FROM paper_entries "
+        f"WHERE {' AND '.join(where)}", args)]
+    if len(rows) < min_entries:
+        return {"entries": len(rows), "ready": False,
+                "why": f"{len(rows)} settled entries; {min_entries} needed"}
+
+    staked = sum(r["stake"] for r in rows)
+    returned = sum((r["payout"] or 0.0) * r["stake"] for r in rows)
+    slates = len({r["slate_date"] for r in rows})
+    return {
+        "entries": len(rows),
+        "slates": slates,
+        "won": sum(1 for r in rows if r["status"] == "won"),
+        "lost": sum(1 for r in rows if r["status"] == "lost"),
+        "void": sum(1 for r in rows if r["status"] == "void"),
+        "staked": round(staked, 2),
+        "returned": round(returned, 2),
+        "roi": round(returned / staked - 1.0, 4) if staked else None,
+        "ready": True,
+    }
+
+
+def by_section(days: float = 365.0) -> list[dict]:
+    """ROI per section, with how much of each section can be graded at all.
+
+    `gradeable_pct` IS NOT A DETAIL. Measured 2026-09-30 on the first fifteen
+    recorded entries: `edge` graded 4 of 6, `promo` graded 0 of 6, WNBA 0 of 2,
+    Dota2 0 of 1. A flash sale's whole point is a line no book offers -- 0.5
+    passing yards -- and `graded_legs` carries the real board lines, so a promo
+    entry has no counterpart to settle against and never will.
+
+    So the record sees ONE section, and it is not a random one: the sections it
+    cannot see are where the largest claimed EVs live. A suppression rule reading
+    ROI alone would therefore only ever punish the section that has evidence,
+    while the unmeasurable ones ran unchecked -- precisely backwards. Reporting
+    coverage beside the return makes "we do not know about promo" visible instead
+    of implied.
+
+    EVERY section is listed, including ones with nothing settled, for the same
+    reason: a section absent from this table reads as fine.
+    """
+    out = []
+    for r in db.connect().execute(
+            "SELECT source, section, COUNT(*) AS total, "
+            "SUM(status IN ('won','lost','void')) AS settled "
+            "FROM paper_entries GROUP BY source, section"):
+        d = pnl(source=r["source"], section=r["section"], days=days)
+        d["source"], d["section"] = r["source"], r["section"]
+        d["recorded"] = r["total"]
+        d["gradeable_pct"] = (round(100.0 * (r["settled"] or 0) / r["total"], 1)
+                              if r["total"] else 0.0)
+        out.append(d)
+    return sorted(out, key=lambda d: (d.get("roi") is None, d.get("roi") or 0))
+
+
+def today() -> str:
+    return datetime.date.today().isoformat()

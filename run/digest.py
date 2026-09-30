@@ -229,6 +229,37 @@ def build(days: float = 1.0) -> tuple[str, str]:
     except Exception:  # noqa: BLE001
         pass
 
+    # --- what the recommendations would have PAID ---
+    #
+    # The one number in this report that is about money rather than about
+    # whether the machine ran. It is deliberately next to the tier hit rates
+    # above and deliberately not the same thing: goblin legs land 65.9% and a
+    # 3-pick containing one pays 3.5x, which loses. A leg rate and a return are
+    # different questions and printing them adjacent is the honest way to show
+    # it.
+    try:
+        from shared import paperstore
+
+        pnl = paperstore.pnl(days=60.0)
+        L.append("")
+        if pnl.get("ready"):
+            L.append(f"PAPER    {pnl['entries']} settled entries, "
+                     f"{pnl['won']}W/{pnl['lost']}L/{pnl['void']}V  ->  "
+                     f"ROI {pnl['roi']:+.1%}")
+        else:
+            L.append(f"PAPER    {pnl.get('why', 'no settled entries yet')}")
+        # HOW MUCH OF THE BOARD THIS CAN SEE AT ALL, because the sections it
+        # cannot grade are the ones with the biggest claimed EVs -- a promo entry
+        # bets a flash line no book offers, so graded_legs has no counterpart.
+        blind = [d for d in paperstore.by_section(days=60.0)
+                 if d.get("gradeable_pct", 0) == 0 and d.get("recorded", 0)]
+        if blind:
+            L.append("         unmeasurable: "
+                     + ", ".join(f"{d['section']} ({d['recorded']})"
+                                 for d in blind))
+    except Exception:  # noqa: BLE001 -- a reporting line must never fail the digest
+        pass
+
     # --- what the analyst found overnight ---
     #
     # THE ANALYST WROTE TO data/agents/*.md AND NOBODY EVER OPENED IT. A daily
