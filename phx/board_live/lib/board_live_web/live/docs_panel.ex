@@ -1145,6 +1145,59 @@ defmodule BoardLiveWeb.DocsPanel do
         games it says "inferred" rather than pretending.
       </p>
 
+      <h2 class="text-lg font-semibold">The Paper tab: a leg rate is not money</h2>
+      <p>
+        <code>run/shadow.py</code> has graded what the recommenders SAID since
+        2026-09-26, and it scores <strong>legs</strong> -- it says so in its own
+        docstring. An entry is all-must-hit, so a leg rate does not convert to a
+        return: goblin legs land about 66% of the time across 339 games, and a
+        real 3-pick containing one pays 3.5x, which loses 41%. Reporting the 66%
+        beside that is a fact implying a falsehood.
+      </p>
+      <p>
+        So <code>shared/paperstore.py</code> records the <strong>entry</strong> --
+        its legs, its size, the multiplier it needed and the one it would have
+        been paid -- at 17:25, before the games, and settles it against
+        <code>graded_legs</code> at 11:05 the next morning once
+        <code>settle_outcomes</code>, <code>settle_espn</code> and
+        <code>backfill</code> have written the ground truth. Recorded before the
+        outcome exists, so nothing is tuned on it. One flat unit per entry: a
+        return per recommendation, not a bankroll. The Paper tab reads those rows;
+        the Performance tab next to it is the REAL ledger, in dollars.
+      </p>
+      <p>
+        Three distinctions the arithmetic turns on, each of which has produced a
+        wrong number here before. A <strong>push</strong> voids the leg and
+        re-prices the entry at the rung for its surviving size -- counting pushes
+        as losses is how reported ROI once read &minus;16.6% against a real
+        &minus;7.1%. An <strong>ungradeable</strong> entry is unknown rather than
+        lost, and is excluded from both sides of the ROI, because folding unknowns
+        in makes the record look worse the LESS of the board can be graded. And
+        <code>over_hit</code> is recorded from the over's point of view always, so
+        an under read directly off it yields exactly its own complement.
+      </p>
+      <p>
+        <strong>The grade% column matters as much as the ROI.</strong> A promo
+        entry bets a flash line no sportsbook quotes, so the archive has no
+        outcome to settle it against and never will -- measured 2026-09-30 on the
+        first fifteen entries: edge 67% gradeable, promo 0%, WNBA 0%, Dota2 0%.
+        The sections this record cannot see are exactly the ones carrying the
+        largest claimed EVs, so the tab names them above the returns instead of
+        omitting them.
+      </p>
+      <p>
+        <strong>The feedback is off-only.</strong>
+        <code>run/paper.py --suppressed</code> names sections measured as clearly
+        losing over at least 30 settled entries, and
+        <code>batch_pickem/daily.py</code> drops them, recording the reason so an
+        absent play explains itself. Nothing can promote a section, raise a stake
+        or enable an alert -- that is <code>shared/alerts.py</code>'s rule, and the
+        reason is that "this looks profitable in the record" is the claim this
+        project has been wrong about most often. Losing is the easier thing to
+        establish: a negative return over 30 entries is evidence, a positive one
+        is a coin that came up heads.
+      </p>
+
       <h2 class="text-lg font-semibold">Push top 3: why the correlated pairs are not in it</h2>
       <p>
         The Recommendations tab can send a shortlist to the phone --

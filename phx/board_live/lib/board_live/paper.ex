@@ -1,0 +1,146 @@
+defmodule BoardLive.Paper do
+  @moduledoc """
+  The paper record: what the recommender would have placed, and what it paid.
+
+  READ-ONLY, AND IT MIRRORS shared/paperstore.py's ARITHMETIC RATHER THAN
+  REDERIVING IT. Python writes `paper_entries` and settles each row; this reads
+  the settled columns. It computes only the aggregate -- staked, returned, ROI --
+  because an aggregate is a sum and a settlement is a judgement. Re-implementing
+  the judgement in Elixir would give two answers to "did this entry win", and the
+  one on screen would be the one nobody tested.
+
+  THE THREE THINGS THIS VIEW MUST NOT DO, each because getting it wrong has
+  already cost this project a wrong number:
+
+    * COUNT AN UNGRADEABLE ENTRY AS A LOSS. It is unknown, not lost. Including
+      unknowns would make the record look worse the less of the board the archive
+      can grade, which rewards narrow coverage with a flattering number.
+    * PRESENT A LEG RATE AS A RETURN. Goblin legs land 65.9% of the time and a
+      3-pick containing one pays 3.5x, which loses. The Performance tab's tier
+      rates and this tab's ROI answer different questions.
+    * HIDE WHAT IT CANNOT SEE. A promo entry bets a flash line no book offers, so
+      `graded_legs` has no counterpart and it can NEVER settle -- and promo is
+      where the largest claimed EVs live. A table showing only settled entries
+      would report the one measurable section and imply the rest were fine.
+  """
+
+  @statuses ~w(won lost void ungradeable)
+
+  def statuses, do: @statuses
+
+  defp db_path, do: Path.join([BoardLive.Agents.root(), "data", "board.db"])
+
+  @doc """
+  Every entry, newest slate first. `[]` when the table does not exist yet --
+  a fresh checkout has never run `python -m run.paper --record`, and the tab
+  must render rather than crash.
+  """
+  def entries(limit \\ 200) do
+    BoardLive.Sqlite.query(
+      db_path(),
+      """
+      SELECT entry_id, slate_date, source, section, confidence, n_legs,
+             breakeven, ev_claimed, stake, status, graded_legs, pushed,
+             payout, legs_json
+      FROM paper_entries
+      ORDER BY slate_date DESC, entry_id DESC
+      LIMIT ?
+      """,
+      [limit],
+      [:entry_id, :slate_date, :source, :section, :confidence, :n_legs,
+       :breakeven, :ev_claimed, :stake, :status, :graded_legs, :pushed,
+       :payout, :legs_json]
+    )
+  end
+
+  @doc """
+  The headline: staked, returned, ROI, over SETTLED entries only.
+
+  Ungradeable entries are reported separately and never folded in -- see the
+  moduledoc for why that is not a rounding decision.
+  """
+  def summary(rows) do
+    settled = Enum.filter(rows, &(&1.status in ~w(won lost void)))
+    staked = settled |> Enum.map(&(&1.stake || 1.0)) |> Enum.sum()
+    returned =
+      settled
+      |> Enum.map(&((&1.payout || 0.0) * (&1.stake || 1.0)))
+      |> Enum.sum()
+
+    %{
+      recorded: length(rows),
+      settled: length(settled),
+      won: count(settled, "won"),
+      lost: count(settled, "lost"),
+      void: count(settled, "void"),
+      # PENDING and UNGRADEABLE are different states and the UI says so. Pending
+      # means the games have not been graded yet and the answer is coming;
+      # ungradeable means no answer will ever come.
+      pending: Enum.count(rows, &is_nil(&1.status)),
+      ungradeable: count(rows, "ungradeable"),
+      staked: staked,
+      returned: returned,
+      roi: if(staked > 0, do: returned / staked - 1.0)
+    }
+  end
+
+  @doc """
+  Per section: how much was recorded, how much could be settled AT ALL, and the
+  return on what could.
+
+  `gradeable_pct` is the column that matters as much as the ROI. Measured
+  2026-09-30 on the first fifteen entries: edge 67%, promo 0%, WNBA 0%, Dota2 0%.
+  """
+  def by_section(rows) do
+    rows
+    |> Enum.group_by(&{&1.source, &1.section})
+    |> Enum.map(fn {{source, section}, group} ->
+      s = summary(group)
+
+      %{
+        source: source,
+        section: section,
+        recorded: s.recorded,
+        settled: s.settled,
+        won: s.won,
+        lost: s.lost,
+        void: s.void,
+        pending: s.pending,
+        ungradeable: s.ungradeable,
+        roi: s.roi,
+        gradeable_pct:
+          if(s.recorded > 0, do: 100.0 * s.settled / s.recorded, else: 0.0)
+      }
+    end)
+    # Worst return first, then the sections with no return at all -- an
+    # unmeasurable section belongs at the bottom of a table about returns, but
+    # it belongs ON it.
+    |> Enum.sort_by(&{is_nil(&1.roi), &1.roi || 0.0})
+  end
+
+  @doc "Cumulative units returned minus staked, oldest slate first, for a chart."
+  def equity_curve(rows) do
+    rows
+    |> Enum.filter(&(&1.status in ~w(won lost void)))
+    |> Enum.sort_by(& &1.slate_date)
+    |> Enum.reduce({0.0, []}, fn r, {running, acc} ->
+      pnl = (r.payout || 0.0) * (r.stake || 1.0) - (r.stake || 1.0)
+      running = running + pnl
+      {running, [%{slate: r.slate_date, cumulative: running} | acc]}
+    end)
+    |> elem(1)
+    |> Enum.reverse()
+  end
+
+  @doc "The legs of one entry, decoded. `[]` if the JSON is unreadable."
+  def legs(%{legs_json: json}) when is_binary(json) do
+    case Jason.decode(json) do
+      {:ok, legs} when is_list(legs) -> legs
+      _ -> []
+    end
+  end
+
+  def legs(_), do: []
+
+  defp count(rows, status), do: Enum.count(rows, &(&1.status == status))
+end

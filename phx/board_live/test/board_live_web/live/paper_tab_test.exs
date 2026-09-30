@@ -1,0 +1,200 @@
+defmodule BoardLiveWeb.PaperTabTest do
+  @moduledoc """
+  The Paper tab, and the three things it must never say.
+
+  This tab reports whether the recommendations would have made money, which is a
+  different question from the leg rates on the Performance tab -- goblin legs land
+  about 66% of the time and a 3-pick containing one pays 3.5x, which loses. Every
+  test here defends a distinction that has already produced a wrong number
+  somewhere in this project:
+
+    * an UNGRADEABLE entry is not a loss, and must not reach the ROI
+    * a small sample must be labelled as one, in the same breath as the figure
+    * a section that cannot be measured at all must be visible, not omitted --
+      and those are the sections carrying the biggest claimed EVs
+  """
+  use BoardLiveWeb.ConnCase, async: true
+  import Phoenix.LiveViewTest
+
+  # ------------------------------------------------------------- arithmetic
+
+  defp row(status, payout, opts \\ []) do
+    %{
+      entry_id: Keyword.get(opts, :id, 1),
+      slate_date: Keyword.get(opts, :slate, "2026-09-30"),
+      source: "batch",
+      section: Keyword.get(opts, :section, "edge"),
+      confidence: "MED",
+      n_legs: 2,
+      breakeven: 3.2,
+      ev_claimed: 0.1,
+      stake: 1.0,
+      status: status,
+      graded_legs: Keyword.get(opts, :graded, 2),
+      pushed: Keyword.get(opts, :pushed, 0),
+      payout: payout,
+      legs_json: ~s([{"player":"A","stat":"hits","line":1.5,"side":"Over"}])
+    }
+  end
+
+  test "an ungradeable entry never reaches the ROI" do
+    # One win, one loss, one unknown. The unknown is NOT a third of the
+    # denominator -- counting unknowns as losses makes the record look worse the
+    # less of the board the archive can grade.
+    rows = [row("won", 3.0), row("lost", 0.0), row("ungradeable", nil, graded: 0)]
+
+    s = BoardLive.Paper.summary(rows)
+
+    assert s.settled == 2
+    assert s.ungradeable == 1
+    assert_in_delta s.roi, 0.5, 0.0001
+  end
+
+  test "a pending entry is not an ungradeable one" do
+    """
+    Pending means the answer is coming; ungradeable means it never will. A reader
+    who conflates them keeps waiting for a number that cannot arrive.
+    """
+
+    rows = [row(nil, nil), row("ungradeable", nil, graded: 0)]
+
+    s = BoardLive.Paper.summary(rows)
+
+    assert s.pending == 1
+    assert s.ungradeable == 1
+    assert s.settled == 0
+  end
+
+  test "a void entry returns the stake rather than winning or losing" do
+    s = BoardLive.Paper.summary([row("void", 1.0)])
+
+    assert s.void == 1
+    assert_in_delta s.roi, 0.0, 0.0001
+  end
+
+  test "no settled entries yields no ROI rather than zero" do
+    """
+    0.0 would read as "broke even", which is a claim. nil reads as "unknown".
+    """
+
+    assert BoardLive.Paper.summary([row(nil, nil)]).roi == nil
+  end
+
+  test "gradeable_pct exposes a section that can never settle" do
+    rows = [
+      row("won", 3.0, section: "edge"),
+      row("ungradeable", nil, section: "promo", graded: 0),
+      row("ungradeable", nil, section: "promo", graded: 0)
+    ]
+
+    by = BoardLive.Paper.by_section(rows)
+    promo = Enum.find(by, &(&1.section == "promo"))
+    edge = Enum.find(by, &(&1.section == "edge"))
+
+    assert promo.gradeable_pct == 0.0
+    assert promo.roi == nil, "a section with nothing settled has no return"
+    assert edge.gradeable_pct == 100.0
+  end
+
+  test "every section appears, including unmeasurable ones" do
+    """
+    A section absent from the table reads as fine. The ones that cannot be
+    measured are where the largest claimed EVs live.
+    """
+
+    rows = [row("ungradeable", nil, section: "promo", graded: 0)]
+
+    assert Enum.map(BoardLive.Paper.by_section(rows), & &1.section) == ["promo"]
+  end
+
+  test "the equity curve accumulates settled entries in slate order" do
+    rows = [
+      row("won", 3.0, slate: "2026-09-02", id: 2),
+      row("lost", 0.0, slate: "2026-09-01", id: 1)
+    ]
+
+    curve = BoardLive.Paper.equity_curve(rows)
+
+    assert Enum.map(curve, & &1.slate) == ["2026-09-01", "2026-09-02"]
+    assert_in_delta List.last(curve).cumulative, 1.0, 0.0001
+  end
+
+  test "legs decode, and unreadable json is empty rather than a crash" do
+    assert BoardLive.Paper.legs(row("won", 3.0)) |> length() == 1
+    assert BoardLive.Paper.legs(%{legs_json: "{not json"}) == []
+    assert BoardLive.Paper.legs(%{}) == []
+  end
+
+  # ----------------------------------------------------------------- the tab
+
+  test "the tab renders against the real database without crashing", %{conn: conn} do
+    {:ok, view, _html} = live(conn, "/")
+
+    html = view |> element("button", "Paper") |> render_click()
+
+    assert html =~ "Paper record" or html =~ "Nothing settled yet"
+    assert html =~ "By section"
+  end
+
+  test "the tab says a leg rate is not a return", %{conn: conn} do
+    """
+    The one sentence on the page that prevents the most expensive misreading:
+    Performance shows 66% goblin legs, this shows what a 3-pick of them pays.
+    """
+
+    {:ok, view, _html} = live(conn, "/")
+
+    html = view |> element("button", "Paper") |> render_click()
+
+    assert html =~ "A leg rate is not this number"
+    assert html =~ "3.5x"
+  end
+
+  test "the tab says these are units and not the real ledger", %{conn: conn} do
+    {:ok, view, _html} = live(conn, "/")
+
+    html = view |> element("button", "Paper") |> render_click()
+
+    # Matched in halves: the sentence wraps in the heex source, so the rendered
+    # HTML carries a newline between "units, not" and "dollars" -- asserting on
+    # the joined phrase tests the source formatting rather than the page.
+    assert html =~ "these are units, not"
+    assert html =~ "The real ledger is the Performance tab"
+  end
+
+  test "the tab says suppression can only turn a section off", %{conn: conn} do
+    {:ok, view, _html} = live(conn, "/")
+
+    html = view |> element("button", "Paper") |> render_click()
+
+    assert html =~ "Nothing here can"
+  end
+
+  # CLAUDE.md: the Docs tab has prose AND a diagram that drift independently, so
+  # new behaviour gets a regression guard on the text in the same commit.
+  test "the Docs tab explains the paper record and its off-only feedback", %{conn: conn} do
+    {:ok, view, _html} = live(conn, "/")
+
+    html = view |> element("button", "Docs") |> render_click()
+
+    assert html =~ "The Paper tab: a leg rate is not money"
+    assert html =~ "shared/paperstore.py"
+    assert html =~ "grade% column matters as much as the ROI"
+    assert html =~ "feedback is off-only"
+  end
+
+  test "clicking legs toggles one entry open and closed", %{conn: conn} do
+    {:ok, view, _html} = live(conn, "/")
+    view |> element("button", "Paper") |> render_click()
+
+    first = BoardLive.Paper.entries(1)
+
+    if first != [] do
+      id = hd(first).entry_id
+      opened = render_click(view, "paper_legs", %{"id" => to_string(id)})
+      assert opened =~ "hide"
+      closed = render_click(view, "paper_legs", %{"id" => to_string(id)})
+      refute closed =~ "hide"
+    end
+  end
+end

@@ -37,7 +37,7 @@ defmodule BoardLiveWeb.DashboardLive do
   # re-send after the board moves is not blocked.
   @push_cooldown_ms 10_000
 
-  @tabs ~w(live matched recommendations performance coverage control history agents docs)
+  @tabs ~w(live matched recommendations performance paper coverage control history agents docs)
 
   @impl true
   def mount(_params, _session, socket) do
@@ -57,6 +57,11 @@ defmodule BoardLiveWeb.DashboardLive do
      # Agents tab. Loaded lazily in select_tab/2, like history -- reading the
      # run log and scanning data/agents at mount would cost every visitor a
      # SQLite open and a directory listing for a tab most never open.
+     # Paper tab, loaded lazily in select_tab/2 like history and agents.
+     |> assign(:paper_entries, [])
+     |> assign(:paper_summary, nil)
+     |> assign(:paper_sections, [])
+     |> assign(:paper_open, nil)
      |> assign(:agents, [])
      |> assign(:agent_answers, %{})
      |> assign(:agent_busy, nil)
@@ -174,6 +179,12 @@ defmodule BoardLiveWeb.DashboardLive do
   # SELECT. `run` can rewrite the repository and commit to main, so the name is
   # dispatched from BoardLive.Agents.known/0 and never from the request --
   # exactly as run/agent_daemon.py dispatches from its TARGETS table.
+
+  def handle_event("paper_legs", %{"id" => id}, socket) do
+    id = String.to_integer(id)
+    open = if socket.assigns.paper_open == id, do: nil, else: id
+    {:noreply, assign(socket, :paper_open, open)}
+  end
 
   def handle_event("agent_ask", %{"name" => name, "question" => q}, socket) do
     q = String.trim(q)
@@ -709,6 +720,16 @@ defmodule BoardLiveWeb.DashboardLive do
 
   defp now_ms, do: System.monotonic_time(:millisecond)
 
+  # Read once per tab open, not per render: three derived tables off one query.
+  defp assign_paper(socket) do
+    rows = BoardLive.Paper.entries()
+
+    socket
+    |> assign(:paper_entries, rows)
+    |> assign(:paper_summary, BoardLive.Paper.summary(rows))
+    |> assign(:paper_sections, BoardLive.Paper.by_section(rows))
+  end
+
   defp select_tab(socket, tab) do
     socket = assign(socket, :tab, tab)
 
@@ -717,6 +738,7 @@ defmodule BoardLiveWeb.DashboardLive do
       # assign_history_lazily/1 for the 2.5 seconds that bought back.
       "history" -> assign_history_lazily(socket)
       "agents" -> assign(socket, :agents, BoardLive.Agents.status())
+      "paper" -> assign_paper(socket)
       _ -> socket
     end
   end
@@ -793,6 +815,7 @@ defmodule BoardLiveWeb.DashboardLive do
         <.tab_button tab="matched" current={@tab} label={"Matched Props (#{@match_count})"} />
         <.tab_button tab="recommendations" current={@tab} label="Recommendations" />
         <.tab_button tab="performance" current={@tab} label="Performance" />
+        <.tab_button tab="paper" current={@tab} label="Paper" />
         <.tab_button tab="coverage" current={@tab} label="Coverage" />
         <.tab_button tab="control" current={@tab} label="Control" />
         <.tab_button tab="history" current={@tab} label="History" />
@@ -1753,6 +1776,14 @@ defmodule BoardLiveWeb.DashboardLive do
           no rows for that date and filter combination
         </p>
       </div>
+      <BoardLiveWeb.PaperPanel.panel
+        :if={@tab == "paper" and @paper_summary != nil}
+        summary={@paper_summary}
+        sections={@paper_sections}
+        entries={@paper_entries}
+        open_entry={@paper_open}
+      />
+
       <BoardLiveWeb.AgentsPanel.panel
         :if={@tab == "agents"}
         agents={@agents}
