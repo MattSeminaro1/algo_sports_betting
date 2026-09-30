@@ -57,7 +57,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT_DIR = ROOT / "data" / "agents"
-LESSON_DIR = OUT_DIR / "lessons"
+# NEXT TO THE CODE, NOT UNDER data/. The first version put these in
+# data/agents/lessons/ and they were silently gitignored -- `data/` with a
+# trailing slash means git never descends, so no negation inside it can work.
+# Moving them was the better fix anyway: a lesson is not derived data like a
+# board or a report, it is part of what the agent IS, read into its briefing on
+# every run beside HOUSE_RULES and its own brief. Unversioned, the team would
+# silently relearn every mistake on a fresh checkout.
+LESSON_DIR = Path(__file__).resolve().parent / "lessons"
 
 # A commit is judged SURVIVED once it has stood this long unreverted. Two days
 # rather than two hours: the same-day revert is the common case (a patch that
