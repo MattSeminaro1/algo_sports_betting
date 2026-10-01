@@ -48,7 +48,7 @@ defmodule BoardLive.Board do
 
   @reload_interval_ms 5 * 60 * 1000
 
-  @db_columns ~w(player team league stat stat_key line tier is_promo flash_line status start_time projection_id player_id source)a
+  @db_columns ~w(player team league stat stat_key line tier wager_sides is_promo flash_line status start_time projection_id player_id source)a
 
   # WHAT YOU CAN ACTUALLY BET ON RIGHT NOW.
   #
@@ -209,7 +209,7 @@ defmodule BoardLive.Board do
   defp load_from_db do
     db_path()
     |> Sqlite.query(
-      "SELECT player, team, league, stat, stat_key, line, tier, is_promo, flash_line, status, start_time, projection_id, player_id, source FROM board",
+      "SELECT player, team, league, stat, stat_key, line, tier, wager_sides, is_promo, flash_line, status, start_time, projection_id, player_id, source FROM board",
       [],
       @db_columns
     )
@@ -309,6 +309,21 @@ defmodule BoardLive.Board do
       league: Map.get(row, :league),
       stat_type: row.stat,
       tier: Map.get(row, :tier) || "standard",
+      # WHICH SIDE PRIZEPICKS WILL ACTUALLY TAKE. "over", "under", or
+      # "under_or_over"; nil when the capture never recorded it.
+      #
+      # THIS COLUMN WAS IN board.db AND NOT SELECTED HERE, which is the whole of
+      # the "it told me to bet the under on a demon" bug. BoardLive.Matcher picks
+      # the Under whenever PrizePicks' line sits ABOVE the book's, because that is
+      # where the value is -- and a demon line is set above the true line BY
+      # DESIGN, so the under is always the value side and PrizePicks offers only
+      # the over on 16,111 of its 21,267 demon rows. The logic that finds an edge
+      # was therefore the logic that found unplaceable bets, and it ranked them
+      # top because the displacement is largest.
+      #
+      # Measured 2026-09-30: 1,061 STANDARD rows are over-only too, so a tier
+      # filter alone does not close it.
+      wager_sides: Map.get(row, :wager_sides),
       # parse.py's own definition on the scrape side: a flash sale line
       # counts as a discount even when the raw is_promo flag doesn't --
       # board.db carries both as separate columns (is_promo, flash_line),

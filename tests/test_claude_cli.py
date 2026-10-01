@@ -18,7 +18,7 @@ from agents import claude_cli
 
 @pytest.fixture
 def cmd(tmp_path):
-    return claude_cli.build_command("q", "claude.exe", tmp_path / "mcp.json")
+    return claude_cli.build_command("claude.exe", tmp_path / "mcp.json")
 
 
 def test_no_builtin_tools_at_all(cmd):
@@ -105,7 +105,7 @@ def test_the_privileged_profile_is_deliberately_not_sandboxed():
     come from permissions -- it comes from both callers gating on the test
     suite and resetting the tree when a patch cannot prove itself.
     """
-    priv = claude_cli.build_privileged_command("q", "claude.exe")
+    priv = claude_cli.build_privileged_command("claude.exe")
 
     assert "--dangerously-skip-permissions" in priv
     assert "--tools" not in priv, "a toolset here would cripple the patcher"
@@ -115,7 +115,7 @@ def test_the_privileged_profile_is_deliberately_not_sandboxed():
 def test_the_privileged_profile_still_returns_the_envelope():
     """No envelope, no cost and no token count -- so no visibility, which is
     the entire reason this path stopped being a raw subprocess call."""
-    priv = claude_cli.build_privileged_command("q", "claude.exe")
+    priv = claude_cli.build_privileged_command("claude.exe")
 
     assert "--output-format" in priv
     assert priv[priv.index("--output-format") + 1] == "json"
@@ -188,3 +188,55 @@ def test_an_unknown_failure_still_carries_its_message():
 
 def test_the_config_written_is_valid_json(tmp_path):
     assert json.loads(json.dumps(claude_cli.mcp_config()))
+
+
+# THE PROMPT MUST NOT BE AN ARGUMENT, on either profile.
+#
+# Windows CreateProcess caps a command line at 32,767 characters. On
+# 2026-09-30 the PM's argv reached 32,139 and the run died in 0.0s with
+# "[WinError 206] The filename or extension is too long" -- before the CLI
+# process existed, so it produced no envelope, no cost and no trace, and the
+# message named a filename when no path was wrong.
+#
+# The PM's prompt is the last twelve agent reports (agents/runner.py::_context)
+# and therefore only grows, so this is not a threshold to raise. Both tests
+# below pin the fix to the argv rather than to a size limit: a prompt that is
+# not in argv cannot exhaust argv.
+
+def test_the_sealed_profile_does_not_put_the_prompt_in_argv(cmd):
+    assert "-p" in cmd
+    assert cmd[cmd.index("-p") + 1].startswith("--"), \
+        "a prompt operand after -p counts against the 32,767-char argv limit"
+
+
+def test_the_privileged_profile_does_not_put_the_prompt_in_argv():
+    priv = claude_cli.build_privileged_command("claude.exe")
+
+    assert "-p" in priv
+    assert priv[priv.index("-p") + 1].startswith("--"), \
+        "a prompt operand after -p counts against the 32,767-char argv limit"
+
+
+def test_the_prompt_reaches_the_cli_on_stdin(monkeypatch):
+    """Not in argv is only half of it -- it still has to arrive."""
+    import subprocess
+
+    seen = {}
+
+    class Done:
+        returncode = 0
+        stdout = '{"result": "fine"}'
+        stderr = ""
+
+    def fake_run(cmd, **kw):
+        seen.update(cmd=cmd, input=kw.get("input"))
+        return Done()
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(claude_cli, "_trace", lambda *a, **k: None)
+
+    ok, out = claude_cli._invoke(["claude", "-p"], "x" * 40000, "t", 1500)
+
+    assert ok and out == "fine"
+    assert seen["input"] == "x" * 40000, "the prompt must be fed on stdin"
+    assert "x" * 40000 not in seen["cmd"]

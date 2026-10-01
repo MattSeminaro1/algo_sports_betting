@@ -1270,6 +1270,26 @@ defmodule BoardLiveWeb.DashboardLive do
             step and still not match.
           </li>
           <li>
+            <strong>Takeable-side check.</strong>
+            The side the step above chose has to be a side PrizePicks will
+            actually accept. <code>board.wager_sides</code> is
+            <code>over</code>, <code>under</code> or
+            <code>under_or_over</code>, and a match whose chosen side is not
+            offered is DROPPED rather than switched -- if the under is the
+            value side then the over is a bet the model thinks is bad, so
+            offering it instead would recommend a negative-EV leg to fill a
+            slot. Added 2026-09-30 after the push recommended
+            <em>Under 1.5 shots on goal</em> on an over-only demon: a demon's
+            line is set above the true line by design, so the under is always
+            the value side and its displacement is the largest on the board --
+            the logic that found an edge was the logic that found unplaceable
+            bets, and it ranked them first. The tier filter does not cover it
+            (1,061 <em>standard</em> rows are over-only, and a line can be
+            re-tiered after it was matched). A NULL
+            <code>wager_sides</code> is kept: the field is missing from some
+            capture paths rather than false.
+          </li>
+          <li>
             <strong>Devig.</strong>
             <code>BoardLive.Devig.devig_two_way/2</code> needs real American
             odds on both sides of the quote. A quote with a missing or

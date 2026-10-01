@@ -157,3 +157,40 @@ class _Rec:
 
     def fail(self, error):
         self.failed = error
+
+
+class TestTheDecisionTimeoutClearsTheObservedRuntime:
+    """Two of four runs in the 14 days to 2026-09-30 were killed at the ceiling.
+
+    The audit took 1302.9s, 1543.0s, 1608.6s and 1629.8s end to end against a
+    1500s (25 min) limit, and the two that crossed it were recorded failed --
+    one of them (a23f43f) over a commit the agent had already finished, tested
+    and pushed. A timeout that fires on completed work is not a guard, it is a
+    mislabel, so the limit has to sit above what the job actually takes.
+
+    Pinned at both ends: too low and the failures come back, too high and it
+    collides with the scheduler's two-hour ExecutionTimeLimit, where Windows
+    kills the process and there is no run-log row at all.
+    """
+
+    def test_it_clears_the_slowest_run_on_record(self):
+        from run import coverage_audit as ca
+
+        assert ca.DECIDE_TIMEOUT_S > 1629.8, \
+            "the slowest observed run must not be a timeout"
+
+    def test_it_leaves_room_for_the_test_gate_under_the_task_limit(self):
+        from run import coverage_audit as ca
+
+        # run_tests() is capped at 900s and runs AFTER decide() returns; the
+        # task's own limit is two hours.
+        assert ca.DECIDE_TIMEOUT_S + 900 < 2 * 60 * 60, \
+            "decide + the test gate must finish inside the 2h task limit"
+
+    def test_decide_defaults_to_it(self):
+        import inspect
+
+        from run import coverage_audit as ca
+
+        default = inspect.signature(ca.decide).parameters["timeout_s"].default
+        assert default == ca.DECIDE_TIMEOUT_S

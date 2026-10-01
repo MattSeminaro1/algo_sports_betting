@@ -226,6 +226,16 @@ functions rather than one with a flag, so an edit widening the second cannot
 reach the first. `tests/test_claude_cli.py` asserts both independently —
 including that the sealed profile has never acquired the bypass.
 
+**Neither builder puts the prompt in argv.** `-p` is bare and the prompt is fed
+on the subprocess's stdin, because Windows caps a whole command line at 32,767
+characters and a prompt passed as an argument counts against it. The PM crossed
+that line on 2026-09-30 — 32,139 characters of argv, dead in 0.0s with
+`[WinError 206] The filename or extension is too long`, before the CLI process
+existed, so no envelope, no cost and no Langfuse trace. Its context is the last
+twelve agent reports (`runner._context`), so it only grows; a size cap chosen
+today is crossed again by a busier week. `tests/test_claude_cli.py` pins the
+prompt out of argv on both profiles and asserts it still arrives on stdin.
+
 ## The fence (the sealed profile)
 
 Both backends reach the archive through the same three tools in

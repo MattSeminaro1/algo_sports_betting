@@ -116,11 +116,24 @@ defmodule Mix.Tasks.BoardLive.ShortlistPreview do
     cutoff = System.os_time(:second) - hours * 3600
 
     # The LATEST row per (projection_id, book) -- the same key the Universe
-    # is keyed on, and the same one v_edge_latest uses. Joined to `board` only
-    # for player_team, which line_moves does not carry.
+    # is keyed on, and the same one v_edge_latest uses.
+    #
+    # THE TIER AND THE TAKEABLE SIDE COME FROM `board`, NOT FROM line_moves, and
+    # that distinction is a bug fixed 2026-09-30. line_moves records the state at
+    # MATCH TIME and PrizePicks re-tiers lines: projection 15331682 (Drew Doughty,
+    # shots on goal 1.5) is `standard` in line_moves and `demon, over-only` on the
+    # board right now, so this preview recommended Under on a demon -- a bet that
+    # cannot be placed. The join was already here for player_team; it just was not
+    # being asked the question that matters.
+    #
+    # COALESCE so a projection the 36h prune has already dropped keeps its
+    # match-time tier rather than vanishing: a stale tier is worse than none only
+    # when a current one exists.
     sql = """
     SELECT m.projection_id, m.player, m.player_id, m.league, m.sport,
-           m.stat_key, m.market, m.board_line, m.pp_line, m.tier,
+           m.stat_key, m.market, m.board_line, m.pp_line,
+           COALESCE(b.tier, m.tier) AS tier,
+           b.wager_sides,
            m.board_source, m.book, m.book_line, m.over_american,
            m.under_american, m.fair_prob, m.edge, m.pp_side, m.start_time,
            b.team AS player_team, b.flash_line
@@ -144,12 +157,27 @@ defmodule Mix.Tasks.BoardLive.ShortlistPreview do
     -- top of this output indefinitely.
     WHERE m.league NOT LIKE '%1H' AND m.league NOT LIKE '%1Q'
       AND m.league NOT LIKE '%2H' AND m.league NOT LIKE '%2Q'
+      -- STANDARD ONLY, from the board's CURRENT tier. BoardLive.Matcher applies
+      -- this live (@default_tiers) and this path did not, so the preview, the
+      -- push it renders and run/compare_push.py all saw tiers the running app
+      -- would never match.
+      AND COALESCE(b.tier, m.tier) = 'standard'
+      -- AND THE SIDE MUST BE TAKEABLE. A one-sided row where the recommended
+      -- side is the other one is an unplaceable bet; 1,061 standard rows are
+      -- over-only. NULL is kept -- the field is absent from some capture paths
+      -- rather than false, and dropping it would discard a third of the
+      -- standard board.
+      AND (b.wager_sides IS NULL
+           OR b.wager_sides = 'under_or_over'
+           OR (b.wager_sides = 'over' AND m.pp_side = 'Over')
+           OR (b.wager_sides = 'under' AND m.pp_side = 'Under'))
     """
 
     cols =
       ~w(projection_id player player_id league sport stat_key market board_line
-         pp_line tier board_source book book_line over_american under_american
-         fair_prob edge pp_side start_time player_team flash_line)a
+         pp_line tier wager_sides board_source book book_line over_american
+         under_american fair_prob edge pp_side start_time player_team
+         flash_line)a
 
     BoardLive.Sqlite.query(db_path(), sql, [cutoff], cols)
     |> Enum.map(&to_match/1)

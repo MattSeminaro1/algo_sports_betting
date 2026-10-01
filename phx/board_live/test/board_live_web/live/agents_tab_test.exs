@@ -80,6 +80,18 @@ defmodule BoardLiveWeb.AgentsTabTest do
   end
 
   test "an empty question does nothing", %{conn: conn} do
+    # ASSERTED ON THE ANSWER BLOCK, not on the word "FAILED" anywhere in the page.
+    #
+    # It used to `refute html =~ "FAILED"`, which is not a property of this
+    # behaviour at all: `state_label/1` renders "FAILED 9h ago" as a legitimate
+    # status chip whenever an agent's last scheduled run failed. So the test
+    # passed or failed according to this box's run log rather than according to
+    # the code -- it went red on 2026-09-30 because the pm run had failed, with
+    # nothing wrong in the thing under test.
+    #
+    # The fourth test this week to assert on local state: a real claude.exe, the
+    # wall clock twice, the paper record, and now the run log. The shape never
+    # changes -- a proxy that happens to correlate with the behaviour locally.
     {:ok, view, _html} = live(conn, "/")
     view |> element("button", "Agents") |> render_click()
 
@@ -88,7 +100,9 @@ defmodule BoardLiveWeb.AgentsTabTest do
       |> element("#ask-analyst")
       |> render_submit(%{"name" => "analyst", "question" => "   "})
 
-    refute html =~ "FAILED"
+    # Nothing was dispatched, so no agent is busy and no answer block exists.
+    refute html =~ "running…", "an empty question started a run"
+    refute html =~ ~s(<pre), "an empty question produced an answer block"
   end
 
   # THE SECURITY PROPERTY IS "DID NOT EXECUTE", not "showed a message". A name

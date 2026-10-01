@@ -207,8 +207,57 @@ defmodule BoardLive.Matcher do
         at: DateTime.utc_now()
       }
       |> put_pp_view(row.line_score, quote_.line, p_over, p_under)
+      |> reject_untakeable_side(row)
     else
       _ -> nil
+    end
+  end
+
+  @doc """
+  Drop a match whose chosen side PrizePicks will not take.
+
+  THE BUG THIS CLOSES, reported 2026-09-30 as "it told me to bet the under on a
+  demon, which is obvious and not valid". It was not a ranking quirk; it was
+  structural, and the two halves compounded:
+
+    * `put_pp_view` takes the UNDER whenever PrizePicks' line sits above the
+      book's, because that is where the value is.
+    * A DEMON line is set above the true line by design. So the under is always
+      the value side on a demon, the displacement is the largest on the board so
+      it ranks top -- and PrizePicks offers ONLY THE OVER on 16,111 of its 21,267
+      demon rows.
+
+  So the logic that found an edge was the logic that found unplaceable bets, and
+  it promoted them. Same shape as `max_by(line_edge)` maximising reported edge by
+  selecting the worst-quality book: a metric moved without reality moving.
+
+  THE TIER FILTER DOES NOT CLOSE IT, which is why this check is separate and not
+  a widening of that one. 1,061 STANDARD rows are over-only, and a line can be
+  RE-TIERED after it was matched: projection 15331682 (Drew Doughty, shots on
+  goal 1.5) was standard when matched and is a demon now, so `line_moves` holds
+  `tier=standard` while the board holds `demon, over`.
+
+  REJECTED, NOT FLIPPED. If the under is the value side then the over is a bet
+  the model believes is bad, so offering it instead would be recommending a
+  negative-EV leg to avoid an empty slot. An unplaceable match is worth less than
+  no match.
+
+  A MISSING `wager_sides` IS KEPT. 1,873 standard rows have it NULL -- the field
+  is absent from some capture paths, not false -- and dropping those would throw
+  away a third of the standard board to avoid an error nobody has observed there.
+  """
+  def reject_untakeable_side(nil, _row), do: nil
+
+  def reject_untakeable_side(match, row) do
+    takeable = Map.get(row, :wager_sides)
+    side = Map.get(match, :pp_side)
+
+    cond do
+      # Not captured: keep it. See the moduledoc note above.
+      takeable in [nil, "", "under_or_over"] -> match
+      side == "Over" and takeable == "over" -> match
+      side == "Under" and takeable == "under" -> match
+      true -> nil
     end
   end
 

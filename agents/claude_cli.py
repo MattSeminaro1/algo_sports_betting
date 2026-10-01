@@ -175,8 +175,7 @@ def mcp_config() -> dict:
     }}}
 
 
-def build_privileged_command(prompt: str, cli: str,
-                             model: str | None = None) -> list[str]:
+def build_privileged_command(cli: str, model: str | None = None) -> list[str]:
     """The argv for an agent that has to WRITE CODE. Deliberately not sandboxed.
 
     TWO PROFILES, TWO FUNCTIONS, ON PURPOSE. `build_command` above is sealed --
@@ -195,7 +194,9 @@ def build_privileged_command(prompt: str, cli: str,
     attempt parked on a branch. The permission bypass buys capability; the
     test gate is what makes it safe to leave running overnight.
     """
-    cmd = [cli, "-p", prompt,
+    # NO PROMPT OPERAND -- `-p` is bare and the prompt arrives on stdin; see
+    # _invoke. The prompt is not an argument in either profile.
+    cmd = [cli, "-p",
            "--dangerously-skip-permissions",
            # The envelope is the only reason this differs from the old raw
            # subprocess call: it carries the cost, tokens and turn count that
@@ -207,14 +208,17 @@ def build_privileged_command(prompt: str, cli: str,
     return cmd
 
 
-def build_command(prompt: str, cli: str, config_path: Path,
+def build_command(cli: str, config_path: Path,
                   model: str | None = None) -> list[str]:
     """The exact argv. Separated out so a test can assert on it.
 
     Every flag here is load-bearing; see the module docstring for which hole
     each one closes.
+
+    THE PROMPT IS NOT HERE. It goes on stdin -- see _invoke -- because argv has
+    a hard ceiling and the prompt is the one part of this that grows.
     """
-    cmd = [cli, "-p", prompt,
+    cmd = [cli, "-p",
            "--tools", "",
            "--mcp-config", str(config_path),
            "--strict-mcp-config",
@@ -320,7 +324,7 @@ def ask(prompt: str, system: str | None = None, model: str | None = None,
     config_path.parent.mkdir(parents=True, exist_ok=True)
     config_path.write_text(json.dumps(mcp_config(), indent=2), encoding="utf-8")
 
-    cmd = build_command(prompt, cli, config_path, model)
+    cmd = build_command(cli, config_path, model)
     if system:
         cmd += ["--append-system-prompt", system]
 
@@ -349,7 +353,7 @@ def ask_privileged(prompt: str, trace_name: str, timeout: int = 1500,
     cli = find_cli()
     if not cli:
         return False, "claude CLI not found. Install it, or put it on PATH."
-    cmd = build_privileged_command(prompt, cli, model)
+    cmd = build_privileged_command(cli, model)
     return _invoke(cmd, prompt, trace_name, timeout)
 
 
@@ -360,12 +364,26 @@ def _invoke(cmd: list[str], prompt: str, trace_name: str, timeout: int,
     ONE RUNNER, so tracing cannot be present on one path and missing on the
     other -- which is exactly the state this repo was in: the read-only analyst
     was traced and the two agents that push to main were not.
+
+    THE PROMPT GOES ON STDIN, not in argv, and that is load-bearing on Windows.
+    CreateProcess caps a whole command line at 32,767 characters, and a prompt
+    passed as `-p <prompt>` counts against it. The PM crossed that line on
+    2026-09-30: its argv reached 32,139 characters and the run died in 0.0s with
+
+        FileNotFoundError: [WinError 206] The filename or extension is too long
+
+    -- before the CLI existed, so there was no envelope, no cost and no trace,
+    and the error names a filename when nothing was wrong with any path.
+    The PM's context is the last twelve agent reports at 2,500 characters each
+    (agents/runner.py::_context), so it only GROWS: a cap chosen today is
+    crossed again by a busier week. stdin has no such ceiling, so the size of
+    what an agent is told stops being a function of the platform.
     """
     started = time.monotonic()
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, cwd=ROOT,
-                           timeout=timeout, encoding="utf-8", errors="replace",
-                           env=cli_env())
+        r = subprocess.run(cmd, input=prompt, capture_output=True, text=True,
+                           cwd=ROOT, timeout=timeout, encoding="utf-8",
+                           errors="replace", env=cli_env())
     except subprocess.TimeoutExpired:
         seconds = time.monotonic() - started
         why = f"claude timed out after {timeout // 60} min"

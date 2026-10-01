@@ -298,7 +298,34 @@ gets sent to the operator's phone.
 """
 
 
-def decide(timeout_s: int = 25 * 60) -> tuple[bool, str]:
+# HOW LONG THE DECISION IS ALLOWED TO TAKE, and why it is not the 25 minutes
+# ask_privileged defaults to.
+#
+# 25 minutes is the figure the rest of this repo quotes for a privileged run
+# (phx .../agents.ex, run/watchdog.py, agents/runner.py). This job outgrew it.
+# Its four runs in the 14 days to 2026-09-30 took 1302.9s, 1543.0s, 1608.6s and
+# 1629.8s end to end, and TWO OF THE FOUR were recorded failed with
+# "claude timed out after 25 min" -- the audit was being killed at the ceiling
+# on half its runs.
+#
+# It was killed on work that was FINISHED. Read the 09-30 commit (a23f43f): the
+# agent had rewritten league_markets.py and test_league_coverage.py, run the
+# full suite itself ("2,943 passed, 2 skipped, 0 failures"), and written
+# coverage_summary.txt. The kill landed during its wrap-up, so the run reported
+# failed while its output was complete and correct -- which is the worst shape
+# a false failure can take, because the next person to look reads "failed" over
+# a commit that is on main.
+#
+# 45 minutes is ~1.7x the observed ceiling, so a merely slow run finishes. The
+# scheduler's own ExecutionTimeLimit on "algo - coverage audit 8AM CT" is two
+# hours, and run_tests() below adds up to 900s after this returns, so a
+# genuinely hung agent still dies with room to spare rather than colliding with
+# the task limit -- where it would be killed by Windows with NO run-log row at
+# all instead of a traced timeout.
+DECIDE_TIMEOUT_S = 45 * 60
+
+
+def decide(timeout_s: int = DECIDE_TIMEOUT_S) -> tuple[bool, str]:
     """Let Claude decide the mappings, through the traced runner.
 
     This used to shell out to claude.exe directly, which worked and was
