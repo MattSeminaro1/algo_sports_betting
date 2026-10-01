@@ -135,9 +135,29 @@ def record(slate_date: str, source: str, plays: list[dict],
     return cur.rowcount or 0
 
 
-def pending(slate_date: str | None = None) -> list[dict]:
-    """Entries with no settlement yet."""
-    sql = ("SELECT * FROM paper_entries WHERE status IS NULL"
+def pending(slate_date: str | None = None,
+            retry_ungradeable: bool = True) -> list[dict]:
+    """Entries still waiting for a verdict.
+
+    `ungradeable` COUNTS AS WAITING, and that is a fix rather than a nicety.
+    It used to mean `status IS NULL` only, so an entry graded once and found
+    ungradeable was never looked at again -- and the settle job runs at 11:05
+    while the simulated bettor places from 09:00, so every auto entry on TODAY's
+    slate was settled before its games were played and buried permanently.
+    Measured 2026-09-30: nine entries placed between 00:00 and 04:00 were marked
+    ungradeable at 11:05 the same morning and would never have been retried.
+
+    `ungradeable` is "the archive holds no outcome for at least one leg YET".
+    settle_espn and backfill widen that coverage every day, so it is a state to
+    revisit, not a verdict. won/lost/void ARE verdicts and are never revisited.
+
+    The Elixir panel's comment claimed an ungradeable entry "is re-examined when
+    re-settled by hand". It was not -- `settle_slate` calls this function, so by
+    hand or on a schedule it was equally skipped.
+    """
+    statuses = ("status IS NULL" if not retry_ungradeable
+                else "(status IS NULL OR status = 'ungradeable')")
+    sql = (f"SELECT * FROM paper_entries WHERE {statuses}"
            + (" AND slate_date = ?" if slate_date else "")
            + " ORDER BY entry_id")
     args = (slate_date,) if slate_date else ()
@@ -283,18 +303,29 @@ def apply_settlement(entry_id: int, result: dict) -> None:
 
 
 def settle_slate(slate_date: str) -> dict:
-    """Settle every pending entry for one slate. Returns a tally."""
+    """Settle every unresolved entry for one slate. Returns a tally.
+
+    Includes entries previously marked ungradeable -- see pending(). `resolved`
+    counts the ones that got a real verdict THIS pass, which is the number worth
+    watching as coverage arrives: a slate can sit at 0 resolved for a day and
+    then settle in full once settle_espn has run.
+    """
     rows = pending(slate_date)
     if not rows:
         return {"slate": slate_date, "settled": 0}
     idx = outcome_index(slate_date)
     tally: dict = {"slate": slate_date, "settled": 0, "won": 0, "lost": 0,
-                   "void": 0, "ungradeable": 0}
+                   "void": 0, "ungradeable": 0, "resolved": 0, "retried": 0}
     for e in rows:
+        was = e.get("status")
         r = settle(e, idx)
         apply_settlement(e["entry_id"], r)
         tally["settled"] += 1
         tally[r["status"]] += 1
+        if was == "ungradeable":
+            tally["retried"] += 1
+        if r["status"] != "ungradeable":
+            tally["resolved"] += 1
     return tally
 
 

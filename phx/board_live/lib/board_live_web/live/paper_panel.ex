@@ -357,11 +357,16 @@ defmodule BoardLiveWeb.PaperPanel do
   defp fmt(x) when is_float(x), do: :erlang.float_to_binary(x, decimals: 2)
   defp fmt(x), do: to_string(x)
 
-  # PENDING AND UNGRADEABLE READ DIFFERENTLY ON PURPOSE. "pending" means the
-  # games have not been graded yet; "no outcome" means the archive holds nothing
-  # for at least one leg, which may or may not arrive later -- settle_espn and
-  # backfill both widen coverage over time, so only pending entries are ever
-  # revisited and an ungradeable one is re-examined when re-settled by hand.
+  # PENDING AND UNGRADEABLE READ DIFFERENTLY ON PURPOSE. "pending" has never
+  # been graded; "no outcome" was graded and the archive held nothing for at
+  # least one leg. BOTH ARE RETRIED on every settle pass, because settle_espn and
+  # backfill widen coverage daily -- so "no outcome" means not yet, not never.
+  #
+  # This comment used to say an ungradeable entry "is re-examined when re-settled
+  # by hand", which was false: paperstore.pending matched `status IS NULL` only,
+  # so nothing revisited it by hand either. Nine auto entries placed before 04:00
+  # on 2026-09-30 were settled at 11:05 that morning, before their games, and
+  # would have stayed buried.
   defp label(%{status: nil}), do: "pending"
   defp label(%{status: "ungradeable", graded_legs: g, n_legs: n}),
     do: "no outcome (#{g || 0}/#{n})"

@@ -425,3 +425,105 @@ BEST SINGLE LEG (not placeable alone)
 
     assert len(plays) == 1
     assert len(plays[0]["legs"]) == 2, "the single leg became a third leg"
+
+
+# ------------------------------------------- ungradeable is NOT YET, not NEVER
+
+def test_an_ungradeable_entry_is_retried_on_the_next_pass():
+    """THE BUG THIS CLOSES. `pending()` matched `status IS NULL` only, and the
+    settle job runs at 11:05 while the simulated bettor places from 09:00 -- so
+    every auto entry on TODAY's slate was settled before its games were played,
+    marked ungradeable, and never looked at again. Nine were buried that way on
+    2026-09-30 before anyone noticed.
+
+    settle_espn and backfill widen coverage every day, so ungradeable means "the
+    archive holds no outcome for at least one leg YET".
+    """
+    from shared import db
+
+    paperstore.record("2026-09-30", "elixir", [
+        {"section": "edge", "legs": [_leg("Later Player")], "ev": 0.1,
+         "breakeven": 3.0}])
+    entry_id = db.connect().execute(
+        "SELECT entry_id FROM paper_entries ORDER BY entry_id DESC LIMIT 1"
+    ).fetchone()[0]
+    paperstore.apply_settlement(entry_id, {"status": "ungradeable",
+                                           "graded_legs": 0, "pushed": 0,
+                                           "payout": None})
+
+    still_waiting = [e["entry_id"] for e in paperstore.pending("2026-09-30")]
+
+    assert entry_id in still_waiting, \
+        "an ungradeable entry was buried and will never be graded"
+
+
+def test_a_real_verdict_is_never_revisited():
+    """won/lost/void ARE verdicts. Re-grading them would let a later coverage
+    change silently rewrite a settled result, and the ROI would move under a
+    record whose whole value is that it was fixed before the outcome."""
+    from shared import db
+
+    paperstore.record("2026-09-30", "elixir", [
+        {"section": "edge", "legs": [_leg("Done Player")], "ev": 0.1,
+         "breakeven": 3.0}])
+    entry_id = db.connect().execute(
+        "SELECT entry_id FROM paper_entries ORDER BY entry_id DESC LIMIT 1"
+    ).fetchone()[0]
+
+    for verdict in ("won", "lost", "void"):
+        paperstore.apply_settlement(entry_id, {"status": verdict,
+                                               "graded_legs": 1, "pushed": 0,
+                                               "payout": 3.0})
+        waiting = [e["entry_id"] for e in paperstore.pending("2026-09-30")]
+        assert entry_id not in waiting, f"a {verdict} entry was re-graded"
+
+
+def test_the_retry_can_be_turned_off():
+    """So a caller that wants only never-graded entries can still ask."""
+    from shared import db
+
+    paperstore.record("2026-09-30", "elixir", [
+        {"section": "edge", "legs": [_leg("Off Player")], "ev": 0.1,
+         "breakeven": 3.0}])
+    entry_id = db.connect().execute(
+        "SELECT entry_id FROM paper_entries ORDER BY entry_id DESC LIMIT 1"
+    ).fetchone()[0]
+    paperstore.apply_settlement(entry_id, {"status": "ungradeable",
+                                           "graded_legs": 0, "pushed": 0,
+                                           "payout": None})
+
+    ids = [e["entry_id"]
+           for e in paperstore.pending("2026-09-30", retry_ungradeable=False)]
+
+    assert entry_id not in ids
+
+
+def test_settle_slate_reports_what_the_retry_resolved():
+    """A slate can sit at 0 resolved for a day and then settle in full once
+    settle_espn has run, so the tally has to distinguish "looked at again" from
+    "got an answer" -- otherwise a retry pass reads as progress when it is not."""
+    from shared import db
+
+    paperstore.record("2026-09-30", "elixir", [
+        {"section": "edge", "legs": [_leg("Winner", "hits", 1.5)], "ev": 0.1,
+         "breakeven": 3.0}])
+    entry_id = db.connect().execute(
+        "SELECT entry_id FROM paper_entries ORDER BY entry_id DESC LIMIT 1"
+    ).fetchone()[0]
+    paperstore.apply_settlement(entry_id, {"status": "ungradeable",
+                                           "graded_legs": 0, "pushed": 0,
+                                           "payout": None})
+
+    # The outcome has arrived since the first pass.
+    from shared.names import name_key
+    import shared.paperstore as ps
+
+    real = ps.outcome_index
+    ps.outcome_index = lambda d: {(name_key("Winner"), "hits"): 2.0}
+    try:
+        t = paperstore.settle_slate("2026-09-30")
+    finally:
+        ps.outcome_index = real
+
+    assert t["retried"] >= 1, "the retry was not counted"
+    assert t["resolved"] >= 1, "a now-gradeable entry was not resolved"

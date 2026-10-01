@@ -367,7 +367,10 @@ def main() -> int:
             t = paperstore.settle_slate(s)
             print(f"{s}: settled {t['settled']}  won {t.get('won', 0)}  "
                   f"lost {t.get('lost', 0)}  void {t.get('void', 0)}  "
-                  f"ungradeable {t.get('ungradeable', 0)}")
+                  f"ungradeable {t.get('ungradeable', 0)}"
+                  + (f"  (retried {t['retried']}, "
+                     f"newly resolved {t.get('resolved', 0)})"
+                     if t.get("retried") else ""))
         return 0
 
     if a.suppressed:
