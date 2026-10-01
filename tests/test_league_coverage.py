@@ -4870,3 +4870,278 @@ class TestTheThirtiethOfSeptemberAudit:
         assert "2026-09-30 coverage audit" in src
         assert "A REASON WRITTEN YESTERDAY WAS FALSE THIS MORNING" in src
         assert "hiding 567 of them" in src
+
+
+class TestTheFirstOfOctoberAudit:
+    """The run itself: zero new mappings, zero new rejections, six stale
+    figures corrected, one new watch, and no league moved piles.
+
+    Zero new rejections is the headline and a first for this file. Every stat
+    the packet calls unmapped across the five configured leagues it covers was
+    ALREADY an explicit None, and all three no-reference leagues in the packet
+    were already in NO_BOOK_REFERENCE. The board is fully triaged.
+    """
+
+    @pytest.mark.parametrize("league,stat", [
+        # Every stat the 2026-10-01 packet calls unmapped for a configured
+        # league. 38 of 38 were already explicit Nones.
+        ("CFB", "Anytime TDs"), ("CFB", "Rec TDs"),
+        ("CFB", "Longest Reception"), ("CFB", "Rush TDs"),
+        ("CFB", "Pass+Rush Yds"), ("CFB", "Longest Rush"),
+        ("CFB", "Pass Attempts"), ("CFB", "Longest Completion"),
+        ("CFB", "INT"), ("CFB", "Rush+Rec Yds"), ("CFB", "Fantasy Score"),
+        ("CFB", "FG Made"),
+        ("NFL", "Longest Reception"), ("NFL", "Anytime TDs"),
+        ("NFL", "Fantasy Score"), ("NFL", "Pass+Rush Yds"),
+        ("NFL", "Longest Completion"), ("NFL", "Rec Targets"),
+        ("NFL", "Longest Rush"), ("NFL", "FG Made"),
+        ("NFL", "Completion Percentage"), ("NFL", "Rush TDs"),
+        ("MLB", "Hitter Fantasy Score"), ("MLB", "Balls Counted"),
+        ("MLB", "Strikes Counted"), ("MLB", "Pitches Seen"),
+        ("MLB", "Plate Appearances"),
+        ("WNBA", "Fantasy Score"), ("WNBA", "FG Attempted"),
+        ("WNBA", "3-PT Attempted"), ("WNBA", "Offensive Rebounds"),
+        ("WNBA", "Points (Combo)"), ("WNBA", "Blks+Stls"),
+        ("WNBA", "FG Made"), ("WNBA", "Free Throws Attempted"),
+        ("NHL", "Power Play Points"), ("NHL", "Plus/Minus"),
+        ("NHL", "Time On Ice"),
+    ])
+    def test_every_stat_the_packet_calls_unmapped_was_already_rejected(
+            self, league, stat):
+        assert stat.strip().lower() in LEAGUES[league]["stat_map"], (
+            f"{league} {stat!r} is unmapped on the board and absent from the "
+            f"map -- rejected stats must be explicit Nones")
+        assert map_stat_for(league, stat) is None
+
+    @pytest.mark.parametrize("league", ["SOCCER", "TENNIS", "CS2"])
+    def test_the_no_reference_leagues_in_the_packet_carry_todays_date(
+            self, league):
+        assert league in NO_BOOK_REFERENCE
+        assert league not in LEAGUES
+        assert "2026-10-01" in NO_BOOK_REFERENCE[league]
+
+    @pytest.mark.parametrize("league", ["SOCCER", "TENNIS", "CS2"])
+    def test_the_older_dates_were_appended_to_not_overwritten(self, league):
+        """A re-probe is appended so the run of consecutive zeros stays
+        legible; replacing the text would erase the finding."""
+        reason = NO_BOOK_REFERENCE[league]
+        assert "re-probed 2026-10-01" in reason
+        assert reason.count("re-probed") > 1
+
+    def test_no_league_moved_between_the_two_piles(self):
+        assert not set(LEAGUES) & set(NO_BOOK_REFERENCE)
+        for league in ("SOCCER", "TENNIS", "CS2"):
+            assert league not in LEAGUES
+
+    def test_the_audit_grew_nothing_unpriceable(self):
+        """The one direction this job must never move. Every value that is
+        not None still survives normalize_market untouched."""
+        for league, cfg in LEAGUES.items():
+            for stat, market in cfg["stat_map"].items():
+                if market is None:
+                    continue
+                assert normalize_market(market, None) == market, (
+                    f"{league} {stat!r} -> {market!r} is not canonical")
+
+
+class TestThePacketManufacturedFalseAbsences:
+    """Today's finding, and the inverse of 2026-09-30's.
+
+    That day showed an absence claim written from a FULL listing goes stale in
+    twentyfour hours. Today shows one read off the PACKET can be false the
+    moment it is written: the 80-market cut is a volume threshold, not a
+    sample, and today's NFL floor of 1,041 snapshots hid 815 of 895 markets --
+    including five consensus-backed near misses this file tracks by name.
+    """
+
+    @pytest.mark.parametrize("key", [
+        "player_field_goals_made",
+        "player_longest_completion",
+        "player_passing_rushing_yards",
+        "player_rushing_receiving_yards",
+        "player_tackles_assists",
+    ])
+    def test_the_hidden_near_misses_are_named_in_the_audit_block(self, key):
+        """Each sits under the packet's cut and above zero consensus books.
+        Named so tomorrow's reader does not re-derive a downgrade from a
+        listing that never showed them."""
+        import batch_pickem.league_markets as lm
+        src = inspect.getsource(lm)
+        assert key in src
+        assert "HIDDEN" in src
+
+    def test_the_cut_is_recorded_with_its_floor_and_its_size(self):
+        import batch_pickem.league_markets as lm
+        src = inspect.getsource(lm)
+        assert "2026-10-01 coverage audit" in src
+        assert "MANUFACTURED FOUR FALSE ABSENCES" in src
+        assert "hiding 815 of them" in src
+
+    @pytest.mark.parametrize("key", [
+        "player_field_goals_made",
+        "player_longest_completion",
+        "player_passing_rushing_yards",
+        "player_rushing_receiving_yards",
+        "player_tackles_assists",
+    ])
+    def test_none_of_the_hidden_markets_became_a_mapping(self, key):
+        """They are evidence for an alias ask, not keys to write here. Every
+        one is non-canonical, so a map naming any would price nothing."""
+        assert normalize_market(key, None) is None
+        assert key not in markets_for("NFL")
+
+
+class TestFGMadeBooksWentBackToFourAndTheVerdictDidNotMove:
+    """player_field_goals_made is draftkings, fanatics, fliff and hardrock at
+    748 snapshots today, REVERSING the "down to two" of 2026-09-30. The count
+    has gone 1 -> 4 -> 2 -> 4 across four packets while the verdict sat still,
+    which is the argument for resting it on the missing canonical key.
+    """
+
+    def test_the_verdict_is_unchanged_in_all_three_leagues(self):
+        assert map_stat_for("NFL", "FG Made") is None
+        assert map_stat_for("CFB", "FG Made") is None
+        assert map_stat_for("WNBA", "FG Made") is None
+
+    def test_the_blocker_is_the_namespace_and_not_the_books(self):
+        """No field-goal key exists to point an alias at, so no book count
+        can change this verdict."""
+        from shared.feeds.parlayapi import _CANONICAL_MARKETS
+        assert not any("field_goal" in key for key in _CANONICAL_MARKETS)
+        assert normalize_market("player_field_goals_made", None) is None
+
+    def test_yesterdays_figure_is_corrected_rather_than_left_to_age(self):
+        import batch_pickem.league_markets as lm
+        src = inspect.getsource(lm)
+        assert "BOOKS BACK TO FOUR 2026-10-01" in src
+        assert "1 -> 4 -> 2 -> 4" in src
+
+
+class TestTheTacklesCompositeGotConsensusBooksAndStayedUnmapped:
+    """The first time "tackles+ast" has had the RIGHT EVENT on consensus
+    books. player_tackles_assists is draftkings, fliff and hardrock -- the
+    whole composite, not a half and not a ladder -- so rule 1 and rule 5's
+    book test are both answered for the first time.
+
+    It is still not mapped, on volume: 29 snapshots across the three books.
+    Three books at 29 is thinner than one book at 1,000, because a devig needs
+    both sides quoted at the same moment and 29 observations cannot show that
+    they were.
+    """
+
+    def test_the_stat_is_still_rejected(self):
+        assert map_stat_for("NFL", "Tackles+Ast") is None
+
+    def test_the_composite_is_unreachable_and_has_no_alias_target(self):
+        """Two changes, not one: there is no tackles key in
+        _CANONICAL_MARKETS for an alias to point at, so this is the "fg made"
+        shape rather than the one-line "longest" shape."""
+        from shared.feeds.parlayapi import _CANONICAL_MARKETS
+        assert normalize_market("player_tackles_assists", None) is None
+        assert not any("tackle" in key for key in _CANONICAL_MARKETS)
+
+    def test_it_is_recorded_as_a_watch_on_volume_not_on_books(self):
+        import batch_pickem.league_markets as lm
+        src = inspect.getsource(lm)
+        assert "WATCHED, NOT MAPPED" in src
+        assert "29 SNAPSHOTS" in src
+
+    def test_draftkings_returning_to_player_assists_changes_no_verdict(self):
+        """Fourth change of hands in twelve days. The objection was never the
+        book: player_assists is the assist HALF of a composite the board posts
+        as one number, and the NFL board posts no plain "Assists" line."""
+        assert normalize_market("player_assists", None) == "player_assists"
+        assert "player_assists" not in markets_for("NFL")
+        assert "assists" not in NFL_MAP
+
+
+class TestPowerPlayPointsTripledAgainAndStillCannotBeReached:
+    """caesars, fliff and hardrock held for a second day while volume went
+    187 -> 2,191 -> 6,936 across three packets. A market behaving like that is
+    being maintained, which is the distinction the 29-snapshot tackles
+    composite turns on. It remains the best-supported market in this file that
+    no alias can reach.
+    """
+
+    def test_the_stat_is_still_rejected_and_the_key_unreachable(self):
+        from shared.feeds.parlayapi import _CANONICAL_MARKETS
+        assert map_stat_for("NHL", "Power Play Points") is None
+        assert normalize_market("player_powerplay_points", None) is None
+        assert not any("power" in key for key in _CANONICAL_MARKETS)
+
+    def test_the_trend_is_recorded_rather_than_only_todays_figure(self):
+        import batch_pickem.league_markets as lm
+        src = inspect.getsource(lm)
+        assert "STRENGTHENED AGAIN 2026-10-01" in src
+        assert "187 -> 2,191 -> 6,936" in src
+
+    def test_the_circular_twin_changed_hands_and_the_entry_says_so(self):
+        """player_power_play_points moved from prizepicks/underdog to novig
+        and underdog. Still 0 of 11, but unusable as an EXCHANGE rather than
+        as a pick'em product -- and "prizepicks and underdog" is the phrase
+        this file uses to mean circular, so it would be wrong tomorrow."""
+        import batch_pickem.league_markets as lm
+        from shared.feeds.parlayapi import EXCHANGE_BOOKS
+        src = inspect.getsource(lm)
+        assert "HAS CHANGED HANDS" in src
+        assert "novig" in EXCHANGE_BOOKS
+        assert "novig" not in CONSENSUS_BOOKS
+
+    def test_plus_minus_grew_beside_it_without_growing_in_books(self):
+        """The two moved together in volume and not in books, which is what
+        keeps one on the operator list and the other off it."""
+        import batch_pickem.league_markets as lm
+        assert map_stat_for("NHL", "Plus/Minus") is None
+        assert normalize_market("player_plus_minus", None) is None
+        assert "RE-CHECKED 2026-10-01" in inspect.getsource(lm)
+
+
+class TestGoalieSavesKeepsItsCaveatForASecondMorning:
+    """Operator item 4 was deferred on 2026-09-30 to "a morning it is there".
+    /save/ matches nothing in the full 320-market icehockey_nhl listing today
+    either, so the entry keeps its caveat instead of reprinting the
+    2026-09-29 four-book figure.
+    """
+
+    def test_the_mapping_was_not_touched(self):
+        assert map_stat_for("NHL", "Goalie Saves") == "player_total_saves"
+        assert normalize_market("player_total_saves", None) == (
+            "player_total_saves")
+
+    def test_the_feed_spelling_still_does_not_normalise(self):
+        assert normalize_market("player_saves", None) is None
+        assert "player_saves" not in markets_for("NHL")
+
+    def test_the_ask_is_carried_without_a_figure(self):
+        import batch_pickem.league_markets as lm
+        assert "second consecutive morning" in inspect.getsource(lm)
+
+
+class TestSoccerIsTheLargestPileBehindAPureRuleFiveFailure:
+    """5,985 board rows at 0.0 coverage, and the blocker is books alone.
+    soccer_other carries five canonical player keys that would all clear the
+    namespace test, every one quoted by prizepicks and underdog and nobody
+    else. No amount of alias work can move this league, which is why it stays
+    in NO_BOOK_REFERENCE rather than becoming an operator ask.
+    """
+
+    @pytest.mark.parametrize("key", [
+        "player_goals", "player_assists", "player_shots",
+        "player_shots_on_target", "player_shots_on_goal",
+    ])
+    def test_each_soccer_key_is_canonical_so_this_is_not_a_namespace_call(
+            self, key):
+        assert normalize_market(key, None) == key
+
+    def test_the_league_is_not_configured_and_the_reason_names_the_books(self):
+        assert "SOCCER" not in LEAGUES
+        reason = NO_BOOK_REFERENCE["SOCCER"]
+        assert "PRIZEPICKS AND UNDERDOG AND NOBODY ELSE" in reason
+        assert "pure rule 5 failure" in reason
+
+    def test_world_cup_is_the_configured_key_and_is_separate(self):
+        """SOCCER_MAP serves soccer_fifa_world_cup, which returns 0 markets
+        today -- a different fact from soccer_other being circular, and the
+        two must not be read as one."""
+        assert LEAGUES["WORLD CUP"]["sport_key"] == "soccer_fifa_world_cup"
+        assert "returns 0 markets" in NO_BOOK_REFERENCE["SOCCER"]
