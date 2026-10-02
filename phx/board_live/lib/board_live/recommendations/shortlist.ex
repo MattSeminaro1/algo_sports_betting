@@ -573,12 +573,83 @@ defmodule BoardLive.Recommendations.Shortlist do
   # two flash legs in one push is a play that cannot be placed twice.
   defp flash_tag(l), do: if(Map.get(l, :flash?), do: "  [FLASH]", else: "")
 
+  # WHICH OF THE OFFERS AT THIS NUMBER, because there is often more than one.
+  #
+  # Reported 2026-10-01 as "why does Elixir keep telling me to bet the over on
+  # goblins". It was not: the tier filter is standard-only and was verified so.
+  # The push was SILENT about which offer it meant.
+  #
+  # PrizePicks lists the same player, stat and LINE NUMBER as separate
+  # projections at different tiers. Justin Stevenson Receptions 4.5 exists twice
+  # today -- projection 15354938 `standard, under_or_over` and 15356323 `goblin,
+  # over`. The push printed "Over 4.5 Receptions" and in the app you find two
+  # entries at 4.5, one of them wearing a goblin icon. Measured on today's
+  # board: 140 (player, stat, line) triples carry more than one tier, 71 of them
+  # a goblin beside the standard.
+  #
+  # Tapping the goblin is a worse bet at IDENTICAL risk -- the same number for a
+  # reduced payout -- so the ambiguity costs money in the one direction a reader
+  # cannot detect from the push.
+  #
+  # Hiding "standard" was deliberate and wrong for exactly the reason it looked
+  # right: it IS the common case, and the one thing the reader needs is "take the
+  # plain one, not the goblin at the same number". So the tier is named whenever
+  # another tier shares the line, and still omitted when there is nothing to
+  # confuse it with.
   defp tier_tag(l) do
     case Map.get(l, :tier) do
-      nil -> ""
-      "standard" -> ""
-      tier -> ", #{tier}"
+      nil ->
+        ""
+
+      tier ->
+        case other_tiers_at_this_line(l) do
+          [] when tier == "standard" -> ""
+          [] -> ", #{tier}"
+          # ASCII ONLY. This string reaches an ntfy push and a Windows console,
+          # and a single non-Latin-1 character in this file has twice taken a run
+          # down with UnicodeEncodeError after it had already written the report
+          # ("Laura Juskaite", 2026-08-25; a U+0117 name, 2026-09-20). An em dash
+          # here would be the same bug in a new place.
+          others -> ", take the #{tier} -- NOT the #{Enum.join(others, "/")} at this number"
+        end
     end
+  end
+
+  # The OTHER tiers PrizePicks lists at this same player, stat and line number.
+  #
+  # Named rather than counted, because "another tier shares this line" does not
+  # tell the reader what to avoid and "NOT the goblin" does. The goblin is the
+  # dangerous one: same number, reduced payout, so taking it is strictly worse at
+  # identical risk.
+  #
+  # Reads BoardLive.Board's ETS table directly and returns [] rather than raising
+  # when it is absent: `rows_for/1` is a bare :ets.lookup, so a caller in a
+  # process that never started the Board -- a test, a mix task -- would otherwise
+  # crash the whole shortlist to annotate one leg. A missing annotation is
+  # cosmetic; a crash is not.
+  defp other_tiers_at_this_line(l) do
+    player = Map.get(l, :player)
+    market = Map.get(l, :market)
+    line = Map.get(l, :pp_line)
+    tier = Map.get(l, :tier)
+
+    if is_nil(player) or is_nil(line) do
+      []
+    else
+      player
+      |> BoardLive.Names.name_key()
+      |> BoardLive.Board.rows_for()
+      |> Enum.filter(fn r ->
+        Map.get(r, :stat_type) == market and Map.get(r, :line_score) == line and
+          Map.get(r, :tier) != tier
+      end)
+      |> Enum.map(&Map.get(&1, :tier))
+      |> Enum.reject(&is_nil/1)
+      |> Enum.uniq()
+      |> Enum.sort()
+    end
+  rescue
+    _ -> []
   end
 
   defp pct(nil), do: "?"
