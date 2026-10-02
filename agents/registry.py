@@ -54,6 +54,45 @@ ON without evidence that would survive a split-half test.
 """.strip()
 
 
+# Shared with run/coverage_audit.py's PROMPT, which builds its own prompt and
+# never sees HOUSE_RULES -- and which is the job that committed the examples
+# below. One definition, because a rule about not letting text drift from the
+# thing it describes should not be stated twice in two files.
+TEST_DISCIPLINE = """
+A TEST ASSERTS ON BEHAVIOUR, NEVER ON THE WORDS OF A COMMENT. These are not
+tests and you do not write them:
+
+    assert "MANUFACTURED FOUR FALSE ABSENCES" in src
+    assert "187 -> 2,191 -> 6,936" in src
+    assert "WATCHED, NOT MAPPED" in src
+
+All three were committed on 2026-10-01. Changing one digit inside a comment,
+from 6,936 to 6,940, turned one of them red while every verdict in the module
+stayed identical. They cannot constrain you, because you write the comment and
+the assertion in the same commit and can edit both; what they do is make the
+file painful to correct later, which is the opposite of the intent. The same
+commit's 38 behavioural assertions -- `map_stat_for("NHL", ...) is None`,
+`normalize_market(k) == k` for every mapped market, two collections being
+disjoint -- are the real thing and are worth more than all the prose greps
+together.
+
+Assert on a RETURN VALUE, a raised exception, a row count, a file's parsed
+contents. If what you want to pin is a measurement that moves daily, put the
+figure in the comment where it is useful and leave it out of the test. If you
+want a fact in the commit record, the commit message is where it goes. And if
+the only assertion you can think of is that your own explanation still exists,
+the change needs no test, which is itself worth saying plainly.
+
+Four decorative tests were caught in this repo in one week, including one that
+grepped for a function name and passed after the call to it was deleted. A
+test that cannot fail for a real reason is worse than no test: it spends the
+suite's credibility, and the suite is the only gate between your commit and
+production.
+""".strip()
+
+HOUSE_RULES = f"{HOUSE_RULES}\n\n{TEST_DISCIPLINE}"
+
+
 @dataclass(frozen=True)
 class Agent:
     name: str

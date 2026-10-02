@@ -53,9 +53,12 @@ import argparse
 import datetime
 import difflib
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
+
+from agents import registry
 
 ROOT = Path(__file__).resolve().parent.parent
 # No CLAUDE constant: agents.claude_cli.find_cli() locates the binary, and it
@@ -68,6 +71,32 @@ EVIDENCE = ROOT / "data" / "coverage_evidence.json"
 # A stat needs this many board rows before it is worth a mapping. The long tail
 # of one-off props would otherwise produce a finding every morning.
 MIN_ROWS = 25
+# Markets carried by at least this many CONSENSUS books reach the packet whatever
+# their volume -- see _packet_markets() for the measurement that forced this.
+MIN_DEVIG_BOOKS = 2
+# How many markets the volume ranking contributes on its own.
+TOP_BY_VOLUME = 80
+# Market families that quote ONE SIDE ONLY, so no amount of book coverage makes
+# them devigable and prompt rule 2 rejects every one of them on sight. They are
+# excluded from the book rule only -- a heavily traded one still appears in the
+# volume ranks, so the agent sees that it exists and rejects it knowingly rather
+# than being told it is absent.
+#
+# Measured 2026-10-01 over the sports in that morning's packet: the book rule
+# admits 116 rows without this filter and 18 with it, so 98 of the 116 were
+# milestone ladders ("250+ passing yards"), most-yards props and anytime markets
+# -- rows whose only effect would be to make the agent restate rule 2 line by
+# line.
+#
+# DELIBERATELY NARROW, and `longest_` is the reason. A longest-completion line is
+# a real over/under on a number and belongs here; it was one of the five markets
+# the old volume cut hid, so a pattern that swallowed it would have re-created
+# the bug this constant exists to fix. When in doubt leave a family out: a market
+# wrongly admitted costs the agent one line of reading, and one wrongly excluded
+# is invisible.
+ONE_SIDED_MARKETS = re.compile(
+    r"_milestones_|_or_more|to_have_most|anytime|_first_|first_scorer"
+    r"|_to_score|_to_record|yes_no")
 # Board leagues that are period, season or in-play variants. Books quote the
 # FULL GAME, so a 17.0 first-half line against a full-game market is a
 # different event worth roughly double the production. This job commits code,
@@ -162,6 +191,86 @@ def candidate_sports(league: str, sports: list[dict], limit: int = 6) -> list[di
     return scored[:limit]
 
 
+def _market_row(m: dict, canon: str | None) -> dict:
+    """One market as the packet presents it.
+
+    Separate from gather() so that _packet_markets() and the tests consume rows
+    built by the SAME code that the live packet is built from. The two functions
+    agree on the "consensus_books" key, and if that agreement is ever broken the
+    quiet failure is that every thinly-traded market disappears from the packet
+    again -- the bug this file was just fixed for, re-entered through a rename.
+    A test can only catch that by building a real row.
+    """
+    from shared.feeds.parlayapi import CONSENSUS_BOOKS
+
+    raw = m.get("key")
+    books = m.get("bookmakers") or []
+    return {
+        "use_this_key": canon or raw,
+        "feed_key": raw,
+        "normalises_to": canon,
+        "label": m.get("label"),
+        "bookmakers": books,
+        # Precomputed because it decides whether a market can be devigged at all,
+        # and because leaving the agent to filter CONSENSUS_BOOKS by hand is a
+        # place to get it wrong: an exchange price is already no-vig, and
+        # prizepicks/underdog are the thing being priced, not a reference for it.
+        "consensus_books": [b for b in books if b in CONSENSUS_BOOKS],
+        "snapshots": m.get("total_snapshots"),
+    }
+
+
+def _packet_markets(markets: list[dict]) -> list[dict]:
+    """The markets the agent is shown, and why the cut is NOT volume alone.
+
+    Until 2026-10-01 this was `sorted(by snapshots)[:80]`, described in a comment
+    as "the markets a book actually quotes often". That ordering was correct and
+    the reasoning behind it was not: snapshot volume says how heavily a market is
+    traded, and the question this job asks is whether a market can be DEVIGGED,
+    which needs two consensus books quoting both sides. Those two properties are
+    unrelated, so a volume threshold silently hid the mappable long tail.
+
+    The agent found this itself (efcceba) by re-fetching the full listings after
+    noticing that five markets it had reported the previous day had vanished from
+    the packet. Measured on the 2026-10-01 listings, with an 80-market volume cut
+    whose floor was 1,505 snapshots:
+
+        league   markets   2+ consensus books   of those, HIDDEN by the cut
+        NFL          981                  144                           102
+        NHL          434                   42                            11
+        MLB          228                   35                             9
+
+    player_tackles_assists is the shape of the problem: 4 consensus books on both
+    sides, perfectly devigable on the only criterion that matters here, and 47
+    snapshots -- 32x below the floor. Worse than merely hiding it, membership
+    tracked each morning's volume, so the same market appeared and disappeared
+    across days and an absence read off the packet was not an absence at all. The
+    agent's own prior-day note that NFL field goals were "down to two books" was
+    an artefact of exactly this.
+
+    So volume still contributes its top ranks -- they are genuinely the markets
+    worth looking at first -- and anything with MIN_DEVIG_BOOKS consensus books
+    is appended regardless of where it placed, excluding the ONE_SIDED_MARKETS
+    families that no book count can make devigable. Over the sports in the
+    2026-10-01 packet that adds 18 rows to the 679 the volume ranks contribute
+    (116 without the one-sided filter), and it recovers four of the five markets
+    the agent named -- the fifth, player_field_goals_made, was inside the volume
+    ranks that morning, which is itself the instability being fixed -- along with
+    player_passing_tds on 9 consensus books and batter_doubles on 8.
+
+    A thinly booked market is still rejected, but now by the agent on the
+    evidence rather than by this function before the agent ever sees it.
+    """
+    by_volume = sorted(markets, key=lambda m: -(m.get("snapshots") or 0))
+    keep = by_volume[:TOP_BY_VOLUME]
+    kept = {id(m) for m in keep}
+    # Still volume-ordered, so the agent reads the heavily traded ones first.
+    return keep + [m for m in by_volume[TOP_BY_VOLUME:]
+                   if id(m) not in kept
+                   and len(m.get("consensus_books") or []) >= MIN_DEVIG_BOOKS
+                   and not ONE_SIDED_MARKETS.search(m.get("use_this_key") or "")]
+
+
 def gather(max_leagues: int = 8) -> dict:
     """Everything Claude needs to decide, and nothing it has to fetch."""
     from batch_pickem.league_markets import LEAGUES, NO_BOOK_REFERENCE
@@ -226,21 +335,11 @@ def gather(max_leagues: int = 8) -> dict:
                     canon = normalize_market(raw, None)
                 except Exception:               # noqa: BLE001
                     canon = None
-                markets.append({
-                    "use_this_key": canon or raw,
-                    "feed_key": raw,
-                    "normalises_to": canon,
-                    "label": m.get("label"),
-                    "bookmakers": m.get("bookmakers") or [],
-                    "snapshots": m.get("total_snapshots"),
-                })
+                markets.append(_market_row(m, canon))
             entry["candidate_sports"].append({
                 "sport_key": key,
                 "market_count": len(mk),
-                # Ordered by snapshot volume: the markets a book actually
-                # quotes often, rather than every key that has ever existed.
-                "markets": sorted(markets,
-                                  key=lambda m: -(m.get("snapshots") or 0))[:80],
+                "markets": _packet_markets(markets),
             })
         packet["leagues"].append(entry)
     return packet
@@ -260,7 +359,18 @@ has not been mapped yet. Shrink the second pile without ever growing the first.
 The evidence packet is at data/coverage_evidence.json. It contains, per
 PrizePicks league: the unmapped stats with board row counts, the candidate
 ParlayAPI sport keys, and for each sport the available market keys with the
-bookmakers carrying them and a snapshot volume.
+bookmakers carrying them, which of those are consensus books, and a snapshot
+volume.
+
+HOW THE MARKET LIST IS CUT, because it decides what you can and cannot
+conclude. You get the top 80 markets by snapshot volume, PLUS every market
+carried by 2 or more consensus books at any volume. Volume and mappability are
+unrelated -- NFL player_tackles_assists had 4 consensus books on 47 snapshots
+-- so the volume ranking alone used to hide about 100 devigable NFL markets a
+day, and an earlier run of this job recorded five false absences off it. The
+listings are free, so if you need to assert that a market does NOT exist,
+re-fetch the full list for that sport rather than inferring absence from this
+packet; a market below both cuts is thin, not missing.
 
 Edit batch_pickem/league_markets.py ONLY. For each mapping you add:
 
@@ -279,9 +389,12 @@ Edit batch_pickem/league_markets.py ONLY. For each mapping you add:
 4. Market keys also differ between sports. NCAAF uses player_receiving_yards
    where the NFL uses player_reception_yds. Take the key from this league's
    packet; never carry one across from another league's map.
-5. Prefer markets carried by several bookmakers. A market only Pinnacle quotes
-   is thin; one that bet365, DraftKings and Fanatics all carry is real. The
-   "bookmakers" list in the packet is that count.
+5. Prefer markets carried by several bookmakers, and count the
+   "consensus_books" list, not "bookmakers". A market only Pinnacle quotes is
+   thin; one that bet365, DraftKings and Fanatics all carry is real. novig is
+   an exchange whose price is already no-vig, and prizepicks/underdog are the
+   thing being priced rather than a reference for it, so all three appear in
+   "bookmakers" and none of them counts toward a consensus.
 6. If a stat has no honest match, map it to None with a brief comment saying
    why. That is a useful result, not a failure.
 7. Never map a period, season or in-play league (names ending 1H, 1Q, SZN,
@@ -291,11 +404,24 @@ Edit batch_pickem/league_markets.py ONLY. For each mapping you add:
 
 Add a test to tests/test_league_coverage.py for every stat you map. The full
 suite runs before anything is committed and a failure discards your work.
+@TEST_DISCIPLINE@
 
 Write a short summary of what you changed and why to data/coverage_summary.txt
 -- one line per decision, including the ones you rejected. That file is what
 gets sent to the operator's phone.
 """
+
+# This job builds its own prompt and never sees agents.registry.HOUSE_RULES, so
+# the test rule is substituted in rather than restated here. It was THIS agent
+# that committed the prose-grep assertions the rule cites, on 2026-10-01.
+#
+# A plain replace, not % or .format(): the prompt above contains a literal "46%"
+# and quotes "use_this_key", so both of those would need escaping and an
+# unescaped one would raise at import time.
+_TEST_DISCIPLINE_SLOT = "@TEST_DISCIPLINE@"
+assert _TEST_DISCIPLINE_SLOT in PROMPT
+PROMPT = PROMPT.replace(_TEST_DISCIPLINE_SLOT,
+                        "\n" + registry.TEST_DISCIPLINE)
 
 
 # HOW LONG THE DECISION IS ALLOWED TO TAKE, and why it is not the 25 minutes

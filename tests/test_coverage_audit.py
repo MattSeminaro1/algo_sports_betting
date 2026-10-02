@@ -194,3 +194,227 @@ class TestTheDecisionTimeoutClearsTheObservedRuntime:
 
         default = inspect.signature(ca.decide).parameters["timeout_s"].default
         assert default == ca.DECIDE_TIMEOUT_S
+
+
+class TestTheMarketCutDoesNotHideWhatCanBePriced:
+    """Volume is not mappability, and the cut used to conflate them.
+
+    The packet showed the top 80 markets by snapshot volume and nothing else.
+    That ordering was right; using it as the ONLY gate was not. Whether a market
+    can be priced depends on two consensus books quoting both sides, which is
+    unrelated to how heavily it trades -- so on the 2026-10-01 listings a top-80
+    cut (floor 1,505 snapshots) hid 102 of the 144 NFL markets with 2+ consensus
+    books. NFL player_tackles_assists had 4 consensus books on 47 snapshots.
+
+    The agent discovered it by noticing five markets it had reported the previous
+    day had disappeared, and correctly refused to treat the absence as evidence.
+    These assert on the SELECTION, not on any comment describing it.
+    """
+
+    @staticmethod
+    def _market(key, snapshots, books=()):
+        return {"use_this_key": key, "feed_key": key, "snapshots": snapshots,
+                "bookmakers": list(books), "consensus_books": list(books)}
+
+    def _filler(self, n, books=("draftkings",)):
+        """n heavily traded markets, enough to fill the volume ranks.
+
+        One book by default, so that these qualify on VOLUME ONLY and a test can
+        isolate what the volume rule contributes. Pass two to make them qualify
+        on both rules at once.
+        """
+        return [self._market(f"filler_{i}", 100_000 - i, books)
+                for i in range(n)]
+
+    def test_a_thin_market_on_two_consensus_books_survives_the_cut(self):
+        from run.coverage_audit import TOP_BY_VOLUME, _packet_markets
+
+        tackles = self._market("player_tackles_assists", 47,
+                               ["draftkings", "bet365", "fanduel", "parx"])
+        out = _packet_markets(self._filler(TOP_BY_VOLUME + 50) + [tackles])
+
+        assert tackles in out, \
+            "a devigable market was hidden for trading too little"
+
+    def test_a_thin_market_on_one_book_is_still_cut(self):
+        # The cut has to stay a cut: one book cannot be devigged, so including it
+        # would just grow the packet with markets that fail rule 5 anyway.
+        from run.coverage_audit import TOP_BY_VOLUME, _packet_markets
+
+        lonely = self._market("player_only_one_book", 12, ["draftkings"])
+        out = _packet_markets(self._filler(TOP_BY_VOLUME + 50) + [lonely])
+
+        assert lonely not in out
+
+    def test_an_exchange_and_the_books_being_priced_do_not_make_a_consensus(self):
+        """novig is already no-vig; prizepicks and underdog ARE the board.
+
+        Three entries in "bookmakers" and zero consensus, so this must not reach
+        the packet on book count. Measured case: player_longest_completion
+        carries prizepicks and underdog among its ten.
+        """
+        from run.coverage_audit import TOP_BY_VOLUME, _packet_markets
+
+        m = self._market("player_fake", 9, [])
+        m["bookmakers"] = ["novig", "prizepicks", "underdog"]
+        out = _packet_markets(self._filler(TOP_BY_VOLUME + 50) + [m])
+
+        assert m not in out
+
+    def test_the_volume_ranks_are_still_included_and_still_ordered(self):
+        from run.coverage_audit import TOP_BY_VOLUME, _packet_markets
+
+        out = _packet_markets(self._filler(TOP_BY_VOLUME + 50))
+        snaps = [m["snapshots"] for m in out]
+
+        assert len(out) == TOP_BY_VOLUME, "the volume cut stopped applying"
+        assert snaps == sorted(snaps, reverse=True), \
+            "the agent reads these in order; the ordering was lost"
+
+    def test_nothing_is_listed_twice(self):
+        """A market can qualify on BOTH volume and books, and a duplicate would
+        read to the agent as two separate pieces of evidence for one market."""
+        from run.coverage_audit import TOP_BY_VOLUME, _packet_markets
+
+        # Two books AND top-of-volume, so every filler qualifies on both rules.
+        out = _packet_markets(
+            self._filler(TOP_BY_VOLUME + 50, ["draftkings", "bet365"])
+            + [self._market("player_thin", 1, ["draftkings", "bet365"])])
+        keys = [m["use_this_key"] for m in out]
+
+        assert len(keys) == len(set(keys))
+
+    def test_the_consensus_count_is_computed_against_the_real_book_list(self):
+        """The packet precomputes consensus_books so the agent never has to, and
+        it must be filtered against the SAME list the pricing code uses."""
+        from shared.feeds.parlayapi import CONSENSUS_BOOKS, EXCHANGE_BOOKS
+
+        assert "draftkings" in CONSENSUS_BOOKS
+        for book in (*EXCHANGE_BOOKS, "prizepicks", "underdog"):
+            assert book not in CONSENSUS_BOOKS, \
+                f"{book} would be counted as an independent reference price"
+
+    def test_a_row_built_the_way_the_packet_builds_it_survives_the_cut(self):
+        """The two halves must agree on the field name, end to end.
+
+        _market_row() writes the consensus list and _packet_markets() reads it.
+        Rename it on one side only and every thinly-traded market silently
+        vanishes from the packet again -- the original bug, re-entered through a
+        typo. So this feeds a REAL row from the real builder through the real cut
+        rather than asserting that some string appears in the source.
+        """
+        from run.coverage_audit import (TOP_BY_VOLUME, _market_row,
+                                        _packet_markets)
+
+        row = _market_row(
+            {"key": "player_tackles_assists", "label": "Tackles + Assists",
+             "total_snapshots": 47,
+             "bookmakers": ["draftkings", "bet365", "fanduel", "parx"]},
+            "player_tackles_assists")
+
+        assert len(row["consensus_books"]) == 4
+        assert row in _packet_markets(self._filler(TOP_BY_VOLUME + 50) + [row])
+
+    def test_a_real_row_of_exchange_books_only_is_cut(self):
+        from run.coverage_audit import (TOP_BY_VOLUME, _market_row,
+                                        _packet_markets)
+
+        row = _market_row(
+            {"key": "player_fake", "total_snapshots": 9,
+             "bookmakers": ["novig", "prizepicks", "underdog"]}, "player_fake")
+
+        assert row["consensus_books"] == []
+        assert row not in _packet_markets(self._filler(TOP_BY_VOLUME + 50) + [row])
+
+    def test_a_one_sided_market_is_not_admitted_on_book_count(self):
+        """Milestone ladders have an over and no under, so rule 2 rejects every
+        one of them however many books carry it. 142 of the 196 rows the book
+        rule first added were these; admitting them grew the agent's reading by
+        38% to restate rule 2 line by line."""
+        from run.coverage_audit import TOP_BY_VOLUME, _packet_markets
+
+        ladder = self._market("player_passing_yards_milestones_225_or_more", 339,
+                              ["draftkings", "bet365", "fanduel", "parx", "fliff"])
+        out = _packet_markets(self._filler(TOP_BY_VOLUME + 50) + [ladder])
+
+        assert ladder not in out
+
+    def test_a_heavily_traded_one_sided_market_is_still_shown(self):
+        """The exclusion applies to the BOOK rule only. An absence in the packet
+        is what caused the original false conclusions, so a one-sided market that
+        trades heavily must still appear and be rejected knowingly."""
+        from run.coverage_audit import _packet_markets
+
+        anytime = self._market("player_anytime_td", 99_999, ["draftkings"])
+        out = _packet_markets([anytime] + self._filler(20))
+
+        assert anytime in out
+
+    @pytest.mark.parametrize("key", [
+        "player_longest_completion",       # a real over/under on a number
+        "player_rushing_receiving_yards",  # a composite, still two-sided
+        "player_passing_rushing_yards",
+        "player_tackles_assists",
+        "player_field_goals_made",
+        "player_passing_tds",
+        "batter_doubles",
+    ])
+    def test_the_one_sided_pattern_does_not_swallow_a_real_over_under(self, key):
+        """THE WAY THIS FIX COULD BECOME THE BUG IT FIXES.
+
+        A pattern broad enough to catch every milestone family would also catch
+        `longest_`, and player_longest_completion -- 8 consensus books -- was one
+        of the five markets the old volume cut hid. Excluding it here would have
+        re-created the original bug inside its own fix, so the pattern is kept
+        deliberately narrow and these are the names it must never match.
+        """
+        from run.coverage_audit import ONE_SIDED_MARKETS
+
+        assert not ONE_SIDED_MARKETS.search(key)
+
+
+class TestTheTestDisciplineRuleReachesThisAgent:
+    """This job never sees agents.registry.HOUSE_RULES.
+
+    decide() calls ask_privileged(PROMPT, ...) with no system prompt, so every
+    standing rule the other six agents get is absent here -- and this is the job
+    that committed `assert "187 -> 2,191 -> 6,936" in src` on 2026-10-01. Putting
+    the rule only in HOUSE_RULES would have left the one agent that broke it as
+    the only one not told.
+
+    So TEST_DISCIPLINE has a single definition and is substituted into both. If
+    that wiring is removed the agent silently reverts to the old behaviour, which
+    is exactly the kind of quiet regression a test has to catch.
+    """
+
+    def test_the_rule_is_in_the_prompt_this_agent_actually_receives(self):
+        from run.coverage_audit import PROMPT
+
+        assert "@TEST_DISCIPLINE@" not in PROMPT, "the slot was never filled"
+        assert "NEVER ON THE WORDS OF A COMMENT" in PROMPT
+
+    def test_it_is_one_definition_and_not_two_copies(self):
+        from agents.registry import HOUSE_RULES, TEST_DISCIPLINE
+        from run.coverage_audit import PROMPT
+
+        assert TEST_DISCIPLINE in PROMPT
+        assert TEST_DISCIPLINE in HOUSE_RULES
+
+    def test_the_rule_shows_what_a_real_assertion_looks_like(self):
+        """A prohibition the agent cannot act on just blocks it. The rule has to
+        name what to assert instead, or the next commit has no tests at all."""
+        from agents.registry import TEST_DISCIPLINE
+
+        for alternative in ("RETURN VALUE", "raised exception", "row count",
+                            "commit message"):
+            assert alternative in TEST_DISCIPLINE
+
+    def test_both_prompts_are_ascii(self):
+        """These reach a cp1252 Windows console. Two runs in this repo have died
+        of UnicodeEncodeError after the work was already done."""
+        from agents.registry import HOUSE_RULES
+        from run.coverage_audit import PROMPT
+
+        for text, name in ((PROMPT, "PROMPT"), (HOUSE_RULES, "HOUSE_RULES")):
+            for ch in text:
+                assert ord(ch) < 128, f"non-ASCII {ch!r} in {name}"
