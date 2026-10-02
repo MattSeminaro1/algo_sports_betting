@@ -124,6 +124,82 @@ class TestOrphans:
         assert runlog.orphans(min_age_s=0) == []
 
 
+class TestEverySurfaceDrawsTheOrphanLineInTheSamePlace:
+    """"A job running right now is not a failure" was pinned for orphans()
+    and broken everywhere else.
+
+    v_job_health counted SUM(status = 'running') with no grace at all, so it
+    reported an orphan for as long as a job was WORKING. Measured: at
+    2026-10-02 07:00:05 the health table read `sre runs=7 failures=0
+    orphans=1`, three seconds into a run that went on to finish normally --
+    beside a `failures` column people read to decide whether to investigate.
+    runlog.summary(), which feeds run/digest.py's morning push, had the same
+    query and the same hole.
+
+    The threshold is now runlog.ORPHAN_MIN_AGE_S in both, and these assert
+    both ENDS of it: a live run must not be counted, and a genuinely abandoned
+    one must still be.
+    """
+
+    def _running_row(self, job, age_s):
+        r = runlog.Run(job)
+        r._begin()                      # deliberately no _finish
+        if age_s:
+            con = db.connect()
+            with db.write_lock:
+                con.execute("UPDATE runs SET started_ts=? WHERE run_id=?",
+                            (time.time() - age_s, r.run_id))
+                con.commit()
+        return r
+
+    def _health(self, job):
+        from shared import views  # noqa: F401 -- registers v_job_health
+        return db.connect().execute(
+            "SELECT runs, failures, orphans FROM v_job_health WHERE job=?",
+            (job,)).fetchone()
+
+    def test_the_view_does_not_call_a_live_run_an_orphan(self):
+        self._running_row("demo", 0)
+        row = self._health("demo")
+        assert row["runs"] == 1
+        assert row["orphans"] == 0, (
+            "a job that is running right now is not killed mid-flight")
+
+    def test_the_view_still_sees_a_genuinely_abandoned_run(self):
+        self._running_row("demo", runlog.ORPHAN_MIN_AGE_S + 60)
+        assert self._health("demo")["orphans"] == 1
+
+    def test_summary_does_not_call_a_live_run_an_orphan(self):
+        self._running_row("demo", 0)
+        s = next(x for x in runlog.summary() if x["job"] == "demo")
+        assert s["runs"] == 1 and s["orphans"] == 0
+
+    def test_summary_still_sees_a_genuinely_abandoned_run(self):
+        self._running_row("demo", runlog.ORPHAN_MIN_AGE_S + 60)
+        s = next(x for x in runlog.summary() if x["job"] == "demo")
+        assert s["orphans"] == 1
+
+    def test_the_view_and_the_python_agree_on_the_boundary(self):
+        """The whole point of the constant: one number, four readers. A run
+        just inside the window is live to BOTH; just outside, orphaned to
+        both."""
+        self._running_row("live", runlog.ORPHAN_MIN_AGE_S - 120)
+        self._running_row("dead", runlog.ORPHAN_MIN_AGE_S + 120)
+        assert self._health("live")["orphans"] == 0
+        assert self._health("dead")["orphans"] == 1
+        stuck = {r["job"] for r in runlog.orphans()}
+        assert stuck == {"dead"}
+
+    def test_the_hand_typed_query_example_uses_the_same_threshold(self):
+        """run/query.py's `orphans` example said `age_h > 1` while the digest,
+        the watchdog and Grafana all used three hours, so the query a human
+        types by hand reported orphans the alerting paths did not."""
+        from run.query import EXAMPLES
+
+        _desc, sql = EXAMPLES["orphans"]
+        assert f"age_h > {runlog.ORPHAN_MIN_AGE_S / 3600.0:g}" in sql
+
+
 class TestNeverBreaksTheJob:
     def test_a_write_failure_does_not_raise(self, monkeypatch):
         """A locked database or a full disk degrades this to silence. It does

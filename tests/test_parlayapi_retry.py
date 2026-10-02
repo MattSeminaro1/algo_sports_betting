@@ -18,7 +18,10 @@ import urllib.error
 
 import pytest
 
+import shared.feeds.parlayapi as _papi
 from shared.feeds.parlayapi import ParlayClient
+
+_papi._RealClient = ParlayClient
 
 
 class FakeHTTPError(urllib.error.HTTPError):
@@ -156,3 +159,109 @@ def test_the_retry_covers_events_and_scores(client, monkeypatch):
 
         assert getattr(client, method)(arg) == []
         assert calls["n"] == 2, f"{method} did not retry"
+
+
+# ------------------------------------------------- the read timeout, 2026-10-02
+
+# THE SECOND TIME THIS COST A SLATE, through the gap the first fix left.
+#
+# 17:00:03 the board scraped clean (31,027 projections) and MLB matched 1,875
+# props. Then the next league's /props read timed out at 90s and the process died
+# at 17:05:46 -- no report, no push, no matched_latest.jsonl. WNBA, NFL, NBA, NHL
+# and CFB were all still ahead of it, NFL's 7,829 and CFB's 8,165 board rows
+# among them.
+#
+# The reason it escaped the retry written above for exactly this class of problem
+# is a hierarchy detail: urllib passes the bare socket TimeoutError through, and
+# while both it and URLError are OSErrors, TimeoutError is NOT a URLError. So
+# `except urllib.error.URLError` never saw it, zero of the four attempts ran, and
+# it then also sailed past match.run_all_parlay's `except RuntimeError`.
+
+
+def test_a_read_timeout_is_retried_and_recovers(client, monkeypatch):
+    fake, calls = _urlopen_script([TimeoutError("The read operation timed out"),
+                                   b'[{"player":"X"}]'])
+    monkeypatch.setattr("urllib.request.urlopen", fake)
+
+    data, _ = client._get("/sports/baseball_mlb/props")
+
+    assert data == [{"player": "X"}]
+    assert calls["n"] == 2, "a read timeout was not retried"
+
+
+def test_a_timeout_is_not_a_urlerror_which_is_why_it_escaped(client):
+    """Pinning the hierarchy fact the bug rested on, so that collapsing these
+    two clauses back into one cannot quietly restore it."""
+    assert not issubclass(TimeoutError, urllib.error.URLError)
+    assert issubclass(TimeoutError, OSError)
+
+
+def test_a_persistent_timeout_raises_RuntimeError_not_TimeoutError(client,
+                                                                   monkeypatch):
+    """The type matters as much as the retry.
+
+    match.run_all_parlay catches RuntimeError per book to demote a failing
+    league to "missing from today's match". A TimeoutError reaching it is
+    uncaught and kills the run before any report is written, which is what
+    turned one slow league into a lost evening.
+    """
+    fake, calls = _urlopen_script([TimeoutError("timed out")])
+    monkeypatch.setattr("urllib.request.urlopen", fake)
+
+    with pytest.raises(RuntimeError, match="timed out"):
+        client._get("/sports/baseball_mlb/props")
+
+    assert calls["n"] == 4, "it gave up before exhausting its attempts"
+
+
+def test_one_slow_league_no_longer_takes_the_others_with_it(monkeypatch, tmp_path):
+    """The end-to-end property, through BOTH layers that failed.
+
+    MLB is first in LEAGUES and WNBA second, which is the shape of the real
+    failure: the first league answered and the second hung. This drives the real
+    ParlayClient with urlopen timing out for one sport key only, so it exercises
+    the conversion in _get AND run_all_parlay's per-book handling together --
+    patching a fake client that raises RuntimeError itself would pass with or
+    without the fix, since that clause already caught RuntimeError.
+    """
+    import shared.feeds.parlayapi as papi
+    from batch_pickem import match
+
+    slow = "basketball_wnba"
+    asked = []
+
+    class Resp:
+        headers = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return b'[{"player":"X","market":"m","over":-110,"under":-110}]'
+
+    def fake_urlopen(req, timeout=None):
+        url = req.full_url if hasattr(req, "full_url") else str(req)
+        asked.append(url)
+        if slow in url and "/props" in url:
+            raise TimeoutError("The read operation timed out")
+        return Resp()
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+    monkeypatch.setattr(papi, "ParlayClient",
+                        lambda *a, **kw: papi._RealClient(api_key="test-key"))
+    monkeypatch.setattr(match, "ROOT", tmp_path)
+    (tmp_path / "data").mkdir()
+    monkeypatch.setattr(match, "load_board",
+                        lambda league=None, **kw: [{"player": "X"}])
+    monkeypatch.setattr(match, "match_board", lambda rows, idx: list(rows))
+    monkeypatch.setattr(match, "asdict", dict)
+
+    matched = match.run_all_parlay(books=["bet365"])
+
+    assert any(slow in u and "/props" in u for u in asked),         "the slow league was never attempted"
+    assert sum(1 for u in asked if "/props" in u) > 4,         "run_all_parlay stopped at the slow league instead of moving on"
+    assert matched, "every league was lost to the one that timed out"

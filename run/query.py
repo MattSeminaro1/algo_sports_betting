@@ -43,7 +43,7 @@ import json
 import sqlite3
 import sys
 
-from shared import db, eventlog, views
+from shared import db, eventlog, runlog, views
 
 # Canned analyses. Each one is a question worth asking that is easy to get
 # subtly wrong by hand.
@@ -134,10 +134,15 @@ EXAMPLES: dict[str, tuple[str, str]] = {
     "orphans": (
         "Runs that started and never finished -- killed by a reboot, a closed "
         "lid or an OOM. Nothing else notices these",
-        """
+        # age_h > 3, from runlog.ORPHAN_MIN_AGE_S rather than a literal: this
+        # said `age_h > 1` while the digest, the watchdog and Grafana all used
+        # three hours, so the example a human types by hand reported orphans
+        # the alerting paths did not.
+        f"""
         SELECT started, job, host, age_h
         FROM v_runs
-        WHERE status = 'running' AND age_h > 1
+        WHERE status = 'running'
+          AND age_h > {runlog.ORPHAN_MIN_AGE_S / 3600.0:g}
         ORDER BY run_id DESC
         """),
     "stream_health": (

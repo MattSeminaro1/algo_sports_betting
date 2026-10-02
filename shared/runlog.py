@@ -110,6 +110,50 @@ JOB_KIND = {
 
 DEFAULT_KIND = "batch"
 
+# HOW OLD A 'running' ROW HAS TO BE BEFORE IT IS AN ORPHAN.
+#
+# A job running RIGHT NOW is not a failure -- tests/test_runlog.py pins that for
+# orphans() below, and v_job_health broke it anyway. The view counted
+# SUM(status = 'running') with no grace at all, so every job was reported as
+# carrying an orphan for exactly as long as it was working: on 2026-10-02 at
+# 07:00:05 the health table showed `sre runs=7 orphans=1` three seconds into a
+# healthy run that went on to finish. That is the same table whose `failures`
+# column people read to decide whether to go looking, so a column that fires on
+# every in-flight run teaches them to ignore the row.
+#
+# FOUR THRESHOLDS FOR ONE WORD, before this constant existed: no grace at all
+# in v_job_health and in summary() below, 3600 in orphans() and in
+# run/query.py's `orphans` example, and 10800 in run/digest.py, run/watchdog.py
+# and the Grafana pipeline panel. So the table, the hand-typed query, the
+# morning push and the alert each answered "is anything orphaned" differently,
+# and the one that answered loudest was the one with no threshold.
+#
+# Three hours is the figure the ALERTING paths already used, so adopting it
+# everywhere changes no alert that fires today. It is also the only one with
+# real headroom: run/coverage_audit.py's DECIDE_TIMEOUT_S is 45 minutes and
+# run_tests() adds up to 900s after it, so a HEALTHY audit can hold a 'running'
+# row for an hour, and settle_outcomes has legitimately taken 1117s.
+#
+# Defined HERE, beside JOB_KIND, for the same reason: orphan_clause_sql() below
+# hands it to shared/views.py, so Datasette and Python cannot disagree.
+# THE GRAFANA 'Killed mid-run' PANEL STILL CARRIES ITS OWN `- 10800` --
+# dashboard JSON cannot call Python, and pointing it at v_job_health instead
+# would silently narrow it to that view's 14-day window. It agrees with this
+# number today; if this number changes, that panel is the one place that has to
+# be edited by hand.
+#
+# phx/.../board_live/agents.ex keeps a SEPARATE one-hour bound, and that is not
+# drift: it decides whether to render a live spinner for the five agents on the
+# Agents tab, whose hardest ceiling is the analyst's 30-minute timeout. A
+# spinner wants the tighter bound; an alert wants the looser one.
+ORPHAN_MIN_AGE_S = 3 * 3600
+
+
+def orphan_clause_sql(started_col: str = "started_ts") -> str:
+    """`ORPHAN_MIN_AGE_S` as SQL, for a view that cannot call Python."""
+    return (f"(status = 'running' AND {started_col} < "
+            f"strftime('%s','now') - {int(ORPHAN_MIN_AGE_S)})")
+
 
 def kind_case_sql(col: str = "job") -> str:
     """`JOB_KIND` as a SQL CASE, so a view can carry the classification.
@@ -282,11 +326,16 @@ def summary(days: float = 14.0) -> list[dict]:
     since = time.time() - days * 86400
     out = []
     con = db.connect()
+    # The orphan clause, not SUM(status='running'): a job that is running right
+    # now is not an orphan. This column has no production reader today -- the
+    # digest takes its orphan list from orphans() instead -- which is exactly
+    # why it was wrong: an untouched copy of the same query, waiting for the
+    # next caller to trust it. v_job_health had the identical hole and IS read.
     for r in con.execute(
-            """SELECT job,
+            f"""SELECT job,
                       COUNT(*)                              AS runs,
                       SUM(status='failed')                  AS failures,
-                      SUM(status='running')                 AS orphans,
+                      SUM({orphan_clause_sql()})            AS orphans,
                       MAX(started_ts)                       AS last_start,
                       AVG(duration_s)                       AS mean_s,
                       MAX(duration_s)                       AS max_s
@@ -309,7 +358,7 @@ def summary(days: float = 14.0) -> list[dict]:
     return out
 
 
-def orphans(min_age_s: float = 3600.0) -> list[dict]:
+def orphans(min_age_s: float = ORPHAN_MIN_AGE_S) -> list[dict]:
     """Runs that started and never reported an end.
 
     Each one is a job that was killed mid-flight -- a reboot, a closed lid, an

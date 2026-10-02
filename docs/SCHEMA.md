@@ -230,7 +230,7 @@ over the same data gave a subtly wrong answer.
 | `v_coverage_by_date` | How much got graded each slate. **The rate here is standard-only on purpose** — a pooled rate across tiers describes no bet anyone can place |
 | `v_board_open` | The board, filtered to games that have not started |
 | `v_games`, `v_players` | Readable dimensions with names joined in |
-| `v_job_health` | Per-job: last run, failures, how late |
+| `v_job_health` | Per-job: last run, failures, how late. `orphans` counts `running` rows older than `runlog.ORPHAN_MIN_AGE_S` (3h) — a job running right now is not one |
 | `v_runs` | Individual job executions |
 | `v_stream_health` | ⚠ **Frozen.** Per-sport live feed freshness, but its `stream_rows.*` / `stream_useful_pct.*` inputs were written by `run/stream.py` and stop at 2026-09-11 — the 35 rows it returns are that day's, with `age_m` in the tens of thousands. The live reading is `/api/health` and the Control tab |
 

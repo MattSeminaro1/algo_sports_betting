@@ -530,7 +530,10 @@ def check_orphan_runs() -> dict | None:
     """
     from shared import runlog
 
-    stuck = runlog.orphans(min_age_s=3 * 3600)
+    # Threshold from runlog.ORPHAN_MIN_AGE_S (still three hours), so this
+    # check, the digest, v_job_health and Grafana cannot drift apart on what
+    # counts as an orphan.
+    stuck = runlog.orphans()
     if not stuck:
         return None
     jobs = ", ".join(sorted({r["job"] for r in stuck}))

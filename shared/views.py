@@ -125,9 +125,11 @@ SELECT b.projection_id, b.league, b.player, b.player_id, b.team, b.stat,
 FROM board b
 WHERE b.start_time > strftime('%Y-%m-%dT%H:%M:%SZ', 'now');
 
--- Job executions, readable. A 'running' row older than an hour is a job that
--- was killed mid-flight -- reboot, closed lid, OOM -- and nothing else in the
--- system notices those, because the job never got far enough to complain.
+-- Job executions, readable. A 'running' row older than runlog.ORPHAN_MIN_AGE_S
+-- (3h) is a job that was killed mid-flight -- reboot, closed lid, OOM -- and
+-- nothing else in the system notices those, because the job never got far
+-- enough to complain. Younger than that and it is simply still working; see
+-- v_job_health's `orphans` below, which draws the line in the same place.
 DROP VIEW IF EXISTS v_runs;
 CREATE VIEW v_runs AS
 SELECT run_id, job, __KIND_CASE__ AS kind, host, status,
@@ -141,13 +143,21 @@ FROM runs;
 -- Per job over the last fortnight: does it run, does it fail, is it slowing
 -- down. p50 and max rather than a mean, because one retrying scrape drags an
 -- average somewhere no individual run has ever been.
+--
+-- `orphans` was SUM(status = 'running'), which counts the run happening AS YOU
+-- READ THE ROW. At 2026-10-02 07:00:05 this view reported `sre runs=7
+-- orphans=1` three seconds into a run that finished normally -- a column beside
+-- `failures` saying a job was killed mid-flight, about a job that was working.
+-- The grace period is runlog.ORPHAN_MIN_AGE_S, substituted below, because an
+-- orphan is a 'running' row that is OVERDUE and that threshold must be the same
+-- number here, in runlog.orphans(), in the digest and in Grafana.
 DROP VIEW IF EXISTS v_job_health;
 CREATE VIEW v_job_health AS
 SELECT job,
        __KIND_CASE__                                   AS kind,
        COUNT(*)                                        AS runs,
        SUM(status = 'failed')                          AS failures,
-       SUM(status = 'running')                         AS orphans,
+       SUM(__ORPHAN__)                                 AS orphans,
        ROUND(AVG(duration_s), 2)                       AS mean_s,
        ROUND(MAX(duration_s), 2)                       AS max_s,
        datetime(MAX(started_ts), 'unixepoch', 'localtime') AS last_run,
@@ -502,6 +512,11 @@ _VIEWS = _VIEWS.replace("__MARKET_STAT_SEED__", _market_stat_seed_sql())
 # mapping. See runlog.kind_case_sql.
 _VIEWS = _VIEWS.replace("__KIND_CASE__", runlog.kind_case_sql("job"))
 
+# And the same argument for the orphan threshold: a 'running' row younger than
+# runlog.ORPHAN_MIN_AGE_S is a job that is still working, and v_job_health must
+# agree with runlog.orphans() about where that line is.
+_VIEWS = _VIEWS.replace("__ORPHAN__", runlog.orphan_clause_sql("started_ts"))
+
 # Same argument for the outcome-source ranking: outcomestore.SOURCE_RANK
 # decides which feed `value_for()` believes, and the view has to believe the
 # same one or Datasette and Python disagree about what happened in a game.
@@ -519,7 +534,8 @@ VIEWS = {
     "v_board_open": "board rows whose games have not started yet",
     "v_coverage_by_date": "legs, games and over-rate per slate date",
     "v_runs": "every job execution: duration, status, metrics",
-    "v_job_health": "per job over 14d: runs, failures, orphans, timing",
+    "v_job_health": "per job over 14d: runs, failures, orphans "
+                     "(running > 3h, not running now), timing",
     "v_tier_sides": "hit rate by tier AND takeable side -- demons are two populations",
     "v_stat_edge": "is any stat NOT a coin flip? z counts GAMES, not legs",
     "v_calibration": "book probability vs what happened -- READ THE games COLUMN",

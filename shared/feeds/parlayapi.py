@@ -240,6 +240,29 @@ class ParlayClient:
                 # will answer the same way however many times it is asked.
                 if e.code not in self._RETRY_STATUS:
                     raise last from e
+            except TimeoutError as e:
+                # A READ TIMEOUT IS NOT A URLError, AND IT COST THE WHOLE BATCH.
+                #
+                # 2026-10-02 17:00: the board scraped fine and MLB matched 1,875
+                # props, then the next league's /props read timed out at 90s and
+                # the run died at 17:05:46 with no report, no push and no
+                # matched_latest.jsonl. WNBA, NFL, NBA, NHL and CFB were all
+                # still to come -- NFL's 7,829 and CFB's 8,165 board rows among
+                # them -- so one slow response lost the evening slate.
+                #
+                # urllib lets the bare socket timeout through. It is an OSError,
+                # and so is URLError, but TimeoutError is NOT a subclass of
+                # URLError, so the clause below never saw it: zero of the four
+                # retries ran for the single most obviously transient failure
+                # there is. The 2026-09-23 retry above was written for exactly
+                # this class of problem and missed this member of it.
+                #
+                # Raised as RuntimeError like the others on purpose -- that is
+                # what match.run_all_parlay's per-book `except RuntimeError`
+                # catches, so a league that stays slow is now demoted to "this
+                # league is missing from today's match" instead of killing the
+                # process before any report is written.
+                last = RuntimeError(f"ParlayAPI {path} timed out: {e}")
             except urllib.error.URLError as e:
                 last = RuntimeError(f"ParlayAPI {path} unreachable: {e.reason}")
 

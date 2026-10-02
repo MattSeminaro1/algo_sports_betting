@@ -144,6 +144,16 @@ orphan that never completes — and that orphan *is* the signal. A design writin
 one row at the end would record nothing for exactly the failures worth knowing
 about.
 
+**A `running` row is only an orphan once it is overdue**, and "overdue" is
+`runlog.ORPHAN_MIN_AGE_S` — three hours — everywhere: `v_job_health.orphans`,
+`runlog.summary()`, `runlog.orphans()`, `run/query.py --example orphans`,
+`run/digest.py` and `run/watchdog.py` all read the one constant. They did not:
+the view and `summary()` counted every `running` row with no grace at all, so
+`v_job_health` reported `sre runs=7 failures=0 orphans=1` at 2026-10-02 07:00:05
+about a run three seconds old that finished normally. A job running *right now*
+is not a failure. (The Grafana *Killed mid-run* panel carries its own `- 10800`,
+because dashboard JSON cannot call Python; it is the one copy to edit by hand.)
+
 **It never breaks the job it measures.** Every write is wrapped; a locked
 database degrades this to silence rather than taking down the scrape.
 

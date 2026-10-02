@@ -111,7 +111,11 @@ def build(days: float = 1.0) -> tuple[str, str]:
     legs = outcomestore.graded_legs(limit=2_000_000)
     tiers = _tiers(legs)
     jobs = runlog.summary(days=14.0)
-    orphans = runlog.orphans(min_age_s=3 * 3600)
+    # The threshold is runlog.ORPHAN_MIN_AGE_S, not a literal 3 * 3600 repeated
+    # here, in run/watchdog.py and in the Grafana panel. It already is three
+    # hours; naming it is what stops the next change to one of them from
+    # leaving the other two behind.
+    orphans = runlog.orphans()
 
     # --- what is wrong, if anything ---
     problems = []
