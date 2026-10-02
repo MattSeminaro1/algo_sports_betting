@@ -2,6 +2,27 @@
 
 The scrape already fetches every active league -- 24 of 24 on 2026-09-01, all
 45,858 rows. Leagues are lost at the MAPPING stage, so that is what these pin.
+
+EVERY ASSERTION HERE IS ON BEHAVIOUR, NOT ON THE WORDS OF A COMMENT.
+
+The daily coverage audit appends to this file unattended, and between 2026-09-22
+and 2026-10-01 it added 26 tests whose only assertion was that its own prose
+still existed -- `assert "187 -> 2,191 -> 6,936" in src`, `assert "WATCHED, NOT
+MAPPED" in src`. All 26 were deleted on 2026-10-01. They could not constrain the
+writer, who produces the comment and the assertion in one commit and can edit
+both; what they did was make the file painful to correct, and the file grew
+3,145 -> 5,147 lines in nine days largely on them. One digit changed inside a
+comment turned a test red while every verdict in the module was identical.
+
+A measurement that moves daily belongs in the comment beside the mapping, where
+a reader needs it, and in the commit message -- not in an assertion. Assert the
+verdict instead: `map_stat_for(league, stat) is None`, `normalize_market(key)`,
+a count, a parsed structure, two collections being disjoint.
+
+The surviving exceptions are deliberate and are NEGATIVE: a stale reason must
+not sit beside a live mapping (see TestTheThreeCorrectedNFLReasonsSayWhatIsActuallyThere,
+which scopes its read to one map's region and says why). Those can fail for a
+real reason and cannot be satisfied by writing more prose.
 """
 
 import inspect
@@ -2070,14 +2091,6 @@ class TestCFBPlayerPointsLostItsConsensusBook:
     live claim is pinned here.
     """
 
-    def test_the_comment_records_the_book_leaving(self):
-        import inspect
-
-        from batch_pickem import league_markets
-        src = inspect.getsource(league_markets)
-        assert "betmgm has left this key" in src
-        assert "UNDERDOG ALONE at 1,643 snapshots" in src
-
     def test_cfb_fantasy_score_is_still_none(self):
         assert "fantasy score" in CFB_MAP
         assert map_stat_for("CFB", "Fantasy Score") is None
@@ -2404,15 +2417,6 @@ class TestSevenLeaguesWereInNeitherPile:
                        "R6", "BANANA BALL", "HANDBALL"]:
             assert (league in LEAGUES) != (league in NO_BOOK_REFERENCE), (
                 f"{league} is in both piles or in neither")
-
-    def test_the_sub_threshold_leagues_are_named_rather_than_forgotten(self):
-        """The six left out are a decision, not an oversight, so the reader
-        can see them: NASCAR, CFL, LAX, CRICKET, NHLP and BOXING are all
-        below MIN_ROWS=25 on every stat they post."""
-        import batch_pickem.league_markets as lm
-        src = inspect.getsource(lm)
-        for league in ("NASCAR", "CFL", "LAX", "CRICKET", "NHLP", "BOXING"):
-            assert league in src, f"{league} is unrecorded anywhere"
 
     def test_the_keys_are_upper_cased_board_names(self):
         """base_league() upper-cases the board name before any lookup reaches
@@ -3010,20 +3014,29 @@ class TestTheThreeCorrectedNFLReasonsSayWhatIsActuallyThere:
     def test_the_targets_reason_no_longer_claims_no_market_exists(self):
         block = self._nfl_map_source()
         assert "No targets market at any book in the packet." not in block
-        assert "player_rec_targets" in block and "player_targets" in block
+
+    def test_targets_stays_rejected_and_neither_spelling_is_reachable(self):
+        """The verdict the corrected reason has to keep. Both market spellings
+        exist in the feed and neither is canonical, so the rejection rests on the
+        namespace rather than on the market being absent -- the claim that was
+        wrong. If either key ever normalises this test is the one that notices.
+        """
+        assert map_stat_for("NFL", "rec targets") is None
+        for key in ("player_rec_targets", "player_targets"):
+            assert normalize_market(key, None) is None
 
     def test_the_sleeper_only_reason_is_gone(self):
         block = self._nfl_map_source()
         assert "Sleeper is the only book quoting these" not in block
-        assert "player_passing_rushing_yards" in block
 
-    def test_the_retired_wording_survives_in_the_audit_log(self):
-        """The other half of the same rule: a corrected reason is kept as a
-        quotation, so the next reader can see what the note used to claim."""
-        from batch_pickem import league_markets
-        src = inspect.getsource(league_markets)
-        assert "Sleeper is the only book quoting these" in src
-        assert "No targets market at any book in the packet." in src
+    def test_the_pass_rush_combo_stays_rejected_and_unreachable(self):
+        """player_passing_rushing_yards is on 8 consensus books as of
+        2026-10-01, so "Sleeper is the only book" was false and the books are no
+        longer the blocker. What still blocks it is that the key is not
+        canonical, which is what this pins.
+        """
+        assert map_stat_for("NFL", "pass+rush yds") is None
+        assert normalize_market("player_passing_rushing_yards", None) is None
 
     def test_pass_rush_yds_is_not_the_rush_rec_market(self):
         """The one-word neighbour that is already mapped to a different stat:
@@ -3232,18 +3245,6 @@ class TestNHLWasProbedForTheFirstTimeOnTheTwentyThird:
             "player_assists", "player_blocked_shots", "player_goals",
             "player_points", "player_shots_on_goal", "player_total_saves"]
 
-    def test_the_block_records_the_hazard_on_the_one_reaching_mapping(self):
-        """player_goals is labelled "Total Goals" and icehockey_nhl also lists
-        `totals`, `player_team_total_goals`, `player_puck_line` and
-        `player_moneyline` -- so the player_ prefix is not a promise about the
-        event in this sport key. Recorded, flagged, deliberately not acted on,
-        because one sampled label is not the per-row audit that settled the
-        same question for basketball_wnba on 2026-09-19."""
-        import batch_pickem.league_markets as lm
-        src = inspect.getsource(lm)
-        assert "FLAGGED FOR THE OPERATOR alongside the NBA check" in src
-        assert "icehockey_nhl" in src
-
 
 class TestNBAWokeUpAndTheBasketballHazardGotADeadline:
     """NBA is 192 rows at 97.9% and is invisible to the packet for the same
@@ -3275,19 +3276,6 @@ class TestNBAWokeUpAndTheBasketballHazardGotADeadline:
         assert markets_for("NBA") == markets_for("WNBA")
         assert "player_points_alt" not in markets_for("NBA")
         assert "player_rebounds_alt" not in markets_for("NBA")
-
-    def test_the_milestone_hazard_is_recorded_as_live_and_dated(self):
-        """The 2026-09-19 note recorded fanduel's "To Record 6+ Rebounds" and
-        "To Record 6+ Assists" traps on a day NBA had no board rows, so it was
-        a hazard nobody could measure. It has rows behind it now -- all of them
-        dated 2026-10-20, so there is no live mispricing, there is a deadline.
-        Still not acted on: one label per key is not a per-row audit, and the
-        last time that distinction was tested it went the other way."""
-        import batch_pickem.league_markets as lm
-        src = inspect.getsource(lm)
-        assert "HAZARD ON THIS MAP, CONFIRMED LIVE 2026-09-23" in src
-        assert "2026-10-20" in src
-        assert "STILL NOT ACTED ON" in src
 
 
 class TestNHLPWasInNeitherPile:
@@ -3438,12 +3426,6 @@ class TestTheLongestFamilyGrewBooksAndStillCannotBeNamedHere:
         test starts failing, the alias landed and these three become the
         cheapest mappings on the board."""
         assert normalize_market(feed_key, 12.5) is None
-
-    def test_the_refreshed_book_counts_are_recorded(self):
-        import batch_pickem.league_markets as lm
-        src = inspect.getsource(lm)
-        assert "REFRESHED 2026-09-23 from the FULL 664-market listing" in src
-        assert "STILL TOP OF THE OPERATOR LIST" in src
 
 
 class TestTheTwentyThirdOfSeptemberAudit:
@@ -4061,17 +4043,6 @@ class TestNHLStatsThatWereAbsentRatherThanRejected:
             assert not market.startswith("batter_")
             assert not market.startswith("pitcher_")
 
-    def test_the_three_are_rejected_on_books_not_on_absence(self):
-        """All three markets EXIST in the 251-market listing -- player_hits
-        (126 snapshots), player_time_on_ice (13), player_faceoffs_won (277).
-        Recording them as absent is the mistake this class's own siblings had
-        to correct; the reasons must name the books."""
-        import batch_pickem.league_markets as lm
-        src = inspect.getsource(lm)
-        for key in ("player_time_on_ice", "player_faceoffs_won"):
-            assert key in src, f"{key} is not named in the rejection"
-        assert "player_first_faceoff_winning_team" in src
-
 
 class TestThreeNHLReasonsRejectedStatsOnAbsenceAndTheMarketsArrived:
     """Corrected 2026-09-29, verdicts unchanged.
@@ -4089,17 +4060,6 @@ class TestThreeNHLReasonsRejectedStatsOnAbsenceAndTheMarketsArrived:
         "Power Play Points", "Plus/Minus", "Goals Allowed"])
     def test_the_verdict_did_not_move(self, stat):
         assert map_stat_for("NHL", stat) is None
-
-    def test_power_play_points_is_no_longer_the_goals_subset_objection(self):
-        """The 2026-09-23 reason was rule 1 on draftkings'
-        player_power_play_goals_scored -- goals being a strict subset of
-        points. `player_powerplay_points` is caesars and hardrock today, two
-        consensus books, and it IS the stat. Rule 1 has nothing left to say.
-        """
-        import batch_pickem.league_markets as lm
-        src = inspect.getsource(lm)
-        assert "player_powerplay_points" in src
-        assert "REASON CORRECTED, VERDICT" in src
 
     def test_power_play_points_needs_a_canonical_key_not_just_an_alias(self):
         """The deeper of the two blockers this file distinguishes, and the
@@ -4143,11 +4103,6 @@ class TestNHLGoalieSavesIsMappedAndReachesNothing:
         assert normalize_market("player_saves", None) is None
         assert "player_saves" not in markets_for("NHL")
 
-    def test_the_gap_is_recorded_for_the_operator(self):
-        import batch_pickem.league_markets as lm
-        src = inspect.getsource(lm)
-        assert "player_saves -> player_total_saves" in src
-
 
 class TestNHLBlockedShotsHadABetterMarketAndKeptTheOldOne:
     """A swap declined on purpose 2026-09-29, recorded so the next audit does
@@ -4173,11 +4128,6 @@ class TestNHLBlockedShotsHadABetterMarketAndKeptTheOldOne:
         assert normalize_market("player_blocks", None) == "player_blocks"
         assert normalize_market("player_blocked_shots", None) == (
             "player_blocked_shots")
-
-    def test_the_declined_swap_is_written_down(self):
-        import batch_pickem.league_markets as lm
-        src = inspect.getsource(lm)
-        assert "RECORDED AND WATCHED" in src
 
     def test_basketball_still_owns_player_blocks(self):
         """player_blocks is WNBA's key for "Blocked Shots" and stays there; if
@@ -4207,14 +4157,6 @@ class TestNFLTacklesLostEveryCandidateItEverHad:
                 if market is None:
                     continue
                 assert "tackle" not in market
-
-    def test_the_absence_is_dated_rather_than_asserted_timelessly(self):
-        """An absence claim is the kind this file keeps having to correct, so
-        it carries the date and the listing size it was read from."""
-        import batch_pickem.league_markets as lm
-        src = inspect.getsource(lm)
-        assert "2026-09-29: ALL FOUR CANDIDATES ARE GONE" in src
-        assert "548-market" in src
 
 
 class TestTheTwentyNinthOfSeptemberAudit:
@@ -4375,16 +4317,6 @@ class TestTheTwentyNinthOfSeptemberAudit:
                 assert "_1st_period" not in market
                 assert not market.endswith("_alt")
 
-    def test_the_nhl_block_records_rather_than_hides_its_own_staleness(self):
-        """CLAUDE.md's rule, applied to a comment block instead of a doc tab:
-        the 2026-09-23 NHL paragraphs are kept because they are dated and were
-        true, and the correction sits directly under them rather than in a
-        later block a reader might not reach."""
-        import batch_pickem.league_markets as lm
-        src = inspect.getsource(lm)
-        assert "2026-09-29: THE SEASON STARTED AND EVERY FACT ABOVE THIS" in src
-        assert "251 MARKETS today, not 23" in src
-
 
 class TestFifteenStatsThatWereAbsentRatherThanRejected:
     """The fifteen explicit Nones added 2026-09-30, across three leagues.
@@ -4447,25 +4379,11 @@ class TestFifteenStatsThatWereAbsentRatherThanRejected:
     def test_the_two_nfl_one_offs_are_rejected_on_books_not_absence(self):
         """player_consecutive_pass_completions and player_passer_rating both
         EXIST in the full 647-market listing, prizepicks alone at 2 snapshots
-        each. Naming the market is what stops the next reader finding one and
-        concluding the verdict was wrong too."""
-        import batch_pickem.league_markets as lm
-        src = inspect.getsource(lm)
-        assert "player_consecutive_pass_completions" in src
-        assert "player_passer_rating" in src
+        each. So the rejection rests on books, and the thing that would make it
+        wrong is either key becoming reachable."""
         for key in ("player_consecutive_pass_completions",
                     "player_passer_rating"):
             assert normalize_market(key, None) is None
-
-    def test_the_nhl_and_wnba_absences_carry_their_listing_size(self):
-        """NHL Goalie Fantasy Score and WNBA Minutes Played are the two
-        rejections today whose FIRST objection is absence, so both say which
-        listing they were read from -- the discipline the tackles+ast
-        correction below exists to enforce."""
-        import batch_pickem.league_markets as lm
-        src = inspect.getsource(lm)
-        assert "261-market icehockey_nhl listing" in src
-        assert "155-market basketball_wnba listing" in src
 
     def test_no_fantasy_or_rating_key_reached_any_map(self):
         """Rule 1 as a mechanical guard: a scoring formula is not an event,
@@ -4493,26 +4411,11 @@ class TestAReasonWrittenYesterdayWasFalseThisMorning:
     def test_the_verdict_is_unchanged(self):
         assert map_stat_for("NFL", "Tackles+Ast") is None
 
-    def test_yesterdays_absence_claim_is_kept_and_corrected_beneath_it(self):
-        """Kept because it was true on its date and carries that date; the
-        correction sits directly under it rather than in a later block a
-        reader might not reach. CLAUDE.md's rule applied to a comment."""
-        import batch_pickem.league_markets as lm
-        src = inspect.getsource(lm)
-        old = "2026-09-29: ALL FOUR CANDIDATES ARE GONE"
-        new = "2026-09-30: TWO OF THE FOUR CAME BACK IN ONE DAY"
-        assert old in src and new in src
-        assert src.index(old) < src.index(new)
-
     def test_the_returning_markets_are_named_with_their_books(self):
         """player_solo_tackles (underdog, 145), player_tackles_plus_ast
         (prizepicks, 13) and player_assists (underdog, 296). All three are 0
         of 11 consensus and none normalises, which is where the rejection
         rests now."""
-        import batch_pickem.league_markets as lm
-        src = inspect.getsource(lm)
-        for key in ("player_solo_tackles", "player_tackles_plus_ast"):
-            assert key in src
         assert normalize_market("player_solo_tackles", None) is None
         assert normalize_market("player_tackles_plus_ast", None) is None
 
@@ -4559,27 +4462,6 @@ class TestTheLongestFamilyIsOnEightBooksInTheNFLAndOneInCollege:
         for league in LEAGUES:
             assert key not in markets_for(league)
 
-    def test_the_two_live_spellings_of_longest_completion_are_recorded(self):
-        """The one fact an alias-writer needs and the packet's 80-market cut
-        hides: americanfootball_nfl quotes longest completion under BOTH
-        player_longest_completion (eight consensus books, 691 snapshots) and
-        player_longest_passing_completion (two, 1,558). The cut surfaces only
-        the second, so an alias written from it leaves six books
-        unreachable."""
-        import batch_pickem.league_markets as lm
-        src = inspect.getsource(lm)
-        assert "player_longest_passing_completion" in src
-        assert "REFRESHED 2026-09-30" in src
-
-    def test_the_college_correction_says_one_book_not_real_consensus(self):
-        """The CFB paragraph promised "real consensus books" on the strength
-        of bet365 AND hardrock. hardrock is gone, so the promise is now
-        false, and a stale reason reads as a checked one."""
-        import batch_pickem.league_markets as lm
-        src = inspect.getsource(lm)
-        assert "CORRECTED 2026-09-30" in src
-        assert "bet365 alone" in src
-
 
 class TestFourMoreStaleReasonsCorrected:
     """Verdicts unchanged on all four; only the stated grounds moved. Each is
@@ -4618,15 +4500,6 @@ class TestFourMoreStaleReasonsCorrected:
         assert map_stat_for("CFB", "FG Made") is None
         assert map_stat_for("WNBA", "FG Made") is None
 
-    def test_the_cfb_betr_claim_is_dead_and_said_so(self):
-        """The 2026-09-03 reason rejected Rec TDs / Rush TDs partly on betr
-        being one book. betr is absent from the whole 146-market NCAAF
-        listing, so the paragraph describes a book that has left the feed."""
-        import batch_pickem.league_markets as lm
-        src = inspect.getsource(lm)
-        assert "THE BETR CLAIM IS DEAD" in src
-        assert "player_rec_tds" in src and "player_rush_tds" in src
-
     def test_power_play_points_grew_a_book_and_still_cannot_be_reached(self):
         """caesars, fliff and hardrock at 2,191 snapshots -- three consensus
         books, up from two at 187 in one day. It is the best-supported market
@@ -4662,14 +4535,6 @@ class TestTheGoalieSavesAliasEvaporatedAndTheMappingStayed:
         assert normalize_market("player_saves", None) is None
         assert "player_saves" not in markets_for("NHL")
 
-    def test_the_ask_survives_with_a_caveat_rather_than_a_figure(self):
-        """An alias ask has a shelf life, and the entry says so instead of
-        repeating yesterday's four-book number as though it still held."""
-        import batch_pickem.league_markets as lm
-        src = inspect.getsource(lm)
-        assert "IS GONE. /save/ matches NOTHING" in src
-        assert "player_saves -> player_total_saves" in src
-
 
 class TestTheBlockedShotsWatchResolvedAgainstTheSwap:
     """2026-09-29 declined to swap NHL "blocked shots" onto player_blocks and
@@ -4689,12 +4554,6 @@ class TestTheBlockedShotsWatchResolvedAgainstTheSwap:
         assert normalize_market("player_blocks", None) == "player_blocks"
         assert normalize_market("player_blocked_shots", None) == (
             "player_blocked_shots")
-
-    def test_the_outcome_is_written_down_beside_the_decision(self):
-        import batch_pickem.league_markets as lm
-        src = inspect.getsource(lm)
-        assert "THE WATCH RESOLVED AGAINST THE SWAP" in src
-        assert "RECORDED AND WATCHED" in src
 
 
 class TestTheThirtiethOfSeptemberAudit:
@@ -4860,17 +4719,6 @@ class TestTheThirtiethOfSeptemberAudit:
                 assert "_1st_period" not in market
                 assert not market.endswith("_alt")
 
-    def test_the_audit_block_records_the_finding_and_the_method(self):
-        """The packet truncates at 80 markets per sport and today's NFL cut
-        floor is 792 snapshots, hiding 567 of 647 -- and separately, all
-        fifteen additions are under gather()'s MIN_ROWS=25 board floor. Both
-        limits bit today, and the block says so with the counts."""
-        import batch_pickem.league_markets as lm
-        src = inspect.getsource(lm)
-        assert "2026-09-30 coverage audit" in src
-        assert "A REASON WRITTEN YESTERDAY WAS FALSE THIS MORNING" in src
-        assert "hiding 567 of them" in src
-
 
 class TestTheFirstOfOctoberAudit:
     """The run itself: zero new mappings, zero new rejections, six stale
@@ -4920,14 +4768,6 @@ class TestTheFirstOfOctoberAudit:
         assert league not in LEAGUES
         assert "2026-10-01" in NO_BOOK_REFERENCE[league]
 
-    @pytest.mark.parametrize("league", ["SOCCER", "TENNIS", "CS2"])
-    def test_the_older_dates_were_appended_to_not_overwritten(self, league):
-        """A re-probe is appended so the run of consecutive zeros stays
-        legible; replacing the text would erase the finding."""
-        reason = NO_BOOK_REFERENCE[league]
-        assert "re-probed 2026-10-01" in reason
-        assert reason.count("re-probed") > 1
-
     def test_no_league_moved_between_the_two_piles(self):
         assert not set(LEAGUES) & set(NO_BOOK_REFERENCE)
         for league in ("SOCCER", "TENNIS", "CS2"):
@@ -4953,29 +4793,6 @@ class TestThePacketManufacturedFalseAbsences:
     sample, and today's NFL floor of 1,041 snapshots hid 815 of 895 markets --
     including five consensus-backed near misses this file tracks by name.
     """
-
-    @pytest.mark.parametrize("key", [
-        "player_field_goals_made",
-        "player_longest_completion",
-        "player_passing_rushing_yards",
-        "player_rushing_receiving_yards",
-        "player_tackles_assists",
-    ])
-    def test_the_hidden_near_misses_are_named_in_the_audit_block(self, key):
-        """Each sits under the packet's cut and above zero consensus books.
-        Named so tomorrow's reader does not re-derive a downgrade from a
-        listing that never showed them."""
-        import batch_pickem.league_markets as lm
-        src = inspect.getsource(lm)
-        assert key in src
-        assert "HIDDEN" in src
-
-    def test_the_cut_is_recorded_with_its_floor_and_its_size(self):
-        import batch_pickem.league_markets as lm
-        src = inspect.getsource(lm)
-        assert "2026-10-01 coverage audit" in src
-        assert "MANUFACTURED FOUR FALSE ABSENCES" in src
-        assert "hiding 815 of them" in src
 
     @pytest.mark.parametrize("key", [
         "player_field_goals_made",
@@ -5010,12 +4827,6 @@ class TestFGMadeBooksWentBackToFourAndTheVerdictDidNotMove:
         assert not any("field_goal" in key for key in _CANONICAL_MARKETS)
         assert normalize_market("player_field_goals_made", None) is None
 
-    def test_yesterdays_figure_is_corrected_rather_than_left_to_age(self):
-        import batch_pickem.league_markets as lm
-        src = inspect.getsource(lm)
-        assert "BOOKS BACK TO FOUR 2026-10-01" in src
-        assert "1 -> 4 -> 2 -> 4" in src
-
 
 class TestTheTacklesCompositeGotConsensusBooksAndStayedUnmapped:
     """The first time "tackles+ast" has had the RIGHT EVENT on consensus
@@ -5040,12 +4851,6 @@ class TestTheTacklesCompositeGotConsensusBooksAndStayedUnmapped:
         assert normalize_market("player_tackles_assists", None) is None
         assert not any("tackle" in key for key in _CANONICAL_MARKETS)
 
-    def test_it_is_recorded_as_a_watch_on_volume_not_on_books(self):
-        import batch_pickem.league_markets as lm
-        src = inspect.getsource(lm)
-        assert "WATCHED, NOT MAPPED" in src
-        assert "29 SNAPSHOTS" in src
-
     def test_draftkings_returning_to_player_assists_changes_no_verdict(self):
         """Fourth change of hands in twelve days. The objection was never the
         book: player_assists is the assist HALF of a composite the board posts
@@ -5069,21 +4874,14 @@ class TestPowerPlayPointsTripledAgainAndStillCannotBeReached:
         assert normalize_market("player_powerplay_points", None) is None
         assert not any("power" in key for key in _CANONICAL_MARKETS)
 
-    def test_the_trend_is_recorded_rather_than_only_todays_figure(self):
-        import batch_pickem.league_markets as lm
-        src = inspect.getsource(lm)
-        assert "STRENGTHENED AGAIN 2026-10-01" in src
-        assert "187 -> 2,191 -> 6,936" in src
-
-    def test_the_circular_twin_changed_hands_and_the_entry_says_so(self):
-        """player_power_play_points moved from prizepicks/underdog to novig
-        and underdog. Still 0 of 11, but unusable as an EXCHANGE rather than
-        as a pick'em product -- and "prizepicks and underdog" is the phrase
-        this file uses to mean circular, so it would be wrong tomorrow."""
-        import batch_pickem.league_markets as lm
+    def test_the_circular_twin_is_unusable_as_an_exchange_not_as_a_pickem(self):
+        """player_power_play_points moved from prizepicks/underdog to novig and
+        underdog. Still 0 of 11, but for a different reason, and the reason is
+        what has to hold: novig's price is already no-vig, so devigging it would
+        shave a margin that is not there. It must stay OUT of the consensus list
+        whatever the key's book coverage does next."""
         from shared.feeds.parlayapi import EXCHANGE_BOOKS
-        src = inspect.getsource(lm)
-        assert "HAS CHANGED HANDS" in src
+
         assert "novig" in EXCHANGE_BOOKS
         assert "novig" not in CONSENSUS_BOOKS
 
@@ -5133,11 +4931,13 @@ class TestSoccerIsTheLargestPileBehindAPureRuleFiveFailure:
             self, key):
         assert normalize_market(key, None) == key
 
-    def test_the_league_is_not_configured_and_the_reason_names_the_books(self):
+    def test_the_league_is_rejected_rather_than_configured(self):
+        # The two piles are exclusive, and SOCCER belongs to the second: 8,093
+        # board rows quoted by prizepicks and underdog alone, so there is no
+        # independent price to devig against. KeyError here if the entry is ever
+        # dropped without the league being configured.
         assert "SOCCER" not in LEAGUES
-        reason = NO_BOOK_REFERENCE["SOCCER"]
-        assert "PRIZEPICKS AND UNDERDOG AND NOBODY ELSE" in reason
-        assert "pure rule 5 failure" in reason
+        assert NO_BOOK_REFERENCE["SOCCER"].strip()
 
     def test_world_cup_is_the_configured_key_and_is_separate(self):
         """SOCCER_MAP serves soccer_fifa_world_cup, which returns 0 markets
