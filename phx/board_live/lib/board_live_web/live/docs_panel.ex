@@ -212,7 +212,7 @@ defmodule BoardLiveWeb.DocsPanel do
             name_key + market map + devig
           </text>
           <text x="400" y="432" text-anchor="middle" font-size="10" fill="#6b7280">
-            tier filter (Control tab)
+            tier filter (Control tab), re-checked before each push
           </text>
           <%!-- board:matched topic --%>
           <rect x="285" y="480" width="230" height="40" rx="20" fill="#f3f4f6" stroke="#9ca3af" />
@@ -866,6 +866,19 @@ defmodule BoardLiveWeb.DocsPanel do
         a valid join target.
       </p>
       <p>
+        It is enforced TWICE, and the second place is not redundant. Matching is
+        the first, above. But BoardLive.Recommendations.Universe is a pool rather
+        than a snapshot, so a leg matched while its row was <code>standard</code>
+        stays in it after PrizePicks moves that row to <code>demon</code> --
+        which is how the app came to recommend demons and goblins on untakeable
+        sides for three days. So
+        <code>BoardLive.Recommendations.Shortlist.reject_moved_rows/2</code>
+        re-checks the live filter against the live board before anything is
+        pushed; it reads <code>BoardLive.Matcher.tier_filter()</code> rather than
+        the compiled-in default, so switching Demon on here still works and is
+        not quietly vetoed downstream.
+      </p>
+      <p>
         BoardLive.Archive is the "archived data lake" step from the
         original design, previously entirely missing -- every match
         existed only as a PubSub broadcast and a bounded in-memory list,
@@ -1054,8 +1067,29 @@ defmodule BoardLiveWeb.DocsPanel do
         them, and nothing ages out for being unpopular. Measured on one live
         board: 25 and 441 props under the old shapes, 1,164 here. Both the tab
         and the push now read it, so they cannot disagree. What still ages out,
-        because it must: a game that has started, and a quote over three hours
-        old.
+        because it must: a game that has started, a quote over three hours old,
+        and -- since 2026-10-02 -- a leg whose board row has
+        MOVED TO ANOTHER TIER since the match was made.
+      </p>
+      <p>
+        That last one is the price of a pool instead of a queue, and it was
+        reported three times before it was found: the app kept recommending
+        demons and goblins on a side PrizePicks will not accept. A match is a
+        snapshot of one quote against one board row at one instant, and
+        PrizePicks moves rows between tiers through the day -- that is what a
+        demon IS, a line moved against you. The pool held the snapshot taken
+        while the row was <code>standard</code> and the shortlist ranked it hours
+        later with the side that was legal then. Measured on the live node:
+        <code>Hampus Lindholm Points 0.5</code> sat in the pool as
+        <code>standard</code> (22:06:03Z) while the board had it as
+        <code>demon, wager_sides over</code>, and the push said UNDER.
+        <code>BoardLive.Recommendations.Shortlist.reject_moved_rows/2</code> now
+        re-reads BoardLive.Board for every leg at RECOMMENDATION time -- the only
+        moment that matches when the bet is actually placed -- and drops it if
+        the row has vanished from that number, changed to a tier the matcher is
+        not configured to accept, or no longer takes that side. It is applied in
+        BOTH the parlay pipeline and <code>best_single/1</code>, which are
+        separate paths; screening only the first left the headline bet exposed.
       </p>
       <p>
         The tab recomputes on a five-second timer rather than per render.

@@ -207,6 +207,11 @@ defmodule BoardLive.Recommendations.Shortlist do
     take_rounds(
       legs
       |> playable()
+      # RE-CHECK THE BOARD, because Universe is a pool and not a snapshot. A
+      # match held since 17:06 can describe a row that PrizePicks has since
+      # moved to another tier, and recommending the old side is the bug reported
+      # three times running. See reject_moved_rows/2.
+      |> reject_moved_rows()
       |> Enum.reject(&(leg_locked?(&1) or too_far_ahead?(&1)))
       # The user's own hour cap, applied in the same place and for the same
       # reason as @max_days_ahead above: before the builder truncates.
@@ -270,6 +275,13 @@ defmodule BoardLive.Recommendations.Shortlist do
     matches
     |> Correlation.best_leg_per_player()
     |> playable()
+    # THE SINGLE IS A SEPARATE PATH and needs the same board re-check as the
+    # parlays. It does not run through ranked_plays/3, so screening only there
+    # left the headline bet -- the most prominent line in the whole push -- still
+    # able to name a row PrizePicks had moved to another tier. Caught by
+    # MovedRowWiringTest, which failed on exactly this after the parlay half was
+    # already fixed.
+    |> reject_moved_rows()
     # Ranked the same way the Recommendations tab ranks, so the phone and the
     # screen never disagree about what the best play is. Before this the tab
     # led with the softest line while the push led with the biggest book edge,
@@ -345,6 +357,140 @@ defmodule BoardLive.Recommendations.Shortlist do
   def playable(legs) do
     Enum.reject(legs, &(Map.get(&1, :lineup) == :unconfirmed))
   end
+
+  @doc """
+  Drop legs whose board row has MOVED since the match was made.
+
+  REPORTED THREE TIMES, and the first two fixes could not have worked. The
+  complaint each time was that the app recommends a demon or goblin on a side
+  PrizePicks will not accept -- "it told me to bet the under on a demon", "it
+  keeps telling me to bet the over on goblins", and then "still giving my demons
+  and goblins to bet the opposite way".
+
+  What was actually happening, measured on the live node 2026-10-02:
+  BoardLive.Recommendations.Universe is an ACCUMULATING pool -- 5,969 matches
+  held as `:ets.tab2list` -- and a match is a snapshot of one quote against one
+  board row at one instant. PrizePicks moves rows between tiers through the day;
+  that is what a demon IS, a line moved against you. The pool kept the stale
+  snapshot and the shortlist ranked it hours later with the tier and side that
+  were true then.
+
+      Universe:    Hampus Lindholm Points 0.5  tier "standard"  at 22:06:03Z
+      live board:  Hampus Lindholm Points 0.5  tier "demon", wager_sides "over"
+      pushed:      UNDER 0.5 Points
+
+  Same shape for Kyle Connor Points 0.5 (now goblin/over, pushed Over) and Kalif
+  Raymond Receptions 3.5 (now demon). For all three there is no longer ANY
+  standard row at that number, so Matcher.match/3 would refuse them outright
+  today -- the leg only exists because it was legal when it was built.
+
+  WHY THE EARLIER FIXES MISSED IT. Matcher.reject_untakeable_side/2 runs at MATCH
+  time against the row as it was then, so a row that flips afterwards is invisible
+  to it. tier_tag/1 reads the current board, but only to annotate the push -- it
+  names the collision, it does not refuse the bet. This is the missing third
+  check: the row has to still be takeable at RECOMMENDATION time, which is the
+  only moment that matches when the bet is actually placed.
+
+  Rows are looked up fresh from BoardLive.Board, and a leg is dropped when the
+  row has vanished from that number, its tier is no longer one the matcher is
+  configured to accept, or its current `wager_sides` refuses the leg's side.
+
+  Flash legs are exempt: a promo is over-only by construction and has no book
+  quote, so BoardLive.Recommendations.Flash builds it straight from the row that
+  is on the board right now and there is no staleness to check.
+  """
+  def reject_moved_rows(legs, tiers \\ nil) do
+    Enum.reject(legs, &moved?(&1, tiers || live_tiers()))
+  end
+
+  # The filter the matcher is ACTUALLY running, not the compiled-in default --
+  # demon and goblin can be switched on from the Control tab, and this check
+  # must not quietly veto a choice made there. Falls back to the default when
+  # the Matcher is not running, which is the case in most tests.
+  defp live_tiers do
+    MapSet.new(BoardLive.Matcher.tier_filter())
+  rescue
+    _ -> MapSet.new(BoardLive.Matcher.default_tiers())
+  catch
+    :exit, _ -> MapSet.new(BoardLive.Matcher.default_tiers())
+  end
+
+  defp moved?(leg, tiers) do
+    cond do
+      Map.get(leg, :flash?, false) ->
+        false
+
+      # NO ROWS FOR THIS PLAYER AT ALL means the question cannot be answered,
+      # not that the answer is no. The Board is an ETS table owned by another
+      # process: during a reload, before the first scrape, or in any test that
+      # never started it, every lookup comes back empty. Dropping on that would
+      # silently empty every push -- a far worse failure than the one being
+      # fixed, and indistinguishable from a quiet board. The reported bug has
+      # the player present and the ROW moved, which is caught below.
+      player_rows(leg) == [] ->
+        false
+
+      # Same reasoning, one case narrower: without a line there is nothing to
+      # look the row up BY, so this is unverifiable rather than moved. It should
+      # not arise -- the matcher takes pp_line straight from row.line_score --
+      # which is exactly why it must not be the thing that empties a push.
+      is_nil(Map.get(leg, :pp_line)) ->
+        false
+
+      true ->
+        case current_row(leg) do
+          nil -> true
+          row -> not acceptable?(row, leg, tiers)
+        end
+    end
+  end
+
+  defp player_rows(leg) do
+    case Map.get(leg, :player) do
+      nil ->
+        []
+
+      player ->
+        player |> BoardLive.Names.name_key() |> BoardLive.Board.rows_for()
+    end
+  rescue
+    _ -> []
+  end
+
+  # The board row this leg would actually be placed against: same player, same
+  # stat, same NUMBER. Line is part of the identity -- a standard 3.5 and a
+  # demon 5.5 are different offers, and matching on player and stat alone would
+  # let a row at another number vouch for this one.
+  defp current_row(leg) do
+    market = Map.get(leg, :market)
+    line = Map.get(leg, :pp_line)
+
+    if is_nil(line) do
+      nil
+    else
+      Enum.find(player_rows(leg), fn r ->
+        Map.get(r, :stat_type) == market and Map.get(r, :line_score) == line
+      end)
+    end
+  end
+
+  defp acceptable?(row, leg, tiers) do
+    tier = Map.get(row, :tier)
+    takeable = Map.get(row, :wager_sides)
+    side = Map.get(leg, :side)
+
+    tier in tiers and takeable_side?(takeable, side)
+  end
+
+  # Mirrors Matcher.reject_untakeable_side/2 deliberately: 1,873 standard rows
+  # carry a NULL `wager_sides`, and treating that absence as a refusal would
+  # throw away real bets. A missing field is "unknown", not "no".
+  defp takeable_side?(takeable, _side) when takeable in [nil, "", "under_or_over"],
+    do: true
+
+  defp takeable_side?("over", "Over"), do: true
+  defp takeable_side?("under", "Under"), do: true
+  defp takeable_side?(_takeable, _side), do: false
 
   @doc """
   The shortlist as (title, body) for a notification.
