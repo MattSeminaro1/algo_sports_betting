@@ -145,6 +145,145 @@ class TestACliFailureIsNotASilentSuccess:
         assert rec.failed is None
 
 
+class TestATimeoutOverFinishedWorkIsNotAFailedRun:
+    """The 2026-09-30 run (a23f43f) exited 0 and the run log still says failed.
+
+    `decide()` returned (False, "claude timed out after 25 min"), but the agent
+    had already rewritten league_markets.py and its tests. So the tree was
+    dirty, the gate ran 2,943 tests green, the audit committed a23f43f, pushed
+    it to main and exited 0 -- while `rec.fail()` had already been called on the
+    way past, and `Run._failure` is sticky (shared/runlog.py: __exit__ reads it
+    and nothing clears it). v_runs reports a crash over a commit that shipped,
+    which is the worst shape a false failure can take: the next person to look
+    reads "failed" and goes hunting for a break that is not there. It is also
+    what dispatched the watchdog on 2026-10-02 for "coverage_audit failed 2x".
+
+    Raising DECIDE_TIMEOUT_S (593e70e, pinned by the class above) made the kill
+    rarer. It did not stop a killed-but-finished run from being MISREPORTED,
+    which is a separate bug on a separate line, and this is its guard.
+
+    The sibling class above pins the other half: a failed call that left the
+    tree CLEAN produced nothing and must still be recorded failed.
+    """
+
+    def _args(self):
+        return type("A", (), {"dry_run": False, "no_apply": False})()
+
+    def _stub(self, monkeypatch, tmp_path, tests_pass=True):
+        from run import coverage_audit as ca
+
+        monkeypatch.setattr(ca, "ROOT", tmp_path)
+        monkeypatch.setattr(ca, "EVIDENCE", tmp_path / "data" / "evidence.json")
+        monkeypatch.setattr(ca, "gather", lambda: {
+            "board_total_rows": 100, "board_mapped_rows": 44, "leagues": []})
+
+        # The agent timed out WITH ITS WORK ON DISK. The tree must be CLEAN at
+        # the entry guard and dirty only afterwards -- the audit refuses to
+        # start on a dirty tree, so "dirty because the agent just wrote
+        # league_markets.py" is the only way the commit path is ever reached.
+        # A stub that reports dirty to both calls tests the entry refusal
+        # instead, which is a different branch with its own class below.
+        seen = []
+
+        def git(*a, **k):
+            if a[0] == "status":
+                seen.append(1)
+                out = "" if len(seen) == 1 else " M matching/league_markets.py\n"
+            else:
+                out = {"rev-parse": "abc1234",
+                       "show": "matching/league_markets.py\n"}.get(a[0], "")
+            return type("R", (), {"stdout": out, "returncode": 0})()
+
+        monkeypatch.setattr(ca, "git", git)
+        monkeypatch.setattr(ca, "decide",
+                            lambda: (False, "claude timed out after 25 min"))
+        monkeypatch.setattr(ca, "run_tests",
+                            lambda: (tests_pass, "2943 passed"))
+        monkeypatch.setattr(ca, "coverage_now", lambda: 0.44)
+        monkeypatch.setattr(ca, "_notify_done",
+                            lambda *a, **k: None)
+        monkeypatch.setattr(ca, "_notify_failed", lambda *a, **k: None)
+        monkeypatch.setattr(ca, "_notify_none", lambda *a, **k: None)
+        return ca
+
+    def test_a_timeout_whose_work_passed_the_gate_is_not_recorded_failed(
+            self, monkeypatch, tmp_path):
+        ca = self._stub(monkeypatch, tmp_path)
+        rec = _Rec()
+        ca._main(self._args(), rec)
+        assert rec.failed is None, (
+            "the run committed and pushed and exited 0; recording it failed "
+            "sends a human hunting for a break that is not there")
+        assert rec.metrics.get("commit") == "abc1234"
+
+    def test_but_the_timeout_is_still_on_the_record(
+            self, monkeypatch, tmp_path):
+        """Not-failed must not mean forgotten -- the ceiling was still hit, and
+        that is the only trace of it."""
+        ca = self._stub(monkeypatch, tmp_path)
+        rec = _Rec()
+        ca._main(self._args(), rec)
+        assert "timed out" in rec.metrics.get("decide_incomplete", "")
+
+    def test_a_timeout_whose_work_FAILED_the_gate_still_fails_the_run(
+            self, monkeypatch, tmp_path):
+        """The test gate is the arbiter, and it must keep its teeth: an agent
+        that died mid-edit leaves a tree that does not pass, and that run is a
+        real failure no matter what the clock did."""
+        ca = self._stub(monkeypatch, tmp_path, tests_pass=False)
+        rec = _Rec()
+        with pytest.raises(SystemExit) as e:
+            ca._main(self._args(), rec)
+        assert "tests failed" in str(e.value)
+
+
+class TestARefusalSaysWhyInTheRunLog:
+    """Both refusals raised a bare `SystemExit(1)`, so the run log could not
+    tell them apart.
+
+    2026-09-27 (the agent added NASCAR/F1/BOXING to the unpriceable pile, the
+    dated set-equality tests caught it, the tree was reverted) and 2026-10-02
+    (a human had uncommitted work in the tree at 8AM, so the audit correctly
+    declined to fold it into an unattended commit) both land in v_runs as the
+    string "SystemExit: 1". The watchdog counted them as one recurring fault.
+    They share no cause, and only one of them is a fault at all.
+
+    The exit STATUS is deliberately unchanged -- a non-integer SystemExit still
+    exits 1, so Task Scheduler and run_coverage_audit.cmd's `exit /b %RC%` see
+    exactly what they saw before. Only the recorded reason improves.
+    """
+
+    def test_the_dirty_tree_refusal_names_itself(self, monkeypatch, tmp_path):
+        from run import coverage_audit as ca
+
+        monkeypatch.setattr(ca, "ROOT", tmp_path)
+        monkeypatch.setattr(ca, "EVIDENCE", tmp_path / "data" / "evidence.json")
+        monkeypatch.setattr(ca, "gather", lambda: {
+            "board_total_rows": 100, "board_mapped_rows": 44, "leagues": []})
+        monkeypatch.setattr(ca, "git", lambda *a, **k: type(
+            "R", (), {"stdout": " M run/query.py\n", "returncode": 0})())
+        args = type("A", (), {"dry_run": False, "no_apply": False})()
+
+        with pytest.raises(SystemExit) as e:
+            ca._main(args, _Rec())
+        assert "dirty" in str(e.value)
+        # Not SystemExit(1): the bare code is what made this indistinguishable.
+        assert str(e.value) != "1"
+
+    def test_both_refusals_are_distinguishable(self):
+        """The two reasons must not collapse back into one string."""
+        import inspect
+
+        from run import coverage_audit as ca
+
+        src = inspect.getsource(ca._main)
+        raises = [ln.strip() for ln in src.splitlines()
+                  if "raise SystemExit" in ln]
+        assert len(raises) == 2, "the two refusals are the two exits here"
+        assert not any(ln == "raise SystemExit(1)" for ln in raises), \
+            "a bare exit code tells the run log nothing"
+
+
 class _Rec:
     """Stand-in for a runlog Run."""
 

@@ -539,9 +539,19 @@ def _main(args, rec=None) -> None:
         print("\n[not applying]")
         return
 
+    # THE REASON TRAVELS WITH THE EXIT, because the run log is where this is
+    # read from and `SystemExit(1)` tells it nothing. Both of this function's
+    # refusals used to raise a bare 1, so 2026-09-27 (the agent's change failed
+    # the test gate and was reverted) and 2026-10-02 (a human had uncommitted
+    # work at 8AM) are the SAME STRING -- "SystemExit: 1" -- in v_runs, and the
+    # watchdog counted them as one recurring fault when they share no cause and
+    # only one of them is even a fault. A non-integer SystemExit still exits 1,
+    # so the scheduler and run_coverage_audit.cmd's `exit /b %RC%` see no
+    # change; only the recorded error gets better.
     if git("status", "--porcelain").stdout.strip():
         print("working tree is dirty; refusing to patch on top of it")
-        raise SystemExit(1)
+        raise SystemExit("working tree is dirty; refusing to patch on top of "
+                         "it -- this is the guard working, not a fault")
     head = git("rev-parse", "HEAD").stdout.strip()
 
     print("\nasking Claude to decide the mappings…")
@@ -552,9 +562,34 @@ def _main(args, rec=None) -> None:
     # and never read: a timeout or a session limit leaves the tree clean, so
     # this fell through to "no change made", notified as though the agent had
     # looked and found nothing, and recorded `ok`.
-    if not ok and rec:
-        rec.fail(said)
-    if not git("status", "--porcelain").stdout.strip():
+    #
+    # BUT A TIMEOUT IS NOT A FAILURE WHEN THE WORK SURVIVED IT, and deciding
+    # that here -- before looking at the tree -- is what made 2026-09-30 a
+    # false failure. `Run.fail` is sticky (shared/runlog.py: `_failure` is read
+    # in __exit__ and nothing clears it), so marking the run here marked it for
+    # good. That run went on to pass 2,943 tests, commit a23f43f, push it and
+    # exit 0, and the run log still says
+    # "claude timed out after 25 min" over a commit that is on main. Raising
+    # DECIDE_TIMEOUT_S to 45 min in 593e70e made the kill rarer; it did not
+    # stop a killed-but-finished run from being reported as a crash.
+    #
+    # So the question "did the timeout cost us anything" is answered by the
+    # TREE, not by the clock, and it is asked below once the tree is known.
+    # The test gate is still the only thing that decides whether a dirty tree
+    # may be committed -- an agent that died mid-edit leaves a tree that fails
+    # tests and is reverted and recorded failed on that path, unchanged.
+    dirty = bool(git("status", "--porcelain").stdout.strip())
+    if not ok and not dirty:
+        # Nothing to show for the wall clock: this is the real failure, and
+        # the one 83efc59 added this branch for.
+        if rec:
+            rec.fail(said)
+    elif not ok and rec:
+        # Finished work, non-clean exit from the agent. Keep the fact -- it is
+        # the only record that the ceiling was hit -- without claiming the run
+        # produced nothing.
+        rec.update(decide_incomplete=said[-200:])
+    if not dirty:
         print("no change made.")
         _notify_none(said)
         return
@@ -565,7 +600,9 @@ def _main(args, rec=None) -> None:
         git("clean", "-fd")
         print(f"tests failed; reverted.\n{test_out}")
         _notify_failed(test_out)
-        raise SystemExit(1)
+        # The failing test NAMES are the root cause; `test_out` is the last 20
+        # lines, which is pytest's short summary. runlog truncates to 400.
+        raise SystemExit(f"tests failed; reverted to {head[:7]}.\n{test_out}")
 
     after = coverage_now()
     if rec:
