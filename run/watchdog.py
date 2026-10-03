@@ -361,6 +361,14 @@ def check_closing_lines() -> dict | None:
     taken after first pitch, so a snapshot job that drifts past the games
     stores nothing at all while exiting 0 every night. Nothing else in the
     system would notice, and the loss is unrecoverable.
+
+    THERE ARE TWO WAYS TO COLLECT NOTHING and this check cannot tell them
+    apart, so the body names both. The second one is the 17:00 scan failing to
+    refresh matched_latest.jsonl, leaving the on-time 17:10 run to re-read the
+    previous day's slate -- what happened on 2026-10-02, when this check was
+    the only thing that noticed, 38 hours late. run/snapshot_lines.py now
+    records that case as a failed run, so `v_job_health` answers which of the
+    two it was.
     """
     from shared import db, linestore
 
@@ -382,7 +390,10 @@ def check_closing_lines() -> dict | None:
                          f"recovered -- the pre-game consensus is gone once the "
                          f"game starts and matched_latest.jsonl is overwritten. "
                          f"Check the 17:10 'algo - snapshot lines' task runs "
-                         f"BEFORE the games.")}
+                         f"BEFORE the games -- AND that the 17:00 scan "
+                         f"refreshed matched_latest.jsonl at all, which is the "
+                         f"other way this goes to zero: "
+                         f"python -m run.query --example failures")}
     return None
 
 

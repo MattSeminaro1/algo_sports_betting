@@ -31,10 +31,22 @@ That is what this pipeline is.
 are already gone. Measured 2026-09-26, the 09-23 slate held 1,170 graded legs
 before this job and 9,155 after. `install_tasks.ps1` carries the full table.
 
-The full registered set is sixteen jobs, not six -- `run/doctor.py`'s
+The full registered set is twenty-three jobs, not six -- `run/doctor.py`'s
 `EXPECTED_TASKS` is the list, and `tests/test_doctor.py` holds it equal to
 `install_tasks.ps1`'s `$Jobs`. The six above are the ones whose ORDER is
 load-bearing.
+
+**`daily` is the exception, and it is scheduled.** The 17:00 scan runs as the
+task **"PrizePicks Daily 5PM CT"** (daily at 17:00 since 2026-09-09), which was
+registered outside `install_tasks.ps1` and is therefore absent from
+`EXPECTED_TASKS` — so neither `run/doctor.py`'s task check nor the installer
+mentions the one job every other job here depends on. It is NOT run by hand;
+comments in `install_tasks.ps1` said so until 2026-10-03 and that word is why
+nobody expected a 17:00 failure to be noticed. `run.watchdog`'s
+`check_task_ran` does watch it — by name, `watchdog.TASK_NAME`, and that one
+task only, which is how the 10-02 exit code surfaced at all — and since
+2026-10-03 the scan also opens its own `runs` row, so `v_job_health` answers
+the same question from the inside.
 
 **The ordering is not stylistic. Each step depends on the one above it:**
 
@@ -42,7 +54,7 @@ load-bearing.
 |---|---|---|
 | `sync_games` | nothing | — |
 | board scrape | `sync_games` | rows store with `game_id` NULL and grade to nothing until a later scrape links them (self-healing, but a wasted day) |
-| `snapshot_lines` | the scan, **and the games not having started** | stores **nothing**, silently, forever — see below |
+| `snapshot_lines` | the scan **having refreshed `matched_latest.jsonl`**, and the games not having started | stores **nothing**, silently, forever — see below |
 | `settle_outcomes` / `settle_espn` | `sync_games` | box scores have no game to attach to |
 | `backfill` | both settle jobs | replays boards with no outcomes to grade them against |
 | `measure` | all of the above | reports an empty archive |
@@ -77,6 +89,28 @@ The failure mode is silent and total: a job that drifts past the games stores
 `matched_latest.jsonl` is overwritten by the next run and the pre-game
 consensus is gone. `run.watchdog`'s `check_closing_lines` exists solely to
 catch this.
+
+### And why running on time is not enough either
+
+`snapshot_lines` reads a file; it does not scrape. If the 17:00 `daily` scan
+dies before writing `matched_latest.jsonl`, the 17:10 run is perfectly punctual
+and still collects nothing — it re-reads **yesterday's** slate, re-upserts rows
+already stored, and `frozen` is 0 because yesterday's quotes genuinely were
+taken before yesterday's first pitch. That is 2026-10-02: the scan died at
+17:05:46, the snapshot recorded `{"slate": "2026-10-01", "frozen": 0}` with
+status `ok`, and 1,095 legs over 7 games were never collected.
+
+Two things close that gap, both from 2026-10-03:
+
+- `daily` **has a `runs` row now**. It was the only job in the ordered list
+  above with no `runlog.track()` call anywhere in `batch_pickem/`, so a crash
+  in the job everything else depends on could not be counted as a failure by
+  anything. `matched_age_h` on that row is the age of `matched_latest.jsonl`
+  when the scan ended — ~0 healthy, ~24 on 10-02.
+- `snapshot_lines` records a **failed** run when its input slate is not today.
+  An explicit `--file` or `--date` is exempt: a backfill over an old slate is
+  the point of those flags, and that is also how a missed day is recovered
+  while the file is still on disk.
 
 ---
 

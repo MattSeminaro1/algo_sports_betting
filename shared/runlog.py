@@ -97,6 +97,12 @@ MAX_ERROR_CHARS = 400
 # tests/test_agent_visibility.py::test_every_agent_has_a_job_kind drives its
 # parametrize off the registry so the next agent added cannot repeat it.
 JOB_KIND = {
+    # `daily` is the 17:00 PrizePicks scan -- batch_pickem.daily via
+    # run_daily.cmd. It had NO ENTRY HERE and no track() call at all, so the
+    # one job every job below it depends on was the only one absent from
+    # v_job_health. See the entry point of batch_pickem/daily.py for what that
+    # cost on 2026-10-02.
+    "daily": "batch",
     "sync_games": "batch", "settle_outcomes": "batch",
     "snapshot_lines": "batch", "compact_events": "batch",
     "digest": "batch", "backup": "batch", "account_batch": "batch",

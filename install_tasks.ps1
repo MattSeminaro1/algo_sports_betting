@@ -294,8 +294,20 @@ $Jobs = @(
   # twice; the 17:00 run already wrote everything this needs.
   #
   # NO REPORT IS A SKIP, NOT A FAILURE. batch_pickem.daily is not registered
-  # here -- it is run by hand -- so "nothing to compare today" is the ordinary
-  # state and must not light up the doctor's task check every morning.
+  # here, so "nothing to compare today" is the ordinary state and must not
+  # light up the doctor's task check every morning.
+  #
+  # IT IS NOT "RUN BY HAND", WHICH IS WHAT THIS COMMENT SAID UNTIL 2026-10-03.
+  # It is a scheduled task -- "PrizePicks Daily 5PM CT", daily at 17:00 since
+  # 2026-09-09 -- registered outside this installer and therefore outside
+  # run/doctor.py's EXPECTED_TASKS, which is a different thing from unscheduled.
+  # That mattered: on 2026-10-02 the scan died at 17:05:46, this job recorded
+  # {"skipped": "no batch report"} with status ok at 17:20, and the stale word
+  # "by hand" was the reason nobody expected otherwise. The skip stays a skip
+  # -- from here a quiet evening and a dead scan still look identical -- but
+  # the scan now opens its own `runs` row (batch_pickem/daily.py's cli()), so
+  # the question "did it run and fail" is answered in v_job_health instead of
+  # being inferred from this job's silence.
   @{ Name = "algo - push compare"
      Cmd  = Join-Path $Root ".venv\Scripts\python.exe"
      Arg  = "-m run.compare_push --from-report --live --record"

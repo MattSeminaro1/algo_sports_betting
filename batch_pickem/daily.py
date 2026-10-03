@@ -1413,7 +1413,10 @@ def section_promos(date: str) -> str:
 DEFAULT_QUOTA_FLOOR = 0
 
 
-def main() -> None:
+def main(rec=None) -> None:
+    # `rec` is the runlog row opened at the entry point below, or None
+    # when main() is called directly from a test or the REPL. Nothing
+    # here may depend on it existing.
     no_scrape = "--no-scrape" in sys.argv
     free_run = "--free" in sys.argv
     # Parsed once here so the override is visible next to the other flags,
@@ -1476,9 +1479,25 @@ def main() -> None:
                     _QUOTA_NOTE["text"] = (
                         "Source: ParlayAPI (3 credits/book/league); "
                         f"{len(client_credits)} props matched")
+                    if rec:
+                        rec.update(matched_props=len(client_credits))
                 except RuntimeError as e:
                     print(f"match failed: {e}", file=sys.stderr)
                     _QUOTA_NOTE["text"] = f"ParlayAPI: match FAILED ({e})"
+                    # A METRIC, NOT rec.fail(). This branch is where an
+                    # upstream fault lands -- ParlayAPI answered /events with
+                    # HTTP 500 at 18:30 on 2026-10-02 and the whole match was
+                    # abandoned -- and the run still exits 0 and reports off
+                    # the previous match file. Recording it failed would feed
+                    # run/watchdog.py's job_failing, which DISPATCHES the SRE
+                    # agent; a bad evening upstream would then summon an agent
+                    # every night to fix something no code change can reach.
+                    # That is the trap SRE_DISPATCH_ISSUES is filtered by. The
+                    # fact still has to be WRITTEN DOWN somewhere, which until
+                    # now it was not, so it is a metric on a run that is
+                    # honestly `ok` -- the report was built, off stale prices.
+                    if rec:
+                        rec.update(match_failed=str(e)[:200])
             return _build_report()
 
         from shared.feeds.oddsapi import OddsClient
@@ -1821,5 +1840,55 @@ def _notify_phone(today: str, concentration: str) -> None:
         print(f"ntfy push failed: {e}", file=sys.stderr)
 
 
+def cli() -> None:
+    """One runlog row around the 17:00 scan. THIS JOB HAD NO ROW IN `runs`.
+
+    Every job in docs/PIPELINE.md's ordered list depends on this one, and it
+    was the only one invisible to v_job_health -- no track() call anywhere in
+    batch_pickem/. On 2026-10-02 it died at 17:05:46 (a socket read timeout
+    escaping `except urllib.error.URLError`, fixed in ce3726d) and the run log
+    had nothing to say about it either way.
+
+    What DID eventually notice was run/watchdog.py's `check_task_ran`, at 18:30
+    -- 75 minutes later, and from OUTSIDE: it reads the scheduled task's exit
+    code, not this repo's own record of its own work. `check_job_failures`,
+    which is the check actually built for "a job is failing", could not see it
+    at all, because there was no `daily` row for a failure to be counted
+    against. Nothing in between did better: push_compare at 17:20 recorded
+    {"skipped": "no batch report"} with status ok, and snapshot_lines at 17:10
+    read the PREVIOUS DAY's matched_latest.jsonl and recorded `ok` over a slate
+    it never collected -- that one went unnoticed for 38 hours, until a
+    closing-lines freshness check. ce3726d named this gap in its own commit
+    message and deferred it; this is it.
+
+    AN EXCEPTION is what marks the run failed -- `track` re-raises, so the
+    scheduler and run_daily.cmd's `exit /b %RC%` see exactly what they saw
+    before. A match abandoned because an upstream 500'd is NOT marked failed;
+    see the `match_failed` metric in main() for why.
+
+    Not added to run/watchdog.py's EXPECTED_JOBS, which is what would alert on
+    this job being ABSENT rather than failing: check_board already judges that
+    from board_latest.jsonl, and board_stale/board_missing is the same
+    condition read closer to the source. Two owners for one condition is the
+    flap FEED_ISSUES exists to avoid.
+
+    A NAMED FUNCTION rather than the body of `if __name__ == "__main__"`, so
+    the wiring is reachable from a test. An untested entry point is how this
+    job went a month with no run log in the first place.
+    """
+    from shared import runlog
+
+    with runlog.track("daily") as _rec:
+        main(_rec)
+        # MEASURED AT THE END, so it answers "did THIS run move the file".
+        # ~0 on a healthy run and ~24 on 2026-10-02's, and it is the one
+        # number that would have told that story at a glance: this file is
+        # what run/snapshot_lines.py reads ten minutes later, and a run that
+        # does not move it leaves that job re-reading yesterday's slate.
+        if MATCHED.exists():
+            _rec.update(matched_age_h=round(
+                (time.time() - MATCHED.stat().st_mtime) / 3600, 2))
+
+
 if __name__ == "__main__":
-    main()
+    cli()

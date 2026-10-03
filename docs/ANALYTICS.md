@@ -159,7 +159,9 @@ database degrades this to silence rather than taking down the scrape.
 
 **An exception is not the only way to fail.** `track` marks a run failed when
 the block raises; a job that knows it failed but exits normally must say so with
-`run.fail(why)`. The agents are why: `agents.claude_cli.ask_privileged` returns
+`run.fail(why)`. `run/snapshot_lines.py` is the second caller: a scheduled run
+whose input file is from an earlier day collected no new closing lines, and
+said `ok` about it until 2026-10-03. The agents are why: `agents.claude_cli.ask_privileged` returns
 `(False, why)` — for a timeout, a rate limit, a max-turns stop or a missing CLI
 — rather than raising, because each caller carries its own recovery. Until
 2026-09-30 both callers dropped that value, so the `sre` run on 2026-09-28 that
@@ -172,7 +174,10 @@ Metrics were chosen for what fails silently:
 
 | job | metric | why |
 |---|---|---|
-| `snapshot_lines` | `frozen` | linestore refuses post-first-pitch quotes, so a job that drifts later stores **nothing** while exiting 0. `frozen` climbing to match `read` is the only place that shows |
+| `snapshot_lines` | `frozen` | linestore refuses post-first-pitch quotes, so a job that drifts later stores **nothing** while exiting 0. `frozen` climbing to match `read` is where a job running LATE shows |
+| `snapshot_lines` | `slate` | the other way it collects nothing, and `frozen` reads 0 for it: the 17:00 scan did not refresh `matched_latest.jsonl`, so the on-time 17:10 run re-read the previous day. A `slate` that is not today is now a **failed** run, not an `ok` one |
+| `daily` | `matched_age_h` | the age of `matched_latest.jsonl` when the 17:00 scan ended. ~0 on a healthy run; ~24 means the scan did not refresh the file `snapshot_lines` reads ten minutes later |
+| `daily` | `match_failed` | the whole ParlayAPI match abandoned (an upstream 500, say). The run still exits 0 and reports off the previous match file, so nothing else records this |
 | `settle_outcomes` | `disputed` | two feeds disagreeing about one stat means a parser is broken |
 | `compact_events` | `ratio` | the 14.5x that decides whether 512GB is enough |
 
