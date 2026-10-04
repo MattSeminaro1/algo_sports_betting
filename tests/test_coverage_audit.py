@@ -270,6 +270,40 @@ class TestARefusalSaysWhyInTheRunLog:
         # Not SystemExit(1): the bare code is what made this indistinguishable.
         assert str(e.value) != "1"
 
+    def test_the_dirty_tree_refusal_is_declined_not_failed(self, monkeypatch,
+                                                            tmp_path):
+        """WHAT THE WATCHDOG COUNTS, which naming the reason did not fix.
+
+        2026-10-02 and 2026-10-04 were both this refusal, both correct, and
+        both recorded `failed` -- which tripped
+        watchdog.check_job_failures ("coverage_audit failed 2x in 3 days") and
+        dispatched an unattended SRE run to find a bug in a working guard.
+        The guard still refuses and still exits non-zero; only the recorded
+        STATUS changes. See shared/runlog.py::Run.decline.
+        """
+        from run import coverage_audit as ca
+
+        monkeypatch.setattr(ca, "ROOT", tmp_path)
+        monkeypatch.setattr(ca, "EVIDENCE", tmp_path / "data" / "evidence.json")
+        monkeypatch.setattr(ca, "gather", lambda: {
+            "board_total_rows": 100, "board_mapped_rows": 44, "leagues": []})
+        porcelain = """ M run/query.py
+?? scratch.py
+"""
+        monkeypatch.setattr(ca, "git", lambda *a, **k: type(
+            "R", (), {"stdout": porcelain, "returncode": 0})())
+        args = type("A", (), {"dry_run": False, "no_apply": False})()
+
+        rec = _Rec()
+        with pytest.raises(SystemExit):
+            ca._main(args, rec)
+        assert rec.failed is None, "a guard working correctly is not a failure"
+        assert rec.declined and "dirty" in rec.declined
+        # WHICH paths, so the next person does not have to guess whether it was
+        # their own work or a job writing a tracked file. Both the 10-02 and
+        # 10-04 logs recorded only "working tree is dirty".
+        assert "run/query.py" in rec.declined and "scratch.py" in rec.declined
+
     def test_both_refusals_are_distinguishable(self):
         """The two reasons must not collapse back into one string."""
         import inspect
@@ -290,12 +324,16 @@ class _Rec:
     def __init__(self):
         self.metrics = {}
         self.failed = None
+        self.declined = None
 
     def update(self, **kw):
         self.metrics.update(kw)
 
     def fail(self, error):
         self.failed = error
+
+    def decline(self, why):
+        self.declined = why
 
 
 class TestTheDecisionTimeoutClearsTheObservedRuntime:

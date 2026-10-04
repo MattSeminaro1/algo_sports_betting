@@ -151,12 +151,23 @@ FROM runs;
 -- The grace period is runlog.ORPHAN_MIN_AGE_S, substituted below, because an
 -- orphan is a 'running' row that is OVERDUE and that threshold must be the same
 -- number here, in runlog.orphans(), in the digest and in Grafana.
+--
+-- `declined` is a column of its own and NOT part of `failures`, which is the
+-- whole point of runlog's third status: a job that refused to act because a
+-- precondition it does not own was unmet has not failed. `failures` is what
+-- watchdog.check_job_failures counts and what a human reads to decide whether
+-- to go looking, and it reported 4 for coverage_audit when two of the four
+-- were its dirty-tree guard working exactly as designed. Those two are here
+-- instead -- still counted, still visible, just not called a fault. A decline
+-- that REPEATS is watchdog.check_jobs_declined's job, because a job quietly
+-- declining every morning is a real outage wearing a polite word.
 DROP VIEW IF EXISTS v_job_health;
 CREATE VIEW v_job_health AS
 SELECT job,
        __KIND_CASE__                                   AS kind,
        COUNT(*)                                        AS runs,
        SUM(status = 'failed')                          AS failures,
+       SUM(status = 'declined')                        AS declined,
        SUM(__ORPHAN__)                                 AS orphans,
        ROUND(AVG(duration_s), 2)                       AS mean_s,
        ROUND(MAX(duration_s), 2)                       AS max_s,

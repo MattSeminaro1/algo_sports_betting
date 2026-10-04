@@ -127,6 +127,14 @@ def build(days: float = 1.0) -> tuple[str, str]:
         if last.get("status") == "failed":
             problems.append(f"{j['job']} FAILED: "
                             f"{(last.get('error') or '')[:80]}")
+        # A DECLINE IS NOT A FAILURE AND IS NOT OK. Without this branch the
+        # morning push reports a job that ran and refused as healthy, which is
+        # the half of runlog's third status that costs something -- see
+        # runlog.Run.decline. Named separately so the line reads as "it chose
+        # not to", not as a crash.
+        elif last.get("status") == runlog.DECLINED:
+            problems.append(f"{j['job']} DECLINED: "
+                            f"{(last.get('error') or '')[:80]}")
     if orphans:
         problems.append(f"{len(orphans)} run(s) killed mid-flight")
     conflicts = identity.stats()["conflicts"]
@@ -176,12 +184,17 @@ def build(days: float = 1.0) -> tuple[str, str]:
     L.append("JOBS (14d)")
     for j in sorted(jobs, key=lambda x: x["job"]):
         state = "ok"
-        if (runlog.last(j["job"]) or {}).get("status") == "failed":
+        last_status = (runlog.last(j["job"]) or {}).get("status")
+        if last_status == "failed":
             state = "FAILED"
+        elif last_status == runlog.DECLINED:
+            state = "DECLINED"
         elif (j.get("kind", "batch") in STALE_KINDS
               and j["age_h"] is not None and j["age_h"] > STALE_JOB_H):
             state = "LATE"
-        L.append(f"  {j['job']:<17} {state:<7} {j['runs']}x  "
+        # Width 8, for DECLINED. At 7 that one state pushed its own row a
+        # column right of every other line in the block.
+        L.append(f"  {j['job']:<17} {state:<8} {j['runs']}x  "
                  f"last {j['age_h']:.0f}h  p50 {(j['p50_s'] or 0):.1f}s")
     if not jobs:
         L.append("  nothing has run")

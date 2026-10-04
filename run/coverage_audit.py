@@ -548,10 +548,34 @@ def _main(args, rec=None) -> None:
     # only one of them is even a fault. A non-integer SystemExit still exits 1,
     # so the scheduler and run_coverage_audit.cmd's `exit /b %RC%` see no
     # change; only the recorded error gets better.
-    if git("status", "--porcelain").stdout.strip():
-        print("working tree is dirty; refusing to patch on top of it")
-        raise SystemExit("working tree is dirty; refusing to patch on top of "
-                         "it -- this is the guard working, not a fault")
+    #
+    # AND IT IS RECORDED `declined`, NOT `failed`. Naming the reason fixed what
+    # a human reads and not what the machine counts: 2026-10-02 and 2026-10-04
+    # were both this refusal, both correct, and together they tripped
+    # watchdog.check_job_failures ("coverage_audit failed 2x in 3 days") and
+    # spent an unattended SRE run looking for a bug in a guard that was working.
+    # This job cannot commit on a dirty tree and MUST NOT -- the guard does not
+    # move. What moves is the word: see shared/runlog.py::Run.decline, and
+    # watchdog.check_jobs_declined for the alarm that still fires if this
+    # becomes the every-morning answer.
+    dirty_paths = git("status", "--porcelain").stdout.strip()
+    if dirty_paths:
+        # WHAT was dirty, which neither the log nor the run log recorded before.
+        # The next person to see this has to decide whether it was their own
+        # uncommitted work or a job writing a tracked file, and "working tree is
+        # dirty" on its own cannot tell them -- the 10-02 and 10-04 logs are
+        # both that one line, so both investigations started from zero.
+        lines = dirty_paths.splitlines()
+        shown = "; ".join(ln.strip() for ln in lines[:10])
+        if len(lines) > 10:
+            shown += f"; (+{len(lines) - 10} more)"
+        print(f"working tree is dirty; refusing to patch on top of it: {shown}")
+        why = (f"working tree is dirty; refusing to patch on top of it -- this "
+               f"is the guard working, not a fault. {len(lines)} path(s): "
+               f"{shown}")
+        if rec:
+            rec.decline(why)
+        raise SystemExit(why)
     head = git("rev-parse", "HEAD").stdout.strip()
 
     print("\nasking Claude to decide the mappings…")

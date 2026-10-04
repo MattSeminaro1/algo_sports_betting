@@ -22,6 +22,14 @@ reboot, an OOM or a closed laptop therefore leaves a 'running' row that never
 completes -- and that orphan IS the signal. A design that wrote one row at the
 end would record nothing at all for exactly the failures worth knowing about.
 
+THERE ARE THREE WAYS TO END, NOT TWO
+------------------------------------
+'ok', 'failed', and 'declined' -- a job that deliberately refused to act
+because a precondition it does not own was unmet. `Run.decline` carries the
+argument for why neither of the other two words would do; the short version is
+that the coverage audit's refusal to commit over somebody's uncommitted work
+was recorded 'failed' and paged a human twice for a guard working correctly.
+
 IT MUST NEVER BREAK THE JOB IT MEASURES
 ---------------------------------------
 Every write here is wrapped. A locked database or a full disk degrades this to
@@ -52,7 +60,7 @@ CREATE TABLE IF NOT EXISTS runs(
     started_ts REAL NOT NULL,
     ended_ts   REAL,
     duration_s REAL,
-    status     TEXT NOT NULL,     -- running | ok | failed
+    status     TEXT NOT NULL,     -- running | ok | failed | declined
     error      TEXT,
     metrics    TEXT               -- JSON object, job-specific
 );
@@ -62,7 +70,12 @@ CREATE INDEX IF NOT EXISTS ix_runs_started ON runs(started_ts);
 
 db.register(_SCHEMA)
 
-RUNNING, OK, FAILED = "running", "ok", "failed"
+# ONE WORD FOR THE THIRD OUTCOME: the status value, `Run.decline`,
+# v_job_health's column and runlog.summary()'s key all say `declined`. A view
+# reporting `declined` over rows whose status is `skipped` is exactly the
+# drift this file keeps having to undo -- see orphan_clause_sql() for the
+# previous round of it.
+RUNNING, OK, FAILED, DECLINED = "running", "ok", "failed", "declined"
 
 # An error message is for a human reading a table on a phone. The traceback
 # lives in the log file; this is the headline.
@@ -192,6 +205,7 @@ class Run:
         self.started = time.time()
         self._metrics: dict = {}
         self._failure: str | None = None
+        self._declined: str | None = None
 
     def metric(self, key: str, value) -> None:
         """Record a number worth trending. Called freely; nothing is written
@@ -218,6 +232,38 @@ class Run:
         only reason is that the read-only `ask` raises where this one returns.
         """
         self._failure = (error or "").strip() or "failed"
+
+    def decline(self, why: str) -> None:
+        """Record that this run DECLINED TO ACT on purpose. Not a fault.
+
+        THE THIRD OUTCOME, and the run log had only two. A job that refuses to
+        do its work because a precondition it does not own is unmet has not
+        failed and has not succeeded, and both of the available words lie about
+        it in a direction that costs something:
+
+          'failed' -- v_job_health.failures and watchdog.check_job_failures
+                      count it, so a guard doing its job pages a human. On
+                      2026-10-02 and 2026-10-04 run/coverage_audit.py refused
+                      to patch over a human's uncommitted work -- correctly,
+                      twice -- and the second refusal tripped
+                      "coverage_audit failed 2x in 3 days" and dispatched an
+                      unattended SRE run to find a bug that did not exist.
+          'ok'     -- nothing counts it, so the audit can decline every morning
+                      for a week while the health table says it is fine. That
+                      is 83efc59's bug ("an agent whose CLI never ran was
+                      recorded ok") wearing a different hat, and it is the
+                      worse of the two: a false alarm wastes a run, silence
+                      loses the job.
+
+        So: a distinct status, excluded from the failure counts, and watched by
+        watchdog.check_jobs_declined -- which fires on the SECOND decline in
+        three days, because declining once is a Tuesday and declining twice is
+        something nobody has cleared.
+
+        `fail()` WINS over this if both are called. A run that says it both
+        declined and failed, failed.
+        """
+        self._declined = (why or "").strip() or "declined"
 
     # -- lifecycle, all failure-swallowing on purpose --
 
@@ -277,6 +323,10 @@ class track:
 
     A job that finished normally but knows it failed calls `run.fail(why)` --
     see `Run.fail` for the agent runs that were recorded `ok` without it.
+
+    A job that DECLINED TO ACT -- a precondition it does not own was unmet --
+    calls `run.decline(why)` and may still exit non-zero; see `Run.decline` for
+    the two correct refusals that were recorded `failed` and paged a human.
     """
 
     def __init__(self, job: str):
@@ -288,8 +338,25 @@ class track:
 
     def __exit__(self, exc_type, exc, tb) -> bool:
         if exc_type is None:
-            self.run._finish(*((FAILED, self.run._failure)
-                               if self.run._failure else (OK, None)))
+            if self.run._failure:
+                self.run._finish(FAILED, self.run._failure)
+            elif self.run._declined:
+                self.run._finish(DECLINED, self.run._declined)
+            else:
+                self.run._finish(OK, None)
+        elif (self.run._failure is None and self.run._declined
+                and issubclass(exc_type, SystemExit)):
+            # A DECLINE STILL EXITS NON-ZERO, and SystemExit is how a job says
+            # so -- run_coverage_audit.cmd returns the code and Task Scheduler
+            # records it, which must not change just because the run log now
+            # has a word for this. So a decline() followed by SystemExit is the
+            # decline, recorded as one.
+            #
+            # ONLY SystemExit. Any other exception after decline() means the job
+            # crashed on its way out, and a crash beats a decline -- otherwise
+            # this branch becomes a way to launder a real traceback into a
+            # status nothing alerts on, which is the opposite of the point.
+            self.run._finish(DECLINED, self.run._declined)
         else:
             # Last line first: "ScrapeError: HTTP 403 for ..." is the headline,
             # not the runpy frame at the top of the stack.
@@ -341,6 +408,7 @@ def summary(days: float = 14.0) -> list[dict]:
             f"""SELECT job,
                       COUNT(*)                              AS runs,
                       SUM(status='failed')                  AS failures,
+                      SUM(status='declined')                AS declined,
                       SUM({orphan_clause_sql()})            AS orphans,
                       MAX(started_ts)                       AS last_start,
                       AVG(duration_s)                       AS mean_s,

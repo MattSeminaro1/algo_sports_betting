@@ -131,6 +131,17 @@ EXAMPLES: dict[str, tuple[str, str]] = {
         ORDER BY run_id DESC
         LIMIT 25
         """),
+    "declined": (
+        "Runs that refused to act -- the job ran, a precondition it does not "
+        "own was unmet, and it stopped. Not failures, and the failures example "
+        "deliberately does not show them",
+        """
+        SELECT started, job, host, seconds, error
+        FROM v_runs
+        WHERE status = 'declined'
+        ORDER BY run_id DESC
+        LIMIT 25
+        """),
     "orphans": (
         "Runs that started and never finished -- killed by a reboot, a closed "
         "lid or an OOM. Nothing else notices these",

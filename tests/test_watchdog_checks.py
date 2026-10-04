@@ -136,11 +136,57 @@ class TestIdentityConflicts:
             assert str(len(identity.conflicts())) in r["title"]
 
 
+class TestDeclinedJobs:
+    """A job that keeps REFUSING to run, which no failure check sees any more.
+
+    Giving the coverage audit's dirty-tree refusal its own run-log status
+    (shared/runlog.py::Run.decline) stopped it inflating `failures` and
+    dispatching an SRE agent at a guard that was working. The cost is that
+    nothing counts it, and a job declining every morning is a real outage in
+    polite words -- so the repetition has to be loud somewhere.
+    """
+
+    def _declines(self, job, n):
+        from shared import runlog
+
+        for _ in range(n):
+            with runlog.track(job) as run:
+                run.decline("working tree is dirty; refusing to patch over it")
+
+    def test_one_decline_is_not_an_alarm(self):
+        """Somebody had uncommitted work at 8AM. That is a Tuesday."""
+        self._declines("coverage_audit", 1)
+        assert watchdog.check_jobs_declined() is None
+
+    def test_two_declines_in_three_days_is(self):
+        """Same threshold as check_job_failures, so the reclassification
+        cannot make a recurring problem quieter than it was before."""
+        self._declines("coverage_audit", 2)
+        f = watchdog.check_jobs_declined()
+        assert f and f["issue"] == "jobs_declined"
+        assert "coverage_audit" in f["title"] and "2x" in f["title"]
+        # The reason, so the push says what to clear.
+        assert "dirty" in f["body"]
+
+    def test_a_decline_does_not_reach_the_failure_check(self):
+        """The whole point: two correct refusals used to read as
+        "coverage_audit failed 2x in 3 days"."""
+        self._declines("coverage_audit", 2)
+        assert watchdog.check_job_failures() is None
+
+    def test_it_does_not_summon_an_agent(self):
+        """An unmet precondition the job does not own is not a code bug, and
+        the only code change available is removing the guard -- the one thing
+        an unattended agent must never be pointed at. Same rule that took
+        job_missing out of the list."""
+        assert "jobs_declined" not in watchdog.SRE_DISPATCH_ISSUES
+
+
 class TestRegistration:
     def test_the_new_checks_are_wired_in(self):
         """A check nobody calls is worse than no check: it reads as coverage."""
         for fn in (watchdog.check_outcomes, watchdog.check_identity_conflicts,
-                   watchdog.check_closing_lines):
+                   watchdog.check_closing_lines, watchdog.check_jobs_declined):
             assert fn in watchdog.CHECKS
 
     def test_one_failing_check_does_not_hide_the_others(self, monkeypatch):

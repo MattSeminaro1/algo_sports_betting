@@ -611,6 +611,13 @@ EXPECTED_JOBS = {
 #                                registering a task, so dispatching means a run
 #                                every cooldown lapse forever. This is the rule
 #                                the rest of the list is filtered by.
+#   jobs_declined                a job ran and REFUSED, because a precondition
+#                                it does not own was unmet -- the coverage
+#                                audit on somebody's uncommitted working tree.
+#                                No code change clears that, and the only code
+#                                change available is removing the guard, which
+#                                is the one thing an unattended agent must
+#                                never be pointed at. Same rule as job_missing.
 #   account_ledger_stale,        polling freshness against an upstream. The
 #   account_stale,               phone `rerun` button fixes these in seconds and
 #   account_never_polled,        the daily job already retries; account_store_
@@ -769,7 +776,15 @@ def check_missing_jobs() -> dict | None:
 
 
 def check_job_failures() -> dict | None:
-    """A job failing repeatedly, which a single-run check would miss."""
+    """A job failing repeatedly, which a single-run check would miss.
+
+    `failures` counts status='failed' only, so a job that DECLINED to act does
+    not reach here -- see check_jobs_declined below, and runlog.Run.decline for
+    why the two are different alarms. Both of this check's firings on 2026-10-02
+    and 2026-10-04 were the coverage audit's dirty-tree guard refusing to commit
+    over a human's uncommitted work, which is not a fault and is not fixable by
+    the SRE agent this check dispatches.
+    """
     from shared import runlog
 
     bad = [s for s in runlog.summary(days=3.0)
@@ -781,6 +796,42 @@ def check_job_failures() -> dict | None:
             "title": f"{worst['job']} failed {worst['failures']}x in 3 days",
             "body": (f"{len(bad)} job(s) failing repeatedly. See: "
                      f"python -m run.query --example failures")}
+
+
+def check_jobs_declined() -> dict | None:
+    """A job that keeps refusing to run, which no failure check sees any more.
+
+    THE COST OF GIVING A DECLINE ITS OWN STATUS is that nothing counts it. One
+    decline is a Tuesday -- somebody had uncommitted work when the 8AM audit
+    fired. Two in three days is a precondition nobody has cleared, and the job
+    has silently done nothing for days while v_job_health reported no failures
+    and the last run as recent. That is the shape of every outage this repo has
+    had to learn twice (see runlog.Run.decline), so the word is cheap only if
+    the repetition is loud.
+
+    SAME THRESHOLD AS check_job_failures -- 2 in 3 days -- deliberately, so the
+    reclassification cannot make a recurring problem quieter than it was before
+    it had a word. What changes is who is told: this is NOT in
+    SRE_DISPATCH_ISSUES, because an unmet precondition the job does not own is
+    not a code bug and an agent cannot clear it. It is the `job_missing` rule
+    applied to a job that runs and refuses.
+    """
+    from shared import runlog
+
+    stuck = [s for s in runlog.summary(days=3.0)
+             if (s.get("declined") or 0) >= 2]
+    if not stuck:
+        return None
+    worst = max(stuck, key=lambda s: s["declined"])
+    last = runlog.last(worst["job"]) or {}
+    return {"issue": "jobs_declined", "action": "none",
+            "title": (f"{worst['job']} declined to run "
+                      f"{worst['declined']}x in 3 days"),
+            "body": ("Not a failure -- the job ran and refused, because "
+                     "something it does not control was not ready. Nothing "
+                     "else counts these. Most recent reason: "
+                     f"{(last.get('error') or '?')[:200]}. See: python -m "
+                     "run.query --example declined")}
 
 
 # Counts that should only ever rise. A flat line means the pipeline stopped
@@ -816,7 +867,8 @@ def check_flatlined() -> dict | None:
 CHECKS = (check_task_ran, check_board, check_settlement, check_credits,
           check_account, check_outcomes, check_identity_conflicts,
           check_closing_lines, check_live_feeds, check_orphan_runs,
-          check_job_failures, check_missing_jobs, check_flatlined)
+          check_job_failures, check_jobs_declined, check_missing_jobs,
+          check_flatlined)
 
 
 def run_checks() -> list[dict]:

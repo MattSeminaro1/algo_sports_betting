@@ -157,6 +157,24 @@ because dashboard JSON cannot call Python; it is the one copy to edit by hand.)
 **It never breaks the job it measures.** Every write is wrapped; a locked
 database degrades this to silence rather than taking down the scrape.
 
+**There are three ways to end, not two.** `ok`, `failed`, and `declined` — the
+job ran and *refused*, because a precondition it does not own was unmet.
+`run/coverage_audit.py` will not commit over a dirty working tree; it refused
+correctly on 2026-10-02 and again on 2026-10-04, both were recorded `failed`,
+and together they tripped `watchdog.check_job_failures`
+("coverage_audit failed 2x in 3 days") and spent an unattended SRE run looking
+for a bug in a guard that was working. `ok` would have been worse — nothing
+counts it, so the audit could decline every morning for a week while
+`v_job_health` showed no failures and a recent last run. So `declined` is its
+own status and its own `v_job_health` column, excluded from `failures`, and the
+repetition is what alerts: `watchdog.check_jobs_declined` fires on the second
+decline in three days, on the same threshold as the failure check so nothing
+got quieter. It is deliberately *not* in `SRE_DISPATCH_ISSUES` — no code change
+clears somebody's uncommitted work, and the only one available is deleting the
+guard. `run/digest.py` reports it as `DECLINED` rather than `ok`, and
+`run/query.py --example declined` lists them; `--example failures` deliberately
+does not.
+
 **An exception is not the only way to fail.** `track` marks a run failed when
 the block raises; a job that knows it failed but exits normally must say so with
 `run.fail(why)`. `run/snapshot_lines.py` is the second caller: a scheduled run

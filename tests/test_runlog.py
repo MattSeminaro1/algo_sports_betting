@@ -89,6 +89,71 @@ class TestTrack:
         assert runlog.last("demo")["status"] == runlog.FAILED
 
 
+class TestDeclined:
+    """The third outcome: the job ran and REFUSED, and that is not a fault.
+
+    run/coverage_audit.py will not commit over a dirty working tree. It
+    refused correctly on 2026-10-02 and again on 2026-10-04, both were
+    recorded `failed`, and together they tripped the watchdog's
+    "coverage_audit failed 2x in 3 days" and spent an unattended SRE run
+    looking for a bug in a guard that was working. The other available word is
+    worse: `ok` over a job that did nothing is how an outage hides for a week.
+    """
+
+    def test_a_decline_is_not_a_failure_and_not_a_success(self):
+        with runlog.track("demo") as run:
+            run.decline("working tree is dirty; refusing to patch over it")
+        r = runlog.last("demo")
+        assert r["status"] == runlog.DECLINED
+        assert r["status"] not in (runlog.OK, runlog.FAILED)
+        assert "working tree is dirty" in r["error"]
+
+    def test_a_decline_that_exits_non_zero_is_still_a_decline(self):
+        """THE SHAPE THE AUDIT ACTUALLY USES. It raises SystemExit after
+        declining, so run_coverage_audit.cmd's `exit /b %RC%` keeps reporting
+        non-zero to Task Scheduler. The exit code must not decide the status.
+        """
+        with pytest.raises(SystemExit):
+            with runlog.track("demo") as run:
+                run.decline("working tree is dirty")
+                raise SystemExit("working tree is dirty")
+        assert runlog.last("demo")["status"] == runlog.DECLINED
+
+    def test_a_crash_after_a_decline_is_still_a_failure(self):
+        """The branch above must not become a way to launder a real traceback
+        into a status nothing alerts on. Only SystemExit means "declined and
+        exited"; anything else means the job broke on its way out, and a crash
+        beats a decline.
+        """
+        with pytest.raises(ValueError):
+            with runlog.track("demo") as run:
+                run.decline("working tree is dirty")
+                raise ValueError("the db went away")
+        r = runlog.last("demo")
+        assert r["status"] == runlog.FAILED
+        assert "ValueError" in r["error"]
+
+    def test_fail_beats_decline(self):
+        """A run that says it both declined and failed, failed."""
+        with runlog.track("demo") as run:
+            run.decline("precondition unmet")
+            run.fail("and then the feed 500ed")
+        r = runlog.last("demo")
+        assert r["status"] == runlog.FAILED
+        assert "500ed" in r["error"]
+
+    def test_a_decline_keeps_the_metrics_it_gathered(self):
+        """The audit gathers its evidence packet BEFORE the guard fires, so a
+        declined run still measured the board. Losing that would make the
+        coverage trend a function of who had uncommitted work."""
+        with runlog.track("demo") as run:
+            run.update(board_rows=46053, mapped_before=0.4281)
+            run.decline("working tree is dirty")
+        r = runlog.last("demo")
+        assert r["status"] == runlog.DECLINED
+        assert json.loads(r["metrics"])["board_rows"] == 46053
+
+
 class TestOrphans:
     def test_the_start_row_exists_before_the_job_finishes(self):
         """The property orphan detection depends on."""
@@ -238,6 +303,32 @@ class TestSummary:
         self._runs("demo", 3, 2)
         s = next(x for x in runlog.summary() if x["job"] == "demo")
         assert s["runs"] == 5 and s["failures"] == 2
+
+    def test_a_decline_counts_as_a_run_but_not_as_a_failure(self):
+        """watchdog.check_job_failures reads `failures` and dispatches an
+        unattended agent on it. Two correct refusals by the coverage audit's
+        dirty-tree guard put a 4 in this column and bought exactly that."""
+        self._runs("demo", 3, 1)
+        with runlog.track("demo") as run:
+            run.decline("working tree is dirty")
+        s = next(x for x in runlog.summary() if x["job"] == "demo")
+        assert s["runs"] == 5
+        assert s["failures"] == 1
+        assert s["declined"] == 1
+
+    def test_the_view_and_summary_agree_about_declines(self):
+        """shared/views.py and runlog.summary() answer the same question for
+        Datasette and for Python, and this file's history is the two drifting
+        -- the orphan grace period was wrong in both, differently."""
+        self._runs("demo", 2, 1)
+        with runlog.track("demo") as run:
+            run.decline("precondition unmet")
+        s = next(x for x in runlog.summary() if x["job"] == "demo")
+        row = db.connect().execute(
+            "SELECT runs, failures, declined FROM v_job_health WHERE job='demo'"
+        ).fetchone()
+        assert (row["runs"], row["failures"], row["declined"]) == (
+            s["runs"], s["failures"], s["declined"])
 
     def test_it_reports_a_median_not_only_a_mean(self):
         """Job durations are long-tailed: one retrying scrape drags an average

@@ -207,7 +207,7 @@ just the numerator. Every view here already does that.
 
 | Table | What it answers |
 |---|---|
-| `runs` | Every job execution: start, end, status, error. "Did settlement run?" |
+| `runs` | Every job execution: start, end, status, error. `status` is `running`/`ok`/`failed`/`declined`. "Did settlement run?" |
 | `metrics` | Hourly time series — archive growth, board coverage, stream freshness. Feeds Grafana |
 | `watchdog_alerts` | Alert dedup state: what has been pushed, when, how often |
 | `entries` | Your placed PrizePicks entries |
@@ -244,7 +244,7 @@ over the same data gave a subtly wrong answer.
 | `v_coverage_by_date` | How much got graded each slate. **The rate here is standard-only on purpose** — a pooled rate across tiers describes no bet anyone can place |
 | `v_board_open` | The board, filtered to games that have not started |
 | `v_games`, `v_players` | Readable dimensions with names joined in |
-| `v_job_health` | Per-job: last run, failures, how late. `orphans` counts `running` rows older than `runlog.ORPHAN_MIN_AGE_S` (3h) — a job running right now is not one |
+| `v_job_health` | Per-job: last run, failures, how late. `orphans` counts `running` rows older than `runlog.ORPHAN_MIN_AGE_S` (3h) — a job running right now is not one. `declined` counts runs that *refused* to act (status `declined`) and is NOT part of `failures` — a guard working is not a fault; see `runlog.Run.decline` |
 | `v_runs` | Individual job executions |
 | `v_stream_health` | ⚠ **Frozen.** Per-sport live feed freshness, but its `stream_rows.*` / `stream_useful_pct.*` inputs were written by `run/stream.py` and stop at 2026-09-11 — the 35 rows it returns are that day's, with `age_m` in the tens of thousands. The live reading is `/api/health` and the Control tab |
 
@@ -593,7 +593,7 @@ games in which neither line moved.
 **Is the machine healthy?**
 
 ```sql
-SELECT job, runs, failures, orphans, last_run, age_h
+SELECT job, runs, failures, declined, orphans, last_run, age_h
 FROM v_job_health
 ORDER BY age_h DESC;
 ```
