@@ -112,7 +112,7 @@ Reports land in `data/agents/`.
 
 Six entries in `agents/registry.py`, one runner. All of them are on schedules as
 of 2026-09-29 — `install_tasks.ps1` owns reality, and `run/doctor.py` reports
-20/20 tasks registered. Placed by cost: the two that read the whole repository
+23/23 tasks registered. Placed by cost: the two that read the whole repository
 take ~$5.83 of session quota each and run before working hours, because that
 quota is shared with the human who owns the box.
 

@@ -14,9 +14,12 @@ so the probability machinery is shared and only the venue differs.
 > everything else depends on. Read it before changing anything that writes to
 > `board.db`.
 >
-> **[`docs/SCHEMA.md`](docs/SCHEMA.md)** — every table and view in
+> **[`docs/SCHEMA.md`](docs/SCHEMA.md)** — the tables and views in
 > `data/board.db`, how they join, what each one answers, and how to connect
-> DBeaver to it safely. Start here to explore the data.
+> DBeaver to it safely. Start here to explore the data. It covers all 16 views
+> and 21 of the 29 tables; `paper_entries`, `push_comparisons`, `lineups`,
+> `market_map`, `stat_map`, `correlations_by_tier`, `correlation_stability`
+> and `correlation_replication` are in the database but not yet in the map.
 >
 > **[`docs/ANALYTICS.md`](docs/ANALYTICS.md)** — how to ask the archive
 > questions, how to tell whether the machine is working, and why the alerting
@@ -36,13 +39,28 @@ python -m run.digest      # the morning summary
 **Two languages, one data lake.** Python owns everything that runs on a
 schedule and everything that decides what a bet is worth. Elixir owns
 everything that has to be live: the websocket feeds, in-memory matching, and
-the only UI. Neither calls the other. They meet at two files on disk, and that
-is the entire contract between them:
+the only UI. They meet mostly on disk, at two files:
 
 | File | Written by | Read by |
 |---|---|---|
-| `data/board.db` | Python (scrape, account batch) **and** Elixir (Relay) | both |
+| `data/board.db` | Python (scrape, account batch, paper trading) **and** Elixir (Relay) | both |
 | `data/events/date=*/venue=*/` | Elixir (`BoardLive.Archive`) | Python (freshness checks, queries) |
+
+**Python does call Elixir, and two scheduled jobs depend on it.** What the
+live recommender would push right now is computed from an in-memory board that
+is never written to disk, so the only way to ask is to run it. Two ways out:
+
+- `mix board_live.shortlist_preview` in `phx/board_live/` -- runs the CURRENT
+  tree against `board.db`. Used by `run/paper.py --auto` (`algo - paper auto`,
+  hourly) and by `run/compare_push.py`'s default offline path.
+- `board_live.bat rpc` against the running prod release -- asks what is
+  actually DEPLOYED, which on this box can be several commits behind. That is
+  `run/compare_push.py --live`, i.e. the 17:20 `algo - push compare` job.
+
+The call goes one way only: Elixir never invokes Python. Neither path is
+load-bearing for the live app -- if the Elixir tree is unbuilt, `paper --auto`
+records a `"why"` and `compare_push` exits -- but both are load-bearing for
+knowing whether the two recommenders agree.
 
 That split is historical but has held up: the scrape needs a headed Chrome and
 a residential IP, and the settlement/grading maths is years of Python. The

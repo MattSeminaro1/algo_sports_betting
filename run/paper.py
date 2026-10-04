@@ -1,6 +1,7 @@
 """Paper-trade the recommender: record every entry, settle it, price the record.
 
     python -m run.paper --record            # today's report -> paper entries
+    python -m run.paper --auto              # the simulated bettor, hourly
     python -m run.paper --settle            # grade everything gradeable
     python -m run.paper                     # the P&L scoreboard
     python -m run.paper --sections          # ROI per section, worst first
@@ -13,11 +14,19 @@ on 339 games, and a real 3-pick containing one pays 3.5x for -41%. Any scoreboar
 that reports the 67% without the 3.5x is reporting a fact and implying a
 falsehood.
 
-FORWARD, NOT BACKTESTED. Entries are recorded from the report a human was already
-sent, before the games start, and settled afterwards. Nothing is tuned on it. This
-archive has produced a correlation lift that backtested beautifully and replicated
-at r = 0.027, so a record whose predictions were fixed before the outcomes existed
-is worth more than a much larger one that was not.
+FORWARD, NOT BACKTESTED. Every entry is fixed before its games start and settled
+afterwards, and nothing is tuned on it. This archive has produced a correlation
+lift that backtested beautifully and replicated at r = 0.027, so a record whose
+predictions were fixed before the outcomes existed is worth more than a much
+larger one that was not.
+
+TWO TRIGGERS, AND THEY ARE NOT SUMMED. `--record` (17:25, once) reads the report
+a human was actually sent and records all of it, including the entries under
+breakeven. `--auto` (hourly from 09:00) is the simulated bettor: it asks the
+Elixir recommender what the live board offers right now and records only its own
++EV calls. Those rows are tagged trigger='auto' and the +EV filter makes them a
+narrower and more flattering population -- see auto_place below, and
+paperstore.by_trigger for reading them apart.
 
 WHAT IT DOES WITH THE ANSWER, and the rule is the repo's own, from
 shared/alerts.py: A SIMULATION MAY ONLY EVER TURN SOMETHING OFF. `--suppressed`

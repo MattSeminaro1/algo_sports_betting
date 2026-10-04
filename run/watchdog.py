@@ -655,9 +655,11 @@ def sre_autofix_enabled() -> bool:
     ON by default, which is a deliberate posture and not an accident: the repo
     owner asked for an agent that fixes failures without being asked, and the
     rails that make that defensible already exist and are not in this file --
-    agents/fence.py reverts anything outside the agent's scope or touching
-    pricing, the full test suite must stay green, and the attempt is parked on a
-    branch when either gate fails.
+    agents/fence.py reverts anything outside the agent's scope, the full test
+    suite must stay green, and the attempt is parked on a branch when either
+    gate fails. NOT pricing: that boundary came off on 2026-09-29, and what
+    guards those files now is agents/runner.py paging the operator after the
+    commit lands, not a revert before it does.
 
     Set `sre_autofix: false` in config.local.json, or SRE_AUTOFIX=0, to stop it
     dispatching while leaving every alert and every other check untouched.

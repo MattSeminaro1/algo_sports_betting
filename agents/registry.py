@@ -15,9 +15,14 @@ reported a capture failure on 2026-09-21 because the prompt asserted that a
 low day MEANS a capture failure. Three MLB games were scheduled that day. The
 prompt was the bug.
 
-SCOPE IS ENFORCED, NOT REQUESTED. `writes` is checked by agents/fence.py after
-the run, against what actually changed on disk. Saying "do not touch pricing"
-in a briefing is a hope; DENY_ALWAYS is a fence.
+SCOPE IS ENFORCED, NOT REQUESTED -- EXCEPT FOR PRICING, WHICH IS NOW ASKED FOR.
+`writes` is checked by agents/fence.py after the run, against what actually
+changed on disk, and DENY_ALWAYS is a real fence. Pricing is the one thing the
+briefings below ask for that nothing enforces: the repo owner removed those
+files from DENY_ALWAYS on 2026-09-29 after it blocked two requested changes,
+and agents/runner.py's _notify_if_pricing pages the operator instead. So "do
+not change pricing" in a briefing really is only a request now -- say it
+anyway, but do not write it as though the fence will catch a breach.
 """
 
 from __future__ import annotations
@@ -174,10 +179,12 @@ Finish by stating what you changed and, for each change, what would have to be
 true for it to be the wrong fix.
 """.strip(),
     briefing="""
-You are the SRE. You may change any code in this repository except the files
-that decide what a bet is WORTH -- pricing, devigging, payouts, tiers and
-correlation. Those are fenced off in agents/fence.py and a patch touching them
-is reverted whole, so do not spend effort there; report instead.
+You are the SRE. Stay out of the files that decide what a bet is WORTH --
+pricing, devigging, payouts, tiers and correlation. These are NO LONGER fenced
+(the boundary came off on 2026-09-29), so nothing will revert you: a patch
+there lands on main and pages the operator's phone instead. The test suite
+cannot evaluate those files, which is why they were fenced and why your
+judgement is not evidence either. Report what you found and stop.
 
 Your patch must prove itself: the failing thing has to pass afterwards AND the
 full test suite has to stay green, or everything you did is reverted and parked
@@ -278,8 +285,10 @@ right fix is in the pricing path, say so and stop.
 """.strip(),
     briefing="""
 You are the coverage engineer. You may change ingestion, streaming, identity
-and mapping code. You may NOT change pricing, devig, payouts, tiers or
-correlation -- those are fenced and a patch touching them is reverted whole.
+and mapping code. Do NOT change pricing, devig, payouts, tiers or correlation.
+These stopped being fenced on 2026-09-29, so nothing reverts you there -- a
+patch lands and pages the operator instead. Treat that as a reason for more
+care, not less; say the fix is in the pricing path and stop.
 
 Coverage is easy to fake and the fake is expensive: mapping a stat to a market
 that does not mean the same event produces a confident price for a different

@@ -95,7 +95,7 @@ the resolver cannot be sure, it REFUSES and records the ambiguity in
 |---|---|---|
 | `teams` | ~1,500 | One row per team per league. `team_id` like `mlb:los_angeles_dodgers` |
 | `players` | ~12,900 | One row per player per league. `player_id` like `mlb:aaron_judge`; a second real person with the same name gets `#2` |
-| `games` | ~190 | One row per game. **MLB only** — see the warning below |
+| `games` | ~4,000 | One row per game, **every league** — 298 MLB, 1,873 tennis, 541 CFB, 81 NFL. See the warning below for which of them can be GRADED |
 | `team_alias` | ~1,700 | (source, league, source_key) → `team_id`. How "LAD" and "Dodgers" reach the same team |
 | `player_alias` | ~14,600 | (source, league, source_key) → `player_id`. The crosswalk between PrizePicks, ParlayAPI and MLB's own ids |
 | `game_alias` | ~200 | Same idea for games |
@@ -107,10 +107,16 @@ Muncys, one on the Dodgers and one on the Athletics. Rows referencing an
 unresolved name never get graded, so they quietly vanish from every hit-rate
 number until a human binds them.
 
-### ⚠ `games` is MLB only
+### ⚠ `games` is NOT MLB only — it stopped being that on 2026-09-22
 
-`run/sync_games.py` builds this from MLB's Stats API, and that is the only
-schedule client in the repo. There is no NFL or CFB equivalent.
+This section said "MLB only, there is no NFL or CFB equivalent" until
+2026-10-04, and it was wrong for a fortnight. `run/sync_games.py` reads
+**three** sources, not one: MLB's Stats API for MLB (and nothing else may
+create an MLB game, because MLB `outcomes` resolve to its gamePks), ParlayAPI's
+`/events` for upcoming fixtures in every other league, and ESPN for games
+already played — ESPN states `homeAway` per competitor, which is what qualifies
+it to create rather than merely link. See that module's own docstring, and
+`tests/test_sync_games_all_leagues.py`.
 
 The reason only a schedule may create a game is worth knowing: a PrizePicks row
 names the player's team and the opponent but **never says who is home**. "TB vs
@@ -119,10 +125,18 @@ orientation and the wrong half become duplicate ids the moment the real
 schedule disagrees. Two ids for one game is exactly what the identity layer
 exists to prevent, and it would be invisible — both ids look reasonable.
 
-**What this costs you:** anything that resolves player → team → game only works
-for MLB. `run/snapshot_lines.py` stores nothing for football for this reason.
+**What it still costs you** is coverage, not capability: a league is here only
+once something stated home and away for it, and ParlayAPI names CFB teams
+inconsistently enough ("CCAR" on one event, a full name on the next) that some
+board rows never find their game. That is the safe failure — `identity.link_game`
+links or returns `None` and never creates — so the cost is a missing `game_id`,
+never two ids for one game. `run/snapshot_lines.py` DOES now store football:
+112 NFL rows over 3 games and 108 CFB rows over 7, against 7,097 MLB rows over
+58 games, which is thin rather than absent.
+
 It is also why the Elixir matcher writes `secs_to_game` straight into the event
-archive: time-to-game analysis across all sports cannot depend on this table.
+archive: time-to-game analysis across all sports should not have to wait on a
+fixture being linkable here.
 
 ---
 
@@ -435,7 +449,7 @@ Measured on the 995 rows written in the first minutes after the deploy:
 |---|---|---|
 | `over_american`, `under_american`, `board_source` | **live since the 2026-09-19 15:25 deploy** — 100% populated on rows written after it | done; rows archived BEFORE it stay NULL and cannot be backfilled (the prices were never recorded) |
 | `id`, `player_id`, `stats` | join keys added 2026-09-19 | already filling; ~92% NULL on older rows |
-| `result`, `actual_value`, `is_push` | grading runs through the **MLB-only** `games` table | needs an NFL/CFB schedule source — real work, not a redeploy |
+| `result`, `actual_value`, `is_push` | grading runs through `games`, and a leg grades the morning after its game | NFL and CFB schedules arrived 2026-09-22 (`run/sync_games.py`, three sources), so these now fill for them too — what is left NULL is a leg whose game was never linkable |
 
 ### The DuckDB file is gone (and how to get it back)
 
@@ -494,9 +508,13 @@ Each row is one time-to-game bucket (`24h+` down to `in-game`):
    show movement (`gap`, `moved%`) but can never reach a result, so the result
    columns stay empty while the backlog fills. The footer prints the exact
    counts rather than hiding the shortfall.
-2. **`graded_legs` is MLB-only**, because grading runs through `games`, and
-   `games` is MLB-only (see above). Football movement is recorded but not yet
-   scored, and a leg grades the morning after its game.
+2. **`graded_legs` is no longer MLB-only** — that stopped being true on
+   2026-09-22, when `sync_games` gained ParlayAPI and ESPN as schedule sources
+   and `run/settle_espn.py` started attaching non-MLB box scores. It now holds
+   146,355 legs over 421 distinct games in five leagues: MLB 86,723 legs / 179
+   games, NFL 23,701 / 47, CFB 16,387 / 126, WNBA 14,849 / 40, NHL 4,695 / 29.
+   A leg still grades the morning after its game, so today's slate is empty
+   until then.
 
 **The movement columns already work.** The first read showed the gap widest the
 night before (~1.4 at `24h+`), tightening through the middle of the day
@@ -520,11 +538,11 @@ What keeps them apart, in order of strength:
 | Key | Scope | Where |
 |---|---|---|
 | `projection_id` | **one player, one stat, one game, one offering** | `board`, `graded_legs`, and archived rows from 2026-09-19 |
-| `game_id` | one game | `graded_legs`, `outcomes`, `games` (MLB only) |
+| `game_id` | one game | `graded_legs`, `outcomes`, `games` (all leagues since 2026-09-22) |
 | `pp_start_time` | one game | every archived row, 100% |
 
 `projection_id` is PrizePicks' own key and they issue a **new one per game** —
-verified unique across all 4,734 rows of `graded_legs`. So any join on it is
+verified unique across all 146,355 rows of `graded_legs` (re-checked 2026-10-04; it was 4,734 rows when this line was first written). So any join on it is
 already game-scoped and cannot mix slates. `outcomes` is keyed
 `(game_id, player_id, stat_key)` for the same reason: `player_id + stat_key`
 alone would collapse a season into one row.
@@ -601,8 +619,11 @@ SELECT * FROM v_coverage_by_date ORDER BY game_date DESC LIMIT 14;
    comparing like with like.
 5. **Do not pool hit rates across tiers.** Standard sits near 0.50, demon near
    0.20, goblin near 0.65. A blend describes no real bet.
-6. **`games` is MLB only** — any join through it silently drops every other
-   sport rather than erroring.
+6. **A join through `games` silently drops whatever is unlinked.** `games`
+   covers every league now, but not every board row reaches a fixture —
+   ParlayAPI's inconsistent CFB team names leave some `game_id` NULL. An inner
+   join through it under-counts rather than erroring; `LEFT JOIN` and count the
+   NULLs if the size of the gap matters to the answer.
 7. **A player plays again tomorrow.** Grouping or joining on player + stat
    alone merges two different bets: 3,069 player/stat pairs in `board` span
    more than one game date right now. Add `game_date`/`game_id`, or join on
