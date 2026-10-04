@@ -30,17 +30,26 @@ from batch_pickem import match
 class FakeClient:
     """Only what run_all_parlay calls."""
 
-    def __init__(self, per_book, events=True):
+    def __init__(self, per_book, events=True, listing=None):
         self.per_book = per_book        # {book: rows | Exception}
         self.events = events
+        # The feed's own market keys, as /props/markets reports them. Defaults
+        # to the one market _row() uses so run_all_parlay narrows the way it
+        # does in production rather than silently taking the fallback path.
+        self.listing = listing if listing is not None else ["batter_hits"]
         self.asked = []
+        self.asked_markets = []
         self.quota = 999_000
 
     def list_events(self, sport_key):
         return [{"id": "e1"}] if self.events else []
 
-    def props(self, sport_key, book):
+    def prop_markets(self, sport_key):
+        return [{"key": k} for k in self.listing]
+
+    def props(self, sport_key, book, markets=None):
         self.asked.append(book)
+        self.asked_markets.append(markets)
         val = self.per_book.get(book, [])
         if isinstance(val, Exception):
             raise val
@@ -155,3 +164,43 @@ def test_the_book_order_is_no_longer_load_bearing(one_league, monkeypatch):
     second = match.run_all_parlay(books=["fanatics", "draftkings", "bet365"])
 
     assert len(first) == len(second)
+
+
+# ------------------------------------------- the narrowing is actually WIRED IN
+
+def test_run_all_parlay_narrows_the_props_request(one_league, monkeypatch):
+    """THE INTEGRATION, not the helper.
+
+    feed_markets_for/3 has its own tests in test_props_narrowing.py and they all
+    pass whether or not run_all_parlay ever calls it. The 5,000-row cap cost NFL
+    492 of its 775 usable rows precisely because the request was unnarrowed, so
+    what has to hold is that the league loop passes the list through -- and that
+    the list contains the priced market and not the unpriced one.
+    """
+    c = FakeClient({"bet365": [_row()]},
+                   listing=["batter_hits", "player_alternate_junk"])
+    monkeypatch.setattr("shared.feeds.parlayapi.ParlayClient", lambda: c)
+
+    match.run_all_parlay(books=["bet365"])
+
+    assert c.asked_markets == [["batter_hits"]], \
+        "the request was not narrowed, or carried a market MLB does not price"
+
+
+def test_a_league_whose_listing_is_unreadable_still_gets_fetched(one_league,
+                                                                 monkeypatch):
+    """The fallback, end to end: markets=None is the old behaviour, and a
+    degraded fetch beats losing the league. This is how the pre-existing
+    FakeClient behaved before it learned prop_markets, which is how the path
+    got exercised in the first place."""
+    class NoListing(FakeClient):
+        def prop_markets(self, sport_key):
+            raise RuntimeError("listing unavailable")
+
+    c = NoListing({"bet365": [_row()]})
+    monkeypatch.setattr("shared.feeds.parlayapi.ParlayClient", lambda: c)
+
+    out = match.run_all_parlay(books=["bet365"])
+
+    assert c.asked_markets == [[]], "it did not fall back to an unnarrowed call"
+    assert out, "the league was lost because its market listing failed"

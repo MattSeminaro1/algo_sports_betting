@@ -321,13 +321,85 @@ def run_all(cheap: bool = True, limit_events: int | None = None) -> list[Matched
 DAILY_BOOKS = ["bet365", "draftkings", "fanatics"]
 
 
+def feed_markets_for(client, league: str, sport_key: str) -> list[str]:
+    """The feed's OWN market keys for everything this league prices.
+
+    THE TWO NAMESPACES, and why this cannot be `markets_for(league)`. The feed
+    quotes `player_receiving_yards`; LEAGUE_MARKETS holds the canonical
+    `player_reception_yds`; normalize_market/2 translates at index time. /props'
+    `markets` parameter matches the FEED's spelling, so passing the canonical
+    names returns an untruncated, confident response with the four
+    highest-volume NFL markets simply absent -- and nothing warns, which makes
+    it worse than the truncation it was meant to fix.
+
+    Derived from the free /props/markets listing rather than a hardcoded inverse
+    of PARLAY_TO_ODDS_MARKET, so a feed that renames or adds a spelling is picked
+    up on the next run instead of going quietly missing. That exact failure has
+    already happened once here: the feed emitted player_pts_rebs_asts,
+    player_points_rebounds_assists and player_pra for one WNBA market inside the
+    same 35-second window.
+
+    Returns [] when the listing cannot be read, which props() treats as "no
+    narrowing" -- the old unnarrowed behaviour, truncation warning included.
+    That is the right fallback: a degraded fetch beats no fetch.
+    """
+    from shared.feeds.parlayapi import normalize_market
+
+    wanted = set(markets_for(league))
+    if not wanted:
+        return []
+
+    try:
+        listing = client.prop_markets(sport_key)
+    except Exception as exc:                        # noqa: BLE001
+        print(f"  {league}: cannot list markets ({type(exc).__name__}: {exc}) "
+              f"-- falling back to an unnarrowed /props call", file=sys.stderr)
+        return []
+
+    keys = []
+    for m in listing:
+        fk = m.get("key")
+        if not fk:
+            continue
+        # player_strikeouts is TWO markets and normalize_market needs the line
+        # to tell them apart, so it answers None here and would be dropped.
+        # Probe both sides: if either batter or pitcher strikeouts is mapped,
+        # the feed key has to be requested.
+        if fk == "player_strikeouts":
+            if {"batter_strikeouts", "pitcher_strikeouts"} & wanted:
+                keys.append(fk)
+            continue
+        try:
+            if normalize_market(fk, None) in wanted:
+                keys.append(fk)
+        except Exception:                           # noqa: BLE001
+            continue
+
+    return sorted(set(keys))
+
+
 def run_all_parlay(books: list[str] | None = None) -> list[MatchedProp]:
     """Match every league using ParlayAPI instead of The Odds API.
 
     Same output file and same MatchedProp rows as run_all() -- only the source
     changes. Costs 3 credits per (book, league) regardless of slate size, vs
-    The Odds API's (#markets x #events), so there is no per-event budgeting and
-    no reason to restrict markets.
+    The Odds API's (#markets x #events), so there is no per-event budgeting.
+
+    THERE IS, HOWEVER, EVERY REASON TO RESTRICT MARKETS, which this used not to
+    do -- the sentence here used to end "and no reason to restrict markets". An
+    unnarrowed /props call is capped at 5,000 rows, and the cap does not spend
+    itself on the markets you price: measured on draftkings/americanfootball_nfl
+    on 2026-10-04, those 5,000 rows covered 133 market keys and yielded 283
+    usable ones, while the same call narrowed to the 15 feed keys NFL actually
+    prices returned 940 rows, no truncation, 775 usable, for the same 3 credits.
+    player_pass_yds, player_rush_yds and player_reception_yds -- the three
+    biggest props on the board -- were being cut to zero on some runs. See
+    feed_markets_for/3 for why the list must be the FEED's spellings, and
+    ParlayClient.props/3 for the split-on-truncation fallback (3 more credits
+    per split, and it has not been needed since: 15 markets came back at a fifth
+    of the cap).
+
+    Adds one free /props/markets listing per league, shared by all three books.
     """
     from shared.feeds.parlayapi import ParlayClient, index_props
 
@@ -375,11 +447,16 @@ def run_all_parlay(books: list[str] | None = None) -> list[MatchedProp]:
         # match is ~45 credits, so the saving is noise and the single point of
         # failure was the entire cost. The free /events check above still
         # skips genuinely dormant leagues for nothing.
+        # ONE FREE LISTING PER LEAGUE, shared by every book: /props/markets is
+        # 0 credits but it is still a round trip, and all three books are asked
+        # for the same markets.
+        feed_markets = feed_markets_for(client, league, cfg["sport_key"])
+
         rows: list[dict] = []
         failures: list[tuple[str, Exception]] = []
         for book in books:
             try:
-                rows.extend(client.props(cfg["sport_key"], book))
+                rows.extend(client.props(cfg["sport_key"], book, feed_markets))
             except RuntimeError as e:
                 failures.append((book, e))
 

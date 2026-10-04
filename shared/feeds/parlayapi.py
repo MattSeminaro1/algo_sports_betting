@@ -298,19 +298,76 @@ class ParlayClient:
         data, _ = self._get(f"/sports/{sport_key}/scores")
         return data if isinstance(data, list) else []
 
-    def props(self, sport_key: str, bookmaker: str) -> list[dict]:
-        """Every prop row for ONE book. 3 credits.
+    def prop_markets(self, sport_key: str) -> list[dict]:
+        """Every prop market key this sport offers, with its books. 0 credits.
+
+        The authority on the feed's OWN market spellings, which is what
+        /props' `markets` parameter matches against. run/coverage_audit.py has
+        read this endpoint since it was written; props() needs it too, so it
+        lives on the client rather than being opened a second time.
+        """
+        data, _ = self._get(f"/sports/{sport_key}/props/markets")
+        rows = data if isinstance(data, list) else (data.get("data") or [])
+        return [r for r in rows if isinstance(r, dict)]
+
+    def props(self, sport_key: str, bookmaker: str,
+              markets: list[str] | None = None) -> list[dict]:
+        """Every prop row for ONE book. 3 credits per call, whatever the params.
 
         Always single-book: an unfiltered board is sampled under the per-source
         cap, and a sampled board silently understates a book's coverage.
+
+        PASS `markets`, AND PASS FEED KEYS. An unnarrowed call is capped at
+        5,000 rows and the cap does not spend itself on what you need. Measured
+        on draftkings/americanfootball_nfl, 2026-10-04:
+
+            unnarrowed:  5,000 rows, truncated, spread over 133 market keys;
+                         of the 12 markets NFL actually maps, 4 were present
+            narrowed:      905 rows, NOT truncated, all 12 honoured, same
+                         3 credits -- and the rows for the markets we do map
+                         roughly doubled (receptions 109 -> 202, sacks 11 -> 45)
+
+        So the truncation was not merely "incomplete coverage": the budget was
+        being spent on 121 market keys this system does not price, and the four
+        highest-volume NFL props were being cut entirely.
+
+        The keys must be the FEED's OWN SPELLINGS, not the canonical names in
+        batch_pickem/league_markets.py. The feed quotes player_receiving_yards,
+        player_rushing_yards, player_passing_yards and player_passing_touchdowns;
+        the maps hold player_reception_yds, player_rush_yds, player_pass_yds and
+        player_pass_tds, and normalize_market/2 translates at index time. Asking
+        for the canonical names returns a clean, untruncated, confident response
+        with those four markets MISSING -- strictly worse than the truncation,
+        because nothing warns. batch_pickem.match.feed_markets_for/3 derives the
+        right list from the free /props/markets listing; do not hand-roll it.
+
+        A narrowed call that STILL truncates is split in half and retried, which
+        costs 3 more credits per split and is rare: 12 markets came back at 905
+        rows, a fifth of the cap. Bounded by the list halving to one key, and a
+        single market that truncates on its own is reported rather than hidden.
         """
-        data, headers = self._get(f"/sports/{sport_key}/props",
-                                  bookmakers=bookmaker)
+        params: dict[str, Any] = {"bookmakers": bookmaker}
+        if markets:
+            params["markets"] = ",".join(markets)
+
+        data, headers = self._get(f"/sports/{sport_key}/props", **params)
         rows = data if isinstance(data, list) else []
-        if str(headers.get("x-result-truncated", "")).lower() == "true":
-            print(f"  WARNING: {bookmaker} {sport_key} response TRUNCATED at "
-                  f"{headers.get('x-result-row-count')} rows -- coverage is "
-                  f"incomplete. Narrow by markets= to recover the rest.")
+
+        if str(headers.get("x-result-truncated", "")).lower() != "true":
+            return rows
+
+        # Still truncated. Halve the market list and ask again -- the only
+        # remedy the API offers, and the warning below used to be the whole
+        # response to this condition.
+        if markets and len(markets) > 1:
+            half = len(markets) // 2
+            return (self.props(sport_key, bookmaker, markets[:half])
+                    + self.props(sport_key, bookmaker, markets[half:]))
+
+        scope = f"{len(markets)} market(s)" if markets else "ALL markets"
+        print(f"  WARNING: {bookmaker} {sport_key} response TRUNCATED at "
+              f"{headers.get('x-result-row-count')} rows ({scope}) -- coverage "
+              f"is incomplete and cannot be narrowed further.")
         return rows
 
     def game_lines(self, sport_key: str, markets: str = "h2h",
