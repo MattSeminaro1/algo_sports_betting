@@ -603,6 +603,7 @@ def _main(args, rec=None) -> None:
     # may be committed -- an agent that died mid-edit leaves a tree that fails
     # tests and is reverted and recorded failed on that path, unchanged.
     dirty = bool(git("status", "--porcelain").stdout.strip())
+    cut_off = "" if ok else f"the agent did not finish: {said.strip()[-200:]}"
     if not ok and not dirty:
         # Nothing to show for the wall clock: this is the real failure, and
         # the one 83efc59 added this branch for.
@@ -623,10 +624,31 @@ def _main(args, rec=None) -> None:
         git("reset", "--hard", head)
         git("clean", "-fd")
         print(f"tests failed; reverted.\n{test_out}")
-        _notify_failed(test_out)
+        _notify_failed(test_out, cut_off)
         # The failing test NAMES are the root cause; `test_out` is the last 20
         # lines, which is pytest's short summary. runlog truncates to 400.
-        raise SystemExit(f"tests failed; reverted to {head[:7]}.\n{test_out}")
+        #
+        # AND `cut_off` LEADS, when the agent was the reason the gate had a
+        # half-finished tree to judge. 2026-10-05 is the case: the session
+        # quota ran out mid-edit, so the tree held a new NO_BOOK_REFERENCE key
+        # and not the matching change to the tests that count it, the gate
+        # failed on that count and reverted -- correctly -- and the only thing
+        # v_runs recorded was the assertion diff. `decide_incomplete` kept the
+        # real reason in `metrics`, which nothing reads. So the watchdog
+        # reported "coverage_audit failed 2x in 3 days", `--example failures`
+        # showed a pinned count being one over, and the SRE run it dispatched
+        # was pointed at a test that was working, with the rate limit nowhere
+        # on screen -- 79b4057's bug a third time, on a third path.
+        #
+        # LOAD-BEARING, NOT COSMETIC: agents/budget.py::recent_rate_limit
+        # greps `runs.error` for "rate limited" and holds every other agent
+        # off for RATE_LIMIT_QUIET_MIN so unattended runs do not finish eating
+        # the quota the human needs. This path overwrote that word, so the one
+        # job that burns the most model time was the one job whose throttling
+        # the back-off could not see. runlog truncates `error` from the FRONT
+        # (MAX_ERROR_CHARS), so the cause has to lead to survive at all.
+        raise SystemExit(f"{cut_off}{'; ' if cut_off else ''}tests failed; "
+                         f"reverted to {head[:7]}.\n{test_out}")
 
     after = coverage_now()
     if rec:
@@ -710,11 +732,19 @@ def _notify_done(sha, before, after, summary, pushed, files):
               f"\n!! {link or 'no link'}")
 
 
-def _notify_failed(test_out):
+def _notify_failed(test_out, cut_off=""):
+    """The phone gets the same headline the run log gets.
+
+    `cut_off` first for the same reason it leads the SystemExit: "the agent ran
+    out of session quota mid-edit" and "the agent wrote a mapping the gate
+    rejects" are the same notification without it, and only one of them is
+    worth getting out of bed for.
+    """
     from shared import notify
+    lead = f"{cut_off}.\n\n" if cut_off else ""
     notify.push("Coverage audit reverted",
-                f"Claude changed the mapping but the tests failed, so nothing "
-                f"was committed.\n\n{test_out[-700:]}",
+                f"{lead}Claude changed the mapping but the tests failed, so "
+                f"nothing was committed.\n\n{test_out[-700:]}",
                 tags="x", priority="high")
 
 

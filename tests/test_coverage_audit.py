@@ -237,6 +237,131 @@ class TestATimeoutOverFinishedWorkIsNotAFailedRun:
         assert "tests failed" in str(e.value)
 
 
+class TestTheReasonTheAgentStoppedSurvivesTheRevert:
+    """2026-10-05: the quota ran out mid-edit and the run log blamed a test.
+
+    `decide()` returned (False, "rate limited: You've hit your session limit ·
+    resets 11:30am"), the tree was dirty, so the gate ran -- correctly -- on a
+    half-finished edit: a new NO_BOOK_REFERENCE key was on disk and the change
+    to the two dated tests that count that dict was not. The gate failed on the
+    pinned count, reverted, and raised `SystemExit("tests failed; reverted to
+    a758e1a")`. `decide_incomplete` held the rate limit in `metrics`, which
+    nothing reads, and `v_runs.error` -- which everything reads -- held an
+    assertion diff.
+
+    So `watchdog.check_job_failures` said "coverage_audit failed 2x in 3 days",
+    `--example failures` showed a pinned count one over, and the SRE run that
+    was dispatched arrived at a working test with the words "find the ROOT
+    CAUSE and fix it" and no sign anywhere that the cause was a quota. That is
+    79b4057's bug on its third path: the reason a human reads is the proximate
+    symptom and the cause is dropped.
+
+    THE SECOND HALF IS MECHANICAL, and is why this is not a wording
+    preference. agents/budget.py::recent_rate_limit greps `runs.error` for
+    "rate limited" and holds the other agents off for RATE_LIMIT_QUIET_MIN so
+    unattended runs stop eating the session quota their owner needs. This path
+    overwrote the word, so the agent that spends the most model time of any of
+    them was the one whose throttling the back-off could not see.
+    """
+
+    LIMIT = "rate limited: You've hit your session limit · resets 11:30am"
+
+    def _args(self):
+        return type("A", (), {"dry_run": False, "no_apply": False})()
+
+    def _stub(self, monkeypatch, tmp_path, said=LIMIT):
+        from run import coverage_audit as ca
+
+        monkeypatch.setattr(ca, "ROOT", tmp_path)
+        monkeypatch.setattr(ca, "EVIDENCE", tmp_path / "data" / "evidence.json")
+        monkeypatch.setattr(ca, "gather", lambda: {
+            "board_total_rows": 100, "board_mapped_rows": 44, "leagues": []})
+
+        # Clean at the entry guard, dirty afterwards: the agent got far enough
+        # to write league_markets.py before the session limit cut it off, which
+        # is the only way the gate is reached at all.
+        seen = []
+
+        def git(*a, **k):
+            if a[0] == "status":
+                seen.append(1)
+                out = "" if len(seen) == 1 else " M matching/league_markets.py\n"
+            else:
+                out = {"rev-parse": "abc1234"}.get(a[0], "")
+            return type("R", (), {"stdout": out, "returncode": 0})()
+
+        monkeypatch.setattr(ca, "git", git)
+        monkeypatch.setattr(ca, "decide", lambda: (False, said))
+        monkeypatch.setattr(ca, "run_tests", lambda: (
+            False, "assert len(set(NO_BOOK_REFERENCE) - {...}) == 26\n"
+                   "E   AssertionError: assert 27 == 26"))
+        monkeypatch.setattr(ca, "_notify_none", lambda *a, **k: None)
+        return ca
+
+    def test_the_cause_leads_the_recorded_error(self, monkeypatch, tmp_path):
+        ca = self._stub(monkeypatch, tmp_path)
+        notified = []
+        monkeypatch.setattr(ca, "_notify_failed",
+                            lambda *a: notified.append(a))
+
+        with pytest.raises(SystemExit) as e:
+            ca._main(self._args(), _Rec())
+
+        # LEADS, not merely appears: runlog truncates `error` from the front at
+        # MAX_ERROR_CHARS, and a 20-line pytest tail is longer than that.
+        assert str(e.value).startswith("the agent did not finish:")
+        assert "rate limited" in str(e.value)
+        # The gate's verdict is still there. It is the second question now, not
+        # the only one.
+        assert "tests failed" in str(e.value)
+        assert "abc1234" in str(e.value)
+        # The phone gets the same headline, for the same reason.
+        assert "rate limited" in " ".join(str(x) for x in notified[0])
+
+    def test_an_agent_that_finished_cleanly_still_blames_only_the_tests(
+            self, monkeypatch, tmp_path):
+        """The ordinary bad day: the agent ran to completion and wrote a
+        mapping the suite rejects. There is no cause to carry, and inventing a
+        lead sentence for it would bury the one thing that matters."""
+        ca = self._stub(monkeypatch, tmp_path)
+        monkeypatch.setattr(ca, "decide", lambda: (True, "mapped three stats"))
+        monkeypatch.setattr(ca, "_notify_failed", lambda *a: None)
+
+        with pytest.raises(SystemExit) as e:
+            ca._main(self._args(), _Rec())
+        assert str(e.value).startswith("tests failed")
+        assert "did not finish" not in str(e.value)
+
+    def test_the_backoff_that_protects_the_quota_can_see_it(
+            self, monkeypatch, tmp_path):
+        """END TO END, through a real run-log row, because the coupling is a
+        substring in a column and nothing but this would notice it breaking.
+
+        `recent_rate_limit` returning None here is the live failure: every
+        agent scheduled in the next RATE_LIMIT_QUIET_MIN minutes runs straight
+        into the same exhausted session window.
+        """
+        from agents import budget
+        from shared import runlog
+
+        ca = self._stub(monkeypatch, tmp_path)
+        monkeypatch.setattr(ca, "_notify_failed", lambda *a: None)
+
+        assert budget.recent_rate_limit() is None, "nothing throttled yet"
+        with pytest.raises(SystemExit):
+            with runlog.track("coverage_audit") as rec:
+                ca._main(self._args(), rec)
+
+        row = runlog.last("coverage_audit")
+        assert row["status"] == runlog.FAILED, (
+            "the run lost its work and must stay loud -- the point is the "
+            "reason, not the status")
+        assert "rate limited" in row["error"]
+        assert budget.recent_rate_limit() is not None
+        allowed, why = budget.may_run()
+        assert not allowed and "rate limited" in why
+
+
 class TestARefusalSaysWhyInTheRunLog:
     """Both refusals raised a bare `SystemExit(1)`, so the run log could not
     tell them apart.

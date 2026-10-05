@@ -188,6 +188,23 @@ got "claude CLI not found" and produced a one-line report was recorded `ok` in
 appeared there, purely because the sandboxed `ask` raises where this one
 returns.
 
+**The reason the agent stopped leads `error`, even when something later fails
+too.** `run/coverage_audit.py` keeps a cut-off agent's work if the tree is
+dirty and lets the test gate judge it — but an agent killed mid-edit usually
+leaves a tree that does not pass, and until 2026-10-05 the recorded error was
+only the gate's verdict. That morning the session quota ran out while the audit
+was adding a `NO_BOOK_REFERENCE` key, the dated tests that count that dict
+failed on 27 where they pin 26, the tree was reverted correctly, and the one
+thing `v_runs` recorded was the assertion diff. `decide_incomplete` held the
+rate limit in `metrics`, which nothing reads. So `check_job_failures` fired,
+and the SRE run it dispatched was pointed at a working test with the quota
+nowhere on screen. The cause now leads the `SystemExit`, and `error` is
+truncated from the front, so it survives. **This is load-bearing:**
+`agents/budget.py :: recent_rate_limit` greps `runs.error` for `rate limited`
+and holds the other agents off for `RATE_LIMIT_QUIET_MIN`, so overwriting that
+word left the agent that spends the most model time the one agent whose
+throttling the back-off could not see.
+
 Metrics were chosen for what fails silently:
 
 | job | metric | why |
