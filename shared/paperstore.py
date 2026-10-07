@@ -98,6 +98,52 @@ db.register(_SCHEMA)
 db.ensure_column("paper_entries", "trigger", "TEXT DEFAULT 'push'")
 
 
+def _with_game_date(leg: dict, slate_date: str) -> dict:
+    """Stamp the leg with the DATE ITS GAME IS PLAYED, resolved from the board.
+
+    THE BUG THIS CLOSES, and it is the single largest reason the paper archive
+    is unreadable. Settlement looked outcomes up by the SLATE date -- the day
+    the entry was recorded -- but the board carries future-week postings, so a
+    Saturday entry routinely contains a Sunday NFL leg. Measured 2026-10-06:
+    Sam LaPorta's 8 receptions sat in `graded_legs` dated 2026-10-05 against an
+    entry recorded on the 3rd, and the lookup only ever asked about the 3rd. The
+    outcome was there the whole time. 105 legs across 132 ungradeable entries
+    are in that state.
+
+    It cannot be fixed from the stored leg, because `parse_legs` reads the PUSH
+    TEXT and the push carries no per-leg date -- only "locks in 94m" per entry.
+    So it is resolved HERE, at record time, while `board` still holds the row:
+    the batch prunes the board every run, which is also why the legs already
+    recorded can never be repaired exactly.
+
+    Falls back to the slate date, which is what every pre-2026-10-06 row
+    effectively has and what a leg off a board row we cannot find still gets.
+    Correct for same-day slates, which is most of MLB and all of WNBA.
+    """
+    # A CALLER THAT ALREADY KNOWS WINS. The Elixir recommender carries
+    # start_time on every leg and has no need of this lookup, and a re-record of
+    # an entry whose board rows are long pruned must not have its date rewritten
+    # to the slate's. Only legs that arrive without one are resolved here.
+    if leg.get("game_date"):
+        return dict(leg)
+
+    player = leg.get("player")
+    stat = (leg.get("stat") or "").strip()
+    if not player or not stat:
+        return dict(leg, game_date=slate_date)
+
+    try:
+        row = db.connect().execute(
+            "SELECT date(start_time) d FROM board "
+            "WHERE lower(player) = lower(?) AND lower(stat) = lower(?) "
+            "AND start_time IS NOT NULL ORDER BY start_time LIMIT 1",
+            (player, stat)).fetchone()
+    except Exception:                               # noqa: BLE001
+        row = None
+
+    return dict(leg, game_date=(row["d"] if row and row["d"] else slate_date))
+
+
 def record(slate_date: str, source: str, plays: list[dict],
            stake: float = 1.0, trigger: str = "push") -> int:
     """Write what would have been placed. Returns rows actually inserted.
@@ -114,6 +160,7 @@ def record(slate_date: str, source: str, plays: list[dict],
         legs = p.get("legs") or []
         if not legs:
             continue
+        legs = [_with_game_date(leg, slate_date) for leg in legs]
         rows.append((
             time.time(), slate_date, source, p.get("section"),
             p.get("confidence"), len(legs), p.get("breakeven"),
@@ -164,7 +211,31 @@ def pending(slate_date: str | None = None,
     return [dict(r) for r in db.connect().execute(sql, args)]
 
 
-def settle(entry: dict, outcomes: dict) -> dict:
+def _leg_value(leg: dict, outcomes: dict, by_date: dict | None) -> float | None:
+    """This leg's actual value: by its OWN game date first, then the slate's.
+
+    The date-keyed lookup is preferred because it is the exact one -- the leg
+    says which day it is played and the index says what happened that day. The
+    slate-keyed fallback carries every entry recorded before game_date was
+    stamped (pre-2026-10-06), where the slate date is all there is.
+
+    No window search, deliberately. 105 legs in the existing archive would
+    resolve from a forward scan, but 76 others match two to four dates apiece --
+    MLB regulars, who play almost daily -- and there is nothing in a stored leg
+    to tell those apart. Grading one against the wrong box score would put a
+    wrong number into the one record whose value is that it was fixed before the
+    outcome. Those entries stay ungradeable, which is the honest answer.
+    """
+    if by_date:
+        d = leg.get("game_date")
+        if d:
+            value = by_date.get((*_leg_key(leg), d))
+            if value is not None:
+                return value
+    return outcomes.get(_leg_key(leg))
+
+
+def settle(entry: dict, outcomes: dict, by_date: dict | None = None) -> dict:
     """Grade one entry. `outcomes` maps (key, stat) -> the player's ACTUAL VALUE.
 
     KEYED ON PLAYER AND STAT, NOT ON THE LINE, and that is what makes a promo
@@ -206,7 +277,7 @@ def settle(entry: dict, outcomes: dict) -> dict:
     legs = json.loads(entry["legs_json"])
     graded, pushed, missed = 0, 0, 0
     for leg in legs:
-        value = outcomes.get(_leg_key(leg))
+        value = _leg_value(leg, outcomes, by_date)
         if value is None:
             continue
         graded += 1
@@ -291,6 +362,48 @@ def outcome_index(slate_date: str) -> dict:
     return idx
 
 
+def _leg_dates(entries: list[dict], slate_date: str) -> set[str]:
+    """Every game_date the given entries' legs carry, plus the slate itself."""
+    dates = {slate_date}
+    for e in entries:
+        try:
+            for leg in json.loads(e["legs_json"]):
+                d = leg.get("game_date")
+                if d:
+                    dates.add(d)
+        except Exception:                           # noqa: BLE001
+            continue
+    return dates
+
+
+def outcome_index_by_date(dates) -> dict:
+    """(key, stat, game_date) -> the player's ACTUAL VALUE.
+
+    The date is part of the key ON PURPOSE. Merging several days into a plain
+    (key, stat) index would be wrong in exactly the case this exists for: an MLB
+    player appears on nearly every date in any window, so a merged index would
+    grade one day's leg against another day's box score. Keeping the date in the
+    key means a leg is graded by the game it was actually placed on, or not at
+    all.
+    """
+    from shared.names import name_key
+
+    dates = sorted({d for d in dates if d})
+    if not dates:
+        return {}
+
+    placeholders = ",".join("?" for _ in dates)
+    idx = {}
+    for r in db.connect().execute(
+            "SELECT player, stat, game_date, MAX(value) AS value "
+            f"FROM graded_legs WHERE game_date IN ({placeholders}) "
+            "GROUP BY player, stat, game_date", dates):
+        if r["value"] is not None:
+            idx[(name_key(r["player"] or ""), (r["stat"] or "").lower(),
+                 r["game_date"])] = float(r["value"])
+    return idx
+
+
 def apply_settlement(entry_id: int, result: dict) -> None:
     con = db.connect()
     with db.write_lock:
@@ -314,11 +427,17 @@ def settle_slate(slate_date: str) -> dict:
     if not rows:
         return {"slate": slate_date, "settled": 0}
     idx = outcome_index(slate_date)
+    # THE DATES THE LEGS THEMSELVES NAME, which are not always the slate's. See
+    # _with_game_date: the board carries future-week postings, so a Saturday
+    # entry regularly holds a Sunday NFL leg whose outcome is filed under the
+    # Sunday. Looking only at the slate left those permanently ungradeable with
+    # the answer sitting in the archive.
+    by_date = outcome_index_by_date(_leg_dates(rows, slate_date))
     tally: dict = {"slate": slate_date, "settled": 0, "won": 0, "lost": 0,
                    "void": 0, "ungradeable": 0, "resolved": 0, "retried": 0}
     for e in rows:
         was = e.get("status")
-        r = settle(e, idx)
+        r = settle(e, idx, by_date)
         apply_settlement(e["entry_id"], r)
         tally["settled"] += 1
         tally[r["status"]] += 1

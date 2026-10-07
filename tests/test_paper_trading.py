@@ -30,12 +30,18 @@ import json
 import pytest
 
 from shared import paperstore
+from shared.names import name_key
 
 
 @pytest.fixture(autouse=True)
 def schema():
-    """The import registers the table; the suite's isolated_db does the rest."""
-    from shared import db, outcomestore  # noqa: F401
+    """The imports register the tables; the suite's isolated_db does the rest.
+
+    boardstore too: paperstore._with_game_date reads `board` to stamp each leg
+    with the date its game is played, and without the table registered that
+    lookup silently takes its fallback in every test here.
+    """
+    from shared import boardstore, db, outcomestore  # noqa: F401
 
     db.connect()
 
@@ -527,3 +533,143 @@ def test_settle_slate_reports_what_the_retry_resolved():
 
     assert t["retried"] >= 1, "the retry was not counted"
     assert t["resolved"] >= 1, "a now-gradeable entry was not resolved"
+
+
+# ------------------------------- the leg's own game date, not the slate's
+
+class TestALegIsGradedByItsOwnGameDate:
+    """THE LARGEST REASON THE PAPER ARCHIVE WAS UNREADABLE.
+
+    Settlement looked outcomes up by the SLATE date -- the day the entry was
+    recorded -- but the board carries future-week postings, so a Saturday entry
+    routinely holds a Sunday NFL leg. Measured 2026-10-06: Sam LaPorta's 8
+    receptions sat in graded_legs dated 2026-10-05 against an entry recorded on
+    the 3rd, and the lookup only ever asked about the 3rd. 132 of 177 entries
+    were ungradeable, 105 of their legs in exactly this state with the outcome
+    already in the archive.
+    """
+
+    def _graded(self, player, stat, game_date, value):
+        """One graded_legs row. The NOT NULL columns are filled with stand-ins:
+        this test is about which DATE the lookup asks for, and the identity
+        columns play no part in it."""
+        from shared import db
+        with db.write_lock:
+            db.connect().execute(
+                "INSERT OR REPLACE INTO graded_legs"
+                "(projection_id, game_id, player_id, stat_key, player, stat, "
+                " game_date, value, line, over_hit, is_push, board_seen_ts, "
+                " graded_ts) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (f"{player}-{stat}-{game_date}", f"g-{game_date}",
+                 f"p-{player}", stat.lower(), player, stat, game_date,
+                 value, 0.5, 1, 0, 0.0, 0.0))
+            db.connect().commit()
+
+    def test_a_leg_played_after_the_slate_is_still_graded(self):
+        from shared import db
+
+        self._graded("Sunday Receiver", "Receptions", "2026-10-05", 8.0)
+        paperstore.record("2026-10-03", "batch", [{
+            "section": "edge", "ev": 0.1, "breakeven": 3.0,
+            "legs": [{"player": "Sunday Receiver", "key": name_key("Sunday Receiver"),
+                      "stat": "receptions", "line": 4.5, "side": "Over",
+                      "game_date": "2026-10-05"}]}])
+        entry_id = db.connect().execute(
+            "SELECT entry_id FROM paper_entries ORDER BY entry_id DESC LIMIT 1"
+        ).fetchone()[0]
+
+        paperstore.settle_slate("2026-10-03")
+
+        st = db.connect().execute(
+            "SELECT status FROM paper_entries WHERE entry_id=?", (entry_id,)
+        ).fetchone()[0]
+        assert st == "won", \
+            "a leg whose game fell after the slate was not graded"
+
+    def test_the_slate_date_still_works_for_a_leg_without_one(self):
+        """Every entry recorded before game_date was stamped has only the slate,
+        and those must keep settling exactly as they did."""
+        from shared import db
+
+        self._graded("Sameday Hitter", "Hits", "2026-10-03", 2.0)
+        paperstore.record("2026-10-03", "batch", [{
+            "section": "edge", "ev": 0.1, "breakeven": 3.0,
+            "legs": [{"player": "Sameday Hitter", "key": name_key("Sameday Hitter"),
+                      "stat": "hits", "line": 0.5, "side": "Over"}]}])
+        entry_id = db.connect().execute(
+            "SELECT entry_id FROM paper_entries ORDER BY entry_id DESC LIMIT 1"
+        ).fetchone()[0]
+
+        paperstore.settle_slate("2026-10-03")
+
+        st = db.connect().execute(
+            "SELECT status FROM paper_entries WHERE entry_id=?", (entry_id,)
+        ).fetchone()[0]
+        assert st == "won"
+
+    def test_the_wrong_days_box_score_is_never_used(self):
+        """THE FAILURE A WINDOW SEARCH WOULD HAVE CAUSED. An MLB regular appears
+        on nearly every date, so scanning forward for any match would grade a
+        leg against another day's game. The date is part of the index key
+        precisely so that cannot happen: a leg naming a day with no outcome
+        stays ungradeable rather than borrowing a neighbour's."""
+        from shared import db
+
+        self._graded("Daily Regular", "Hits", "2026-10-04", 3.0)
+        paperstore.record("2026-10-03", "batch", [{
+            "section": "edge", "ev": 0.1, "breakeven": 3.0,
+            "legs": [{"player": "Daily Regular", "key": name_key("Daily Regular"),
+                      "stat": "hits", "line": 0.5, "side": "Over",
+                      "game_date": "2026-10-03"}]}])
+        entry_id = db.connect().execute(
+            "SELECT entry_id FROM paper_entries ORDER BY entry_id DESC LIMIT 1"
+        ).fetchone()[0]
+
+        paperstore.settle_slate("2026-10-03")
+
+        st = db.connect().execute(
+            "SELECT status FROM paper_entries WHERE entry_id=?", (entry_id,)
+        ).fetchone()[0]
+        assert st == "ungradeable", \
+            "a leg was graded against a different day's box score"
+
+    def test_the_index_keeps_the_date_in_its_key(self):
+        """Merging days into a plain (player, stat) index is the bug above,
+        waiting to be reintroduced by anyone who finds the three-tuple awkward."""
+        self._graded("Twoday Player", "Hits", "2026-10-03", 1.0)
+        self._graded("Twoday Player", "Hits", "2026-10-04", 4.0)
+
+        idx = paperstore.outcome_index_by_date({"2026-10-03", "2026-10-04"})
+
+        assert idx[(name_key("Twoday Player"), "hits", "2026-10-03")] == 1.0
+        assert idx[(name_key("Twoday Player"), "hits", "2026-10-04")] == 4.0
+
+    def test_recording_stamps_the_game_date_from_the_board(self):
+        """parse_legs reads the PUSH TEXT, which carries no per-leg date. The
+        board still holds the row at record time, which is the only moment the
+        date can be recovered -- the batch prunes the board every run."""
+        import json
+
+        from shared import db
+
+        with db.write_lock:
+            db.connect().execute(
+                "INSERT OR REPLACE INTO board"
+                "(projection_id, player, stat, line, start_time, league) "
+                "VALUES(?,?,?,?,?,?)",
+                ("pd-1", "Boarded Player", "Receptions", 4.5,
+                 "2026-10-05T17:00:00Z", "NFL"))
+            db.connect().commit()
+
+        paperstore.record("2026-10-03", "batch", [{
+            "section": "edge", "ev": 0.1, "breakeven": 3.0,
+            "legs": [{"player": "Boarded Player", "key": name_key("Boarded Player"),
+                      "stat": "Receptions", "line": 4.5, "side": "Over"}]}])
+
+        legs = json.loads(db.connect().execute(
+            "SELECT legs_json FROM paper_entries ORDER BY entry_id DESC LIMIT 1"
+        ).fetchone()[0])
+
+        assert legs[0]["game_date"] == "2026-10-05", \
+            "the game date was not resolved from the board"
