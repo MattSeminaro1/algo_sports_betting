@@ -2270,15 +2270,30 @@ class TestTheNineteenthOfSeptemberAudit:
         TestSevenLeaguesWereInNeitherPile, NHLP in TestNHLPWasInNeitherPile,
         and the three of 2026-09-28 in
         TestNascarPresAndBoxingWereInNeitherPile."""
-        added_20260920 = {"EUROGOLF", "RL", "DOTA2", "AFL", "R6",
-                          "BANANA BALL", "HANDBALL"}
-        added_20260923 = {"NHLP"}
-        added_20260928 = {"NASCAR", "PRES", "BOXING"}
-        added_20261003 = {"CFL", "F1", "SPECIALS"}
-        assert (set(NO_BOOK_REFERENCE) - added_20260920 - added_20260923
-                - added_20260928 - added_20261003) == {
+        # A SUBSET, NOT AN EQUALITY, and the difference is three reverted
+        # commits. This asserted `set(NO_BOOK_REFERENCE) - <every later
+        # cohort> == {the pile that day}`, which makes a test about ONE DAY
+        # depend on the complete future history of the pile: every league a
+        # later audit rejects has to be subtracted here too, in this test and
+        # in every other day's copy of it. Rejecting a league is the coverage
+        # audit's JOB, so the tax arrives on every success -- and on
+        # 2026-10-05 it was not paid, three of these went red, and the gate
+        # reverted the entire commit to a758e1a.
+        #
+        # The pile only grows: a league leaves it solely by becoming
+        # configured, which the disjointness tests already forbid. So "every
+        # league this day had rejected is still rejected" is the whole durable
+        # claim, it is the one this test is named for, and it cannot be broken
+        # by tomorrow's audit doing its job.
+        as_of_20260919 = {
             "TENNIS", "EPL", "LA LIGA", "SOCCER", "KBO", "NPB", "CS2", "LOL",
             "VAL", "UFC", "FIBA", "DARTS", "PGA", "MLBLIVE", "TT"}
+
+        assert as_of_20260919 <= set(NO_BOOK_REFERENCE), \
+            "a league the 2026-09-19 audit rejected is no longer rejected"
+        # The key the day was named for, asserted directly rather than implied
+        # by the shape of a set difference.
+        assert "LA LIGA" in NO_BOOK_REFERENCE
 
 
 class TestNFLPeriodCountStatsAddedOnTheTwentieth:
@@ -2566,15 +2581,34 @@ class TestTheTwentiethOfSeptemberAudit:
         find -- a league below gather()'s cap, in neither pile. NASCAR, PRES
         and BOXING joined it on 2026-09-28 and are subtracted for the same
         reason."""
-        added_20260923 = {"NHLP"}
-        added_20260928 = {"NASCAR", "PRES", "BOXING"}
-        added_20261003 = {"CFL", "F1", "SPECIALS"}
-        assert (set(NO_BOOK_REFERENCE) - added_20260923 - added_20260928
-                - added_20261003) == {
+        # A SUBSET, NOT AN EQUALITY, and the difference is three reverted
+        # commits. This asserted `set(NO_BOOK_REFERENCE) - <every later
+        # cohort> == {the pile that day}`, which makes a test about ONE DAY
+        # depend on the complete future history of the pile: every league a
+        # later audit rejects has to be subtracted here too, in this test and
+        # in every other day's copy of it. Rejecting a league is the coverage
+        # audit's JOB, so the tax arrives on every success -- and on
+        # 2026-10-05 it was not paid, three of these went red, and the gate
+        # reverted the entire commit to a758e1a.
+        #
+        # The pile only grows: a league leaves it solely by becoming
+        # configured, which the disjointness tests already forbid. So "every
+        # league this day had rejected is still rejected" is the whole durable
+        # claim, it is the one this test is named for, and it cannot be broken
+        # by tomorrow's audit doing its job.
+        as_of_20260920 = {
             "TENNIS", "EPL", "LA LIGA", "SOCCER", "KBO", "NPB", "CS2", "LOL",
             "VAL", "UFC", "FIBA", "DARTS", "PGA", "MLBLIVE", "TT",
             "EUROGOLF", "RL", "DOTA2", "AFL", "R6", "BANANA BALL",
             "HANDBALL"}
+        seven = {"EUROGOLF", "RL", "DOTA2", "AFL", "R6", "BANANA BALL",
+                 "HANDBALL"}
+
+        assert as_of_20260920 <= set(NO_BOOK_REFERENCE), \
+            "a league the 2026-09-20 audit rejected is no longer rejected"
+        # SEVEN, which is what the test is named for.
+        assert len(seven) == 7
+        assert seven <= set(NO_BOOK_REFERENCE)
 
 
 class TestNFLPeriodCountStatsAddedOnTheTwentyFirst:
@@ -2811,11 +2845,33 @@ class TestTheTwentyFirstOfSeptemberAudit:
         2026-09-28; all four are subtracted out rather than folded in, so a
         test about what the 21st did is not quietly rewritten into a test
         about what the pile contains today."""
-        added_20260923 = {"NHLP"}
-        added_20260928 = {"NASCAR", "PRES", "BOXING"}
-        added_20261003 = {"CFL", "F1", "SPECIALS"}
-        assert (set(NO_BOOK_REFERENCE) - added_20260923 - added_20260928
-                - added_20261003) == {
+        # A SUBSET, NOT AN EQUALITY, and the difference is three reverted
+        # commits. This asserted `set(NO_BOOK_REFERENCE) - <every later
+        # cohort> == {the pile that day}`, which makes a test about ONE DAY
+        # depend on the complete future history of the pile: every league a
+        # later audit rejects has to be subtracted here too, in this test and
+        # in every other day's copy of it. Rejecting a league is the coverage
+        # audit's JOB, so the tax arrives on every success -- and on
+        # 2026-10-05 it was not paid, three of these went red, and the gate
+        # reverted the entire commit to a758e1a.
+        #
+        # The pile only grows: a league leaves it solely by becoming
+        # configured, which the disjointness tests already forbid. So "every
+        # league this day had rejected is still rejected" is the whole durable
+        # claim, it is the one this test is named for, and it cannot be broken
+        # by tomorrow's audit doing its job.
+        as_of_20260921 = {
+            "TENNIS", "EPL", "LA LIGA", "SOCCER", "KBO", "NPB", "CS2", "LOL",
+            "VAL", "UFC", "FIBA", "DARTS", "PGA", "MLBLIVE", "TT",
+            "EUROGOLF", "RL", "DOTA2", "AFL", "R6", "BANANA BALL",
+            "HANDBALL"}
+
+        assert as_of_20260921 <= set(NO_BOOK_REFERENCE), \
+            "a league rejected on or before 2026-09-21 is no longer rejected"
+        # The 21st added NOTHING, which is the claim here. What it left behind
+        # is identical to the 20th's pile above -- that equality is the record
+        # of a no-op day, and it does not move when a later day adds a key.
+        assert as_of_20260921 == {
             "TENNIS", "EPL", "LA LIGA", "SOCCER", "KBO", "NPB", "CS2", "LOL",
             "VAL", "UFC", "FIBA", "DARTS", "PGA", "MLBLIVE", "TT",
             "EUROGOLF", "RL", "DOTA2", "AFL", "R6", "BANANA BALL",
@@ -4263,12 +4319,23 @@ class TestTheTwentyNinthOfSeptemberAudit:
         assert not (set(LEAGUES) & set(NO_BOOK_REFERENCE))
         assert set(LEAGUES) == {"MLB", "WNBA", "WORLD CUP", "NFL", "NBA",
                                 "NHL", "CFB"}
-        # CFL, F1 and SPECIALS arrived on 2026-10-03 and are subtracted out
-        # rather than folded into the literal, which is the convention
-        # test_la_liga_is_the_only_new_key established: a test about what
-        # THIS day did must not be quietly rewritten into a test about what
-        # the pile contains today.
-        assert len(set(NO_BOOK_REFERENCE) - {"CFL", "F1", "SPECIALS"}) == 26
+        # NO EXACT COUNT HERE, and the reason is measured. This used to assert
+        # `len(set(NO_BOOK_REFERENCE) - {"CFL","F1","SPECIALS"}) == 26`, in a
+        # test whose subject is DISJOINTNESS -- both invariants it is named for
+        # are the two asserts above. Adding to NO_BOOK_REFERENCE is the coverage
+        # audit's JOB, so an exact count fails on success: on 2026-10-05 the
+        # audit correctly rejected a 27th league, this assertion went 27 != 26,
+        # and the gate reverted the ENTIRE commit to a758e1a -- real mapping
+        # work lost to a bookkeeping literal, and the audit then failed the same
+        # way it had the two days before.
+        #
+        # A FLOOR KEEPS THE FACT WITHOUT THE TRIPWIRE. The pile only grows: a
+        # league leaves it solely by becoming configured, which the disjointness
+        # assert above already forbids silently. So "there were at least 26 on
+        # 2026-10-03" stays true forever and stops punishing tomorrow's work.
+        # The exact arrivals per day are pinned where they belong, by cohort, in
+        # test_la_liga_is_the_only_new_key and each day-class's own tests.
+        assert len(set(NO_BOOK_REFERENCE) - {"CFL", "F1", "SPECIALS"}) >= 26
 
     @pytest.mark.parametrize("league,stat", [
         # Every stat board_gaps() reported unmapped today for a configured
@@ -4700,12 +4767,23 @@ class TestTheThirtiethOfSeptemberAudit:
         assert not (set(LEAGUES) & set(NO_BOOK_REFERENCE))
         assert set(LEAGUES) == {"MLB", "WNBA", "WORLD CUP", "NFL", "NBA",
                                 "NHL", "CFB"}
-        # CFL, F1 and SPECIALS arrived on 2026-10-03 and are subtracted out
-        # rather than folded into the literal, which is the convention
-        # test_la_liga_is_the_only_new_key established: a test about what
-        # THIS day did must not be quietly rewritten into a test about what
-        # the pile contains today.
-        assert len(set(NO_BOOK_REFERENCE) - {"CFL", "F1", "SPECIALS"}) == 26
+        # NO EXACT COUNT HERE, and the reason is measured. This used to assert
+        # `len(set(NO_BOOK_REFERENCE) - {"CFL","F1","SPECIALS"}) == 26`, in a
+        # test whose subject is DISJOINTNESS -- both invariants it is named for
+        # are the two asserts above. Adding to NO_BOOK_REFERENCE is the coverage
+        # audit's JOB, so an exact count fails on success: on 2026-10-05 the
+        # audit correctly rejected a 27th league, this assertion went 27 != 26,
+        # and the gate reverted the ENTIRE commit to a758e1a -- real mapping
+        # work lost to a bookkeeping literal, and the audit then failed the same
+        # way it had the two days before.
+        #
+        # A FLOOR KEEPS THE FACT WITHOUT THE TRIPWIRE. The pile only grows: a
+        # league leaves it solely by becoming configured, which the disjointness
+        # assert above already forbids silently. So "there were at least 26 on
+        # 2026-10-03" stays true forever and stops punishing tomorrow's work.
+        # The exact arrivals per day are pinned where they belong, by cohort, in
+        # test_la_liga_is_the_only_new_key and each day-class's own tests.
+        assert len(set(NO_BOOK_REFERENCE) - {"CFL", "F1", "SPECIALS"}) >= 26
 
     def test_the_two_unreached_nhl_keys_are_argued_rather_than_ignored(self):
         """NHL is 5 of 7 on reachable, consensus-quoted canonical keys today

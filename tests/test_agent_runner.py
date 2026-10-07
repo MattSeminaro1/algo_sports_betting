@@ -354,3 +354,69 @@ class _Rec:
 
     def decline(self, why):
         self.declined = why
+
+
+class TestTheWriteTimeoutClearsTheObservedRuntime:
+    """25 minutes killed work that was finished.
+
+    Measured over every recorded run to 2026-10-06: sre's slowest SUCCESSFUL
+    run was 1290s and one run was killed at 1503s, against a 1500s ceiling --
+    14% of headroom on a job whose runtime is decided by how much an LLM reads.
+    streaming peaked at 979s and writer at 1093s.
+
+    run/coverage_audit.py, the other caller of ask_privileged, had the identical
+    problem and moved to 45 minutes in a run whose commit was already on main
+    when the kill landed. These two have drifted apart twice before (see the
+    dropped-return-value bug fixed in both), so the value is pinned equal.
+    """
+
+    def test_it_clears_the_slowest_run_on_record(self):
+        from agents import runner
+
+        assert runner.WRITE_TIMEOUT_S > 1503, \
+            "the run killed at 1503s would still be killed"
+
+    def test_it_leaves_headroom_over_the_slowest_SUCCESSFUL_run(self):
+        from agents import runner
+
+        # 1290s is sre's slowest completed run. A ceiling merely above it would
+        # kill the next slightly slower one.
+        assert runner.WRITE_TIMEOUT_S > 1290 * 1.5
+
+    def test_it_matches_the_other_caller_of_ask_privileged(self):
+        from agents import runner
+        from run import coverage_audit
+
+        assert runner.WRITE_TIMEOUT_S == coverage_audit.DECIDE_TIMEOUT_S, \
+            "the two agent timeouts have drifted apart again"
+
+    def test_the_timeout_plus_the_test_gate_fits_the_task_limit(self):
+        from agents import runner
+
+        # _run_tests() is capped at 900s and runs AFTER the CLI call returns.
+        # Past the scheduler's 2h ExecutionTimeLimit, Windows kills the process
+        # and there is no run-log row at all.
+        assert runner.WRITE_TIMEOUT_S + 900 < 2 * 60 * 60
+
+    def test_the_constant_is_what_actually_reaches_the_cli(self, monkeypatch):
+        """The value was hardcoded as `25 * 60` inline, which is how it sat
+        unexamined while the runs crept up on it. Every test above would still
+        pass with a literal back at the call site, so this drives _run_writer
+        and reads the timeout the CLI was really handed.
+        """
+        seen = {}
+
+        monkeypatch.setattr("agents.fence.git",
+                            lambda *a, **k: type("R", (), {"stdout": ""})())
+        monkeypatch.setattr("agents.fence.changed_paths", lambda: [])
+
+        def capture(prompt, trace_name=None, timeout=None, **k):
+            seen["timeout"] = timeout
+            return True, "nothing needed doing"
+
+        monkeypatch.setattr("agents.claude_cli.ask_privileged", capture)
+        monkeypatch.setattr(runner, "WRITE_TIMEOUT_S", 1234)
+
+        runner._run_writer(_writer_agent(), _Rec())
+
+        assert seen["timeout"] == 1234,             "the call site ignores WRITE_TIMEOUT_S and carries its own literal"

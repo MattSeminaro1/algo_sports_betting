@@ -36,6 +36,31 @@ from agents.registry import HOUSE_RULES, Agent
 ROOT = Path(__file__).resolve().parent.parent
 OUT_DIR = ROOT / "data" / "agents"
 
+# How long a write-profile agent gets before the CLI call is killed.
+#
+# WAS 25 MINUTES, HARDCODED AT THE CALL SITE, AND IT KILLED FINISHED WORK.
+# Measured over every recorded run to 2026-10-06:
+#
+#     agent       runs   p50 ok   slowest ok   timeouts
+#     sre           15      723s        1290s          1  <- killed at 1503s
+#     streaming      9      782s         979s          0
+#     writer         2     1093s        1093s          0
+#
+# 1290s of successful work against a 1500s ceiling is 14% of headroom on a job
+# whose runtime is set by how much an LLM decides to read. run/coverage_audit.py
+# hit exactly this and moved to 45 minutes; the comment above DECIDE_TIMEOUT_S
+# there has the full argument, including the sharpest part of it -- a kill that
+# lands during wrap-up reports `failed` over a commit that is already on main,
+# which is the worst shape a false failure can take.
+#
+# Same value as that constant, for the same reasons and so the two cannot drift:
+# ~1.7x the observed ceiling, so a merely slow run finishes, while a genuinely
+# hung one still dies. _run_tests() adds up to 900s after this returns and the
+# scheduled tasks carry a two-hour ExecutionTimeLimit, so the pair has to stay
+# clear of that -- past it Windows kills the process with NO run-log row at all,
+# which is strictly less diagnosable than a traced timeout. Pinned by a test.
+WRITE_TIMEOUT_S = 45 * 60
+
 EXPECTED_OUTPUT = (
     "A short report. Each finding on its own line, with the numbers and the "
     "sample size (legs AND distinct games) behind it. Say plainly where the "
@@ -280,7 +305,7 @@ def _run_writer(agent: Agent, rec) -> dict:
         prompt = f"{prompt}\n\n{ctx}"
 
     ok_call, said = claude_cli.ask_privileged(
-        prompt, trace_name=agent.name, timeout=25 * 60)
+        prompt, trace_name=agent.name, timeout=WRITE_TIMEOUT_S)
     rec.update(profile="write", cost_usd=claude_cli.LAST_COST.get(agent.name))
     # ok_call WENT INTO THE RETURNED DICT AND NEVER INTO THE RUN LOG, so the
     # one surface anybody reads said the run was fine. The sre run at
