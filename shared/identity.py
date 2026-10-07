@@ -610,14 +610,23 @@ def _resolve_placeholder_sides(con, game_id: str, home_id: str,
     # is 3 hours, so link_game missed by six, and every row stayed unlinked even
     # once both teams were right.
     #
-    # Only while a side is still a slot. A game whose teams are known has a real
-    # start time, and rewriting THAT from a later sync would move the lookahead
-    # guard (`board.updated < commence_time`) underneath rows already graded
-    # against it -- turning post-game observations into predictions, which is
-    # the one error this archive exists to make impossible.
-    if iso and row["commence_time"] != iso and (
-            is_placeholder_team(row["home_team_id"])
-            or is_placeholder_team(row["away_team_id"])):
+    # GATED ON WHETHER ANYTHING HAS BEEN GRADED, not on whether a side is still
+    # a slot. The first version of this required a placeholder side, and that
+    # coupling is wrong in a way the repair exposed immediately: the teams get
+    # corrected on the first sync that sees them, so a game fixed by an earlier
+    # pass would keep its 07:33Z start FOREVER -- the one condition that would
+    # have let the time through had just been cleared by the same mechanism.
+    #
+    # What actually needs protecting is the lookahead guard
+    # (`board.updated < commence_time`). Moving a start time under rows already
+    # graded against it would turn post-game observations into predictions,
+    # which is the one error this archive exists to make impossible. So the
+    # schedule -- the authority on when a game starts -- may correct the time
+    # freely until the first leg is graded, and never afterwards. That also
+    # covers an ordinary rescheduling, which the placeholder test never did.
+    if iso and row["commence_time"] != iso and not con.execute(
+            "SELECT 1 FROM graded_legs WHERE game_id = ? LIMIT 1",
+            (game_id,)).fetchone():
         sets.append("commence_time=?")
         args.append(iso)
 

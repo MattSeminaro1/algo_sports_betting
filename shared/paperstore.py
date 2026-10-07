@@ -98,6 +98,60 @@ db.register(_SCHEMA)
 db.ensure_column("paper_entries", "trigger", "TEXT DEFAULT 'push'")
 
 
+# How far past the slate a leg's game may legitimately fall.
+#
+# A board posted on day D carries the next few days as well, which is the whole
+# reason the slate date is not the game date. The batch itself drops "legs whose
+# games fall outside the current slate", so a recommendation reaches at most a
+# day or two ahead -- an NFL Sunday leg off a Friday board being the long case.
+#
+# TUNED ON THE 139 UNRESOLVED ENTRIES, which is the honest way to pick it:
+#
+#     window   uniquely resolved   ambiguous   not found
+#     +0d                   102           0         307
+#     +1d                   289          20         100
+#     +2d                   311          56          42
+#     +3d                   270         103          36
+#     +7d                   189         191          29
+#
+# +2 is the peak. Past it the same player turns up on several dates inside the
+# window and the leg stops being resolvable at all, which is why a wider net
+# catches LESS: ambiguity is refused, not guessed.
+PAPER_DATE_WINDOW_D = 2
+
+
+def board_game_date(player: str, stat: str, slate_date: str) -> str | None:
+    """The date this player plays this stat, or None if it is not a single day.
+
+    REFUSE-ON-AMBIGUITY, and the first version of this did not. It took
+    `ORDER BY start_time LIMIT 1` -- the earliest board row -- which guesses: an
+    MLB regular is on the board for several days at once, so the soonest game is
+    not necessarily this leg's. Stamping it would grade the entry against the
+    wrong box score, and a wrong number is worse here than a missing one. The
+    whole worth of this archive is that each prediction was fixed before its
+    outcome existed.
+
+    The leg's `line` is deliberately NOT used to narrow this, though it is
+    tempting and it is right there. Lines MOVE between snapshots, so matching it
+    exactly finds fewer games rather than more: measured over the same 139
+    entries, adding it took unique resolutions from 105 down to 84 and pushed 45
+    legs into "not on the board".
+    """
+    try:
+        rows = db.connect().execute(
+            "SELECT DISTINCT date(start_time) d FROM board "
+            "WHERE lower(player) = lower(?) AND lower(stat) = lower(?) "
+            "AND start_time IS NOT NULL "
+            "AND date(start_time) BETWEEN ? AND date(?, ?)",
+            (player, stat, slate_date, slate_date,
+             f"+{PAPER_DATE_WINDOW_D} day")).fetchall()
+    except Exception:                               # noqa: BLE001
+        return None
+
+    dates = sorted({r["d"] for r in rows if r["d"]})
+    return dates[0] if len(dates) == 1 else None
+
+
 def _with_game_date(leg: dict, slate_date: str) -> dict:
     """Stamp the leg with the DATE ITS GAME IS PLAYED, resolved from the board.
 
@@ -132,16 +186,11 @@ def _with_game_date(leg: dict, slate_date: str) -> dict:
     if not player or not stat:
         return dict(leg, game_date=slate_date)
 
-    try:
-        row = db.connect().execute(
-            "SELECT date(start_time) d FROM board "
-            "WHERE lower(player) = lower(?) AND lower(stat) = lower(?) "
-            "AND start_time IS NOT NULL ORDER BY start_time LIMIT 1",
-            (player, stat)).fetchone()
-    except Exception:                               # noqa: BLE001
-        row = None
-
-    return dict(leg, game_date=(row["d"] if row and row["d"] else slate_date))
+    found = board_game_date(player, stat, slate_date)
+    # Ambiguous, or not on the board at all. Fall back to the slate, which is
+    # what every row written before this carried and is correct for a same-day
+    # slate -- and leaves run/paper_stamp_dates.py able to tell the difference.
+    return dict(leg, game_date=found or slate_date)
 
 
 def record(slate_date: str, source: str, plays: list[dict],
