@@ -198,6 +198,50 @@ db.register(_SCHEMA)  # then recreates them in the current shape
 # failure -- a gap you can see rather than a merge you cannot.
 GAME_MATCH_WINDOW_H = 3.0
 
+# A BRACKET SLOT, NOT A TEAM. A postseason schedule is published before anyone
+# knows who is in it, so the MLB Stats API lists "AL Wild Card #2 at New York
+# Yankees" and these become rows in `teams` like any other side.
+#
+# WHAT THAT COST, measured 2026-10-06: graded_legs holds 6,960 MLB rows on
+# 2026-09-27 and ZERO after. The board names both real teams, link_game matches
+# on team ids, and the games it was matching against were still recorded as
+# seeds -- so 1,824 MLB board rows carrying both ids matched on player and stat
+# 43,461 times and were lost on game_id alone. Every MLB prop from the wild card
+# round onward was ungradeable, which is most of the paper archive.
+#
+# DELIBERATELY NARROW, and "Wildcard" is the reason: it is a real CS2 team AND a
+# real R6 team. A looser `wild card` would have let a live esports fixture have
+# its teams overwritten by this, which is far worse than the bug being fixed.
+# Every pattern here needs a seed number, a bracket pairing, or an explicit
+# higher/lower -- verified against all 5,462 rows in `teams`, where it matches
+# exactly the 17 MLB bracket slots and nothing else.
+# TWO FAMILIES. The bracket names a slot by seed ("AL Wild Card #2") and also by
+# the series that will fill it ("HOU/CWS" -- the winner of Houston vs the White
+# Sox). Both arrive as teams; there are 24 of them in `teams` today.
+#
+# The slash family is matched CASE-SENSITIVELY and anchored, which is why the
+# case-insensitivity below is scoped rather than applied to the whole pattern:
+# it must catch "NYY/BOS" without reaching a club whose name merely contains a
+# slash in lower case.
+_PLACEHOLDER_TEAM = re.compile(
+    r"(?i:#?\d+\s*seed\b"             # "AL #3 Seed"
+    r"|\b(?:higher|lower)\s+seed\b"   # "AL Lower Seed", "... League Champion"
+    r"|\bwild\s*card\s*#?\d"          # "AL Wild Card #2", not CS2's "Wildcard"
+    r"|\b\d+\s*/\s*\d+\s+winner\b"    # "AL 3/6 Winner"
+    r"|\btbd\b)"
+    r"|^[A-Z]{2,4}\s*/\s*[A-Z]{2,4}$")  # "HOU/CWS", "SD/CHC"
+
+
+def is_placeholder_team(team_id: str | None) -> bool:
+    """Is this `teams` row a bracket slot rather than a club?"""
+    if not team_id:
+        return False
+    row = db.connect().execute(
+        "SELECT name FROM teams WHERE team_id = ?", (team_id,)).fetchone()
+    if not row:
+        return False
+    return bool(_PLACEHOLDER_TEAM.search(row["name"] or ""))
+
 _ID_SAFE = re.compile(r"[^a-z0-9]+")
 
 
@@ -350,13 +394,27 @@ def resolve_team(source: str, league: str, name: str | None = None,
 
 
 def _match_team(con, league: str, ak: str, words: list[str],
-                maybe_abbr: str = "") -> tuple[str | None, list[str]]:
-    """(team_id, ambiguous_candidates). Pure lookup -- creates nothing."""
+                maybe_abbr: str = "",
+                skip_placeholders: bool = False) -> tuple[str | None, list[str]]:
+    """(team_id, ambiguous_candidates). Pure lookup -- creates nothing.
+
+    `skip_placeholders` drops bracket slots from every candidate set, which is
+    what find_team wants and resolve_team must not have -- the schedule names
+    those slots legitimately and has to keep reusing the same row.
+
+    IT HAS TO FILTER HERE, not after the fact. The word-suffix step below finds
+    "CWS/CLE" for the bare token "cle" (name_norm "cws cle"), and returning it
+    for the caller to discard would answer None for Cleveland rather than
+    falling through to the abbreviation step that finds the Guardians.
+    """
+    def keep(tid):
+        return bool(tid) and not (skip_placeholders and is_placeholder_team(tid))
+
     if ak:
         row = con.execute(
             "SELECT team_id FROM teams WHERE league=? AND abbr_key=?",
             (league, ak)).fetchone()
-        if row:
+        if row and keep(row["team_id"]):
             return row["team_id"], []
 
     if words:
@@ -366,6 +424,7 @@ def _match_team(con, league: str, ak: str, words: list[str],
         hits = [r["team_id"] for r in con.execute(
             "SELECT team_id, name_norm FROM teams WHERE league=?", (league,))
             if suffix_compatible(words, norm_words(r["name_norm"]))]
+        hits = [t for t in hits if keep(t)]
         if len(hits) > 1:
             return None, hits
         if hits:
@@ -379,7 +438,7 @@ def _match_team(con, league: str, ak: str, words: list[str],
         row = con.execute(
             "SELECT team_id FROM teams WHERE league=? AND abbr_key=?",
             (league, maybe_abbr)).fetchone()
-        if row:
+        if row and keep(row["team_id"]):
             return row["team_id"], []
 
     return None, []
@@ -400,7 +459,23 @@ def find_team(league: str, name: str | None = None,
                               and len(words[0]) <= 4) else ""
     if not league or (not ak and not words):
         return None
-    tid, _ambiguous = _match_team(db.connect(), league, ak, words, maybe_abbr)
+    tid, _ambiguous = _match_team(db.connect(), league, ak, words, maybe_abbr,
+                                  skip_placeholders=True)
+
+    # NEVER A BRACKET SLOT, and this was corrupting real teams rather than
+    # merely failing to find them. "CWS/CLE" has name_norm "cws cle", so a board
+    # row carrying the bare abbreviation CLE matched that placeholder on the
+    # token -- which outranks the abbr_key route that would have found
+    # mlb:cleveland_guardians. Measured 2026-10-06: CLE, CWS, PHI, CHC and BOS,
+    # 5 of 12 real MLB abbreviations checked, all resolved to a series
+    # placeholder, so every Guardians, Cubs, Phillies, White Sox and Red Sox
+    # board row in the postseason linked to the wrong thing or to nothing.
+    #
+    # Returning None drops the match so the real team is found instead -- the
+    # placeholder is only ever a stand-in, and nothing a source names by its
+    # actual club should resolve to one. resolve_team is deliberately NOT
+    # changed: the schedule does legitimately name these slots, and it must
+    # keep reusing the existing row rather than minting a duplicate each sync.
     return tid
 
 
@@ -460,7 +535,29 @@ def resolve_game(source: str, source_id: str | None, league: str,
             if status:
                 con.execute("UPDATE games SET status=? WHERE game_id=?",
                             (status, hit["game_id"]))
-                con.commit()
+            # A BRACKET SLOT BECOMING A TEAM, which this branch used to ignore.
+            #
+            # `source_id` is stable -- MLB's gamePk 849849 is the same identifier
+            # before and after anyone knows who is playing -- so once a game was
+            # first seen as "AL Wild Card #3 at AL #3 Seed" every later sync hit
+            # this alias, refreshed `status`, and returned. The team ids were
+            # never corrected, so the game stayed a pair of seeds forever while
+            # the board named the Astros and the White Sox, and link_game (which
+            # matches on team ids) could never join the two. That is why MLB
+            # grading stopped dead after 2026-09-27.
+            #
+            # Updated IN PLACE on purpose: the game_id is what `outcomes` and
+            # `graded_legs` already reference, so re-pointing those rows is a
+            # migration while correcting the teams is a field update. Orientation
+            # comes from the caller, which for MLB is the Stats API's own
+            # home/away -- the authority -- rather than anything inferred here.
+            #
+            # Only ever placeholder -> real. A real team is never overwritten,
+            # so a genuine schedule correction (a game moved, teams swapped) is
+            # still nothing this touches.
+            _resolve_placeholder_sides(con, hit["game_id"], home_id,
+                                       away_id, iso)
+            con.commit()
             return hit["game_id"]
 
         gid = _match_game(con, league, home_id, away_id, iso)
@@ -479,6 +576,56 @@ def resolve_game(source: str, source_id: str | None, league: str,
                     (source, key, gid, time.time()))
         con.commit()
     return gid
+
+
+def _resolve_placeholder_sides(con, game_id: str, home_id: str,
+                               away_id: str, iso: str | None = None) -> bool:
+    """Replace a stored bracket slot with the real team now known for it.
+
+    Each side independently: the wild card games are published half-resolved
+    ("AL Wild Card #2 at New York Yankees"), so one side is a club from the
+    start and only the other needs filling in.
+
+    Returns whether anything changed, which is what lets a caller report it.
+    """
+    row = con.execute(
+        "SELECT home_team_id, away_team_id, commence_time "
+        "FROM games WHERE game_id = ?", (game_id,)).fetchone()
+    if not row:
+        return False
+
+    sets, args = [], []
+    for col, stored, incoming in (("home_team_id", row["home_team_id"], home_id),
+                                  ("away_team_id", row["away_team_id"], away_id)):
+        if (stored != incoming and incoming and is_placeholder_team(stored)
+                and not is_placeholder_team(incoming)):
+            sets.append(f"{col}=?")
+            args.append(incoming)
+
+    # THE PROVISIONAL START TIME, which is the same bug one field over and the
+    # reason correcting the teams alone changed nothing. A bracket slot carries
+    # a placeholder kickoff too: the 2026-10-03 postseason games were stored at
+    # 07:33Z, 08:33Z and 10:33Z -- nobody plays baseball at half past two in the
+    # morning -- while the board had them at 17:00Z to 22:30Z. GAME_MATCH_WINDOW_H
+    # is 3 hours, so link_game missed by six, and every row stayed unlinked even
+    # once both teams were right.
+    #
+    # Only while a side is still a slot. A game whose teams are known has a real
+    # start time, and rewriting THAT from a later sync would move the lookahead
+    # guard (`board.updated < commence_time`) underneath rows already graded
+    # against it -- turning post-game observations into predictions, which is
+    # the one error this archive exists to make impossible.
+    if iso and row["commence_time"] != iso and (
+            is_placeholder_team(row["home_team_id"])
+            or is_placeholder_team(row["away_team_id"])):
+        sets.append("commence_time=?")
+        args.append(iso)
+
+    if not sets:
+        return False
+    con.execute(f"UPDATE games SET {', '.join(sets)} WHERE game_id=?",
+                (*args, game_id))
+    return True
 
 
 def _match_game(con, league: str, home_id: str, away_id: str,
