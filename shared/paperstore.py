@@ -260,7 +260,75 @@ def pending(slate_date: str | None = None,
     return [dict(r) for r in db.connect().execute(sql, args)]
 
 
-def _leg_value(leg: dict, outcomes: dict, by_date: dict | None) -> float | None:
+def outcome_candidates(entries: list[dict], slate_date: str) -> dict:
+    """(key, stat) -> every actual value across the dates the leg COULD be on.
+
+    For legs whose date stayed ambiguous: the board shows the player on two or
+    three dates inside the window and nothing in the stored leg chooses between
+    them. Collecting all the values lets _leg_value ask the one question that
+    can be answered safely -- whether the verdict is the SAME whichever game it
+    was. Measured over the 38 still-ambiguous legs on 2026-10-06: 15 agree, 6
+    genuinely differ, and 17 have a candidate date with no outcome at all.
+    """
+    from shared.names import name_key
+
+    want = set()
+    for e in entries:
+        try:
+            legs = json.loads(e["legs_json"])
+        except Exception:                           # noqa: BLE001
+            continue
+        for leg in legs:
+            player, stat = leg.get("player"), leg.get("stat")
+            if player and stat:
+                want.add((player, stat))
+    if not want:
+        return {}
+
+    out: dict = {}
+    con = db.connect()
+    for player, stat in want:
+        rows = con.execute(
+            "SELECT DISTINCT g.game_date, MAX(g.value) v FROM graded_legs g "
+            "WHERE lower(g.player) = lower(?) AND lower(g.stat) = lower(?) "
+            "AND g.game_date BETWEEN ? AND date(?, ?) "
+            "AND g.value IS NOT NULL GROUP BY g.game_date",
+            (player, stat, slate_date, slate_date,
+             f"+{PAPER_DATE_WINDOW_D} day")).fetchall()
+        vals = [float(r["v"]) for r in rows if r["v"] is not None]
+        if len(vals) > 1:
+            out[(name_key(player), (stat or "").lower())] = vals
+    return out
+
+
+def _agreed_value(leg: dict, candidates: dict | None) -> float | None:
+    """A value for an ambiguous leg, but ONLY when the verdict cannot differ.
+
+    If the player's stat came out 2 on Saturday and 3 on Sunday and the leg is
+    Over 0.5, it hit either way -- the ambiguity is real and irrelevant, and
+    refusing to grade it throws away a settled result for no gain. If the leg is
+    Over 2.5, the two days disagree and it must stay ungradeable: guessing there
+    would write a wrong verdict into the one record whose whole worth is that
+    the prediction was fixed before the outcome.
+
+    Returns any one of the agreeing values. settle() uses it for nothing but
+    grade_leg, so a representative is as good as the right one BY CONSTRUCTION
+    -- they all produce the same answer, which is what was just checked.
+    """
+    from batch_pickem.pushes import outcome as grade_leg
+
+    vals = (candidates or {}).get(_leg_key(leg))
+    if not vals or len(vals) < 2:
+        return None
+
+    verdicts = {grade_leg(v, float(leg.get("line") or 0),
+                          _side(leg.get("side")), leg.get("stat") or "")
+                for v in vals}
+    return vals[0] if len(verdicts) == 1 else None
+
+
+def _leg_value(leg: dict, outcomes: dict, by_date: dict | None,
+               candidates: dict | None = None) -> float | None:
     """This leg's actual value: by its OWN game date first, then the slate's.
 
     The date-keyed lookup is preferred because it is the exact one -- the leg
@@ -281,10 +349,17 @@ def _leg_value(leg: dict, outcomes: dict, by_date: dict | None) -> float | None:
             value = by_date.get((*_leg_key(leg), d))
             if value is not None:
                 return value
-    return outcomes.get(_leg_key(leg))
+
+    exact = outcomes.get(_leg_key(leg))
+    if exact is not None:
+        return exact
+
+    # LAST, and only when the verdict cannot differ. See _agreed_value.
+    return _agreed_value(leg, candidates)
 
 
-def settle(entry: dict, outcomes: dict, by_date: dict | None = None) -> dict:
+def settle(entry: dict, outcomes: dict, by_date: dict | None = None,
+           candidates: dict | None = None) -> dict:
     """Grade one entry. `outcomes` maps (key, stat) -> the player's ACTUAL VALUE.
 
     KEYED ON PLAYER AND STAT, NOT ON THE LINE, and that is what makes a promo
@@ -326,7 +401,7 @@ def settle(entry: dict, outcomes: dict, by_date: dict | None = None) -> dict:
     legs = json.loads(entry["legs_json"])
     graded, pushed, missed = 0, 0, 0
     for leg in legs:
-        value = _leg_value(leg, outcomes, by_date)
+        value = _leg_value(leg, outcomes, by_date, candidates)
         if value is None:
             continue
         graded += 1
@@ -482,11 +557,12 @@ def settle_slate(slate_date: str) -> dict:
     # Sunday. Looking only at the slate left those permanently ungradeable with
     # the answer sitting in the archive.
     by_date = outcome_index_by_date(_leg_dates(rows, slate_date))
+    candidates = outcome_candidates(rows, slate_date)
     tally: dict = {"slate": slate_date, "settled": 0, "won": 0, "lost": 0,
                    "void": 0, "ungradeable": 0, "resolved": 0, "retried": 0}
     for e in rows:
         was = e.get("status")
-        r = settle(e, idx, by_date)
+        r = settle(e, idx, by_date, candidates)
         apply_settlement(e["entry_id"], r)
         tally["settled"] += 1
         tally[r["status"]] += 1

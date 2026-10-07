@@ -673,3 +673,62 @@ class TestALegIsGradedByItsOwnGameDate:
 
         assert legs[0]["game_date"] == "2026-10-05", \
             "the game date was not resolved from the board"
+
+
+class TestAnAmbiguousLegGradesOnlyWhenTheVerdictCannotDiffer:
+    """The last 38 legs, and the one safe question to ask about them.
+
+    Their date stayed ambiguous: the board shows the player on two or three
+    dates inside the window and nothing in the stored leg chooses between them.
+    Measured 2026-10-06: 15 of the 38 come out the same whichever game it was,
+    6 genuinely disagree, and 17 have a candidate date with no outcome at all.
+
+    If a player's stat was 2 on Saturday and 3 on Sunday and the leg is Over
+    0.5, it hit either way -- refusing there discards a settled result for
+    nothing. At Over 2.5 the two days disagree and the leg must stay
+    ungradeable, because a guess writes a wrong verdict into the one record
+    whose whole worth is that the prediction was fixed before the outcome.
+    """
+
+    def _leg(self, line, side="Over"):
+        return {"player": "Ambiguous Hitter", "key": name_key("Ambiguous Hitter"),
+                "stat": "hits", "line": line, "side": side}
+
+    def _candidates(self, *values):
+        return {(name_key("Ambiguous Hitter"), "hits"): list(values)}
+
+    def test_agreeing_dates_grade(self):
+        """2 and 3 are both over 0.5."""
+        v = paperstore._agreed_value(self._leg(0.5), self._candidates(2.0, 3.0))
+
+        assert v in (2.0, 3.0)
+
+    def test_disagreeing_dates_refuse(self):
+        """2 misses Over 2.5 and 3 hits it. Nothing in the leg says which day."""
+        assert paperstore._agreed_value(
+            self._leg(2.5), self._candidates(2.0, 3.0)) is None
+
+    def test_it_agrees_on_a_miss_too(self):
+        """Invariance cuts both ways -- 0 and 1 both miss Over 1.5, and a
+        settled LOSS is as much a result as a settled win."""
+        v = paperstore._agreed_value(self._leg(1.5), self._candidates(0.0, 1.0))
+
+        assert v in (0.0, 1.0)
+
+    def test_a_single_candidate_is_not_this_path(self):
+        """One date is not ambiguous; the exact lookup already handled it, and
+        answering here would grade a leg whose date merely went unstamped."""
+        assert paperstore._agreed_value(
+            self._leg(0.5), self._candidates(2.0)) is None
+
+    def test_no_candidates_refuses(self):
+        assert paperstore._agreed_value(self._leg(0.5), {}) is None
+        assert paperstore._agreed_value(self._leg(0.5), None) is None
+
+    def test_the_side_is_respected(self):
+        """Under 2.5 against 2 and 3 disagrees exactly where Over does."""
+        assert paperstore._agreed_value(
+            self._leg(2.5, "Under"), self._candidates(2.0, 3.0)) is None
+        v = paperstore._agreed_value(self._leg(9.5, "Under"),
+                                     self._candidates(2.0, 3.0))
+        assert v in (2.0, 3.0)
