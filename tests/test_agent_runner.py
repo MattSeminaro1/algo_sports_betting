@@ -231,15 +231,126 @@ def test_force_overrides_both(monkeypatch):
     assert budget.may_run(force=True)[0] is True
 
 
+# ------------------------------------- what the RUN LOG says about a rejection
+#
+# Every gate above has been tested since the day it was written. What each one
+# TELLS THE RUN LOG was not, and that is how eight rejected runs sat in
+# v_job_health as successes: `ok:False` reached agents/__main__.py (exit 1,
+# which Task Scheduler stored) and never reached `runs.status`.
+#
+# Each test here fails on the code as it stood on 2026-10-06.
+
+class TestARejectedRunIsNotRecordedOk:
+    """v_job_health read `sre runs=14 failures=0` for the 14 days to
+    2026-10-06 while 6 of those 14 had been rejected out of scope and a 7th
+    had refused on a dirty tree."""
+
+    def test_a_dirty_tree_is_a_decline_not_a_silent_ok(self, monkeypatch):
+        """The same guard, the same words and now the same STATUS as
+        run/coverage_audit.py's copy of it -- a758e1a's argument applied to the
+        other place that refuses to patch over somebody's uncommitted work."""
+        monkeypatch.setattr(
+            "agents.fence.git",
+            lambda *a, **k: type("R", (), {"stdout": " M x.py"})())
+
+        rec = _Rec()
+        r = runner._run_writer(_writer_agent(), rec)
+
+        assert r["ok"] is False
+        assert rec.declined and "dirty" in rec.declined
+        assert rec.failed is None, "a refusal is not a fault"
+
+    def test_an_out_of_scope_rejection_is_recorded_failed(self, monkeypatch):
+        """`failed`, not `declined`: this gate judges the agent's OWN output,
+        and the run both produced no commit and left a tree that blocks the
+        next agent run."""
+        monkeypatch.setattr("agents.fence.git",
+                            lambda *a, **k: type("R", (), {"stdout": ""})())
+        monkeypatch.setattr("agents.claude_cli.ask_privileged",
+                            lambda *a, **k: (True, "I improved the payouts"))
+        monkeypatch.setattr("agents.fence.changed_paths",
+                            lambda: ["batch_pickem/payouts.py"])
+        monkeypatch.setattr(runner, "_run_tests", lambda **k: (True, ""))
+
+        rec = _Rec()
+        r = runner._run_writer(_writer_agent(), rec)
+
+        assert r["ok"] is False
+        assert rec.failed and "outside its scope" in rec.failed
+        # WHICH path, because "went outside its scope" alone sends the reader
+        # back to the log file this table exists to save them from.
+        assert "batch_pickem/payouts.py" in rec.failed
+        assert rec.declined is None
+
+    def test_a_failing_suite_is_recorded_failed(self, monkeypatch):
+        monkeypatch.setattr("agents.fence.git",
+                            lambda *a, **k: type("R", (), {"stdout": ""})())
+        monkeypatch.setattr("agents.claude_cli.ask_privileged",
+                            lambda *a, **k: (True, "fixed it"))
+        monkeypatch.setattr("agents.fence.changed_paths",
+                            lambda: ["shared/feeds/espn.py"])
+        monkeypatch.setattr("agents.fence.park", lambda b, r, paths=None: b)
+        monkeypatch.setattr(runner, "_run_tests", lambda **k: (False, "1 failed"))
+
+        rec = _Rec()
+        r = runner._run_writer(_writer_agent(), rec)
+
+        assert r["ok"] is False
+        assert rec.failed and "test suite failed" in rec.failed
+        assert r["branch"] and r["branch"] in rec.failed, (
+            "the error must name where the attempt was parked")
+
+    def test_the_quota_that_caused_the_rejection_leads_the_error(self, monkeypatch):
+        """d565518's bug on the path d565518 did not reach.
+
+        An agent cut off mid-edit leaves a tree the gates then reject, so the
+        LAST writer of `error` is the gate and the cause is gone. That is not a
+        wording preference: agents/budget.py::recent_rate_limit greps
+        `runs.error` for "rate limited" to hold every other agent off, and
+        runlog keeps only the FIRST MAX_ERROR_CHARS -- so the cause has to lead
+        or the back-off cannot see it.
+        """
+        from shared import runlog
+
+        monkeypatch.setattr("agents.fence.git",
+                            lambda *a, **k: type("R", (), {"stdout": ""})())
+        monkeypatch.setattr(
+            "agents.claude_cli.ask_privileged",
+            lambda *a, **k: (False, "rate limited: You've hit your session "
+                                    "limit · resets 11:30am"))
+        monkeypatch.setattr("agents.fence.changed_paths",
+                            lambda: ["batch_pickem/payouts.py"])
+        monkeypatch.setattr(runner, "_run_tests", lambda **k: (True, ""))
+
+        rec = _Rec()
+        runner._run_writer(_writer_agent(), rec)
+
+        assert rec.failed.startswith("the agent did not finish")
+        assert "rate limited" in rec.failed[:runlog.MAX_ERROR_CHARS]
+        # The gate's verdict is still there -- it is the second thing, not the
+        # only thing.
+        assert "outside its scope" in rec.failed
+
+
 class _Rec:
-    """Stand-in for a runlog Run."""
+    """Stand-in for a runlog Run.
+
+    `declined` is tracked separately from `failed` so a test can assert WHICH
+    of the three outcomes a path chose. The real Run lets fail() beat
+    decline(); nothing here needs that, and collapsing them into one field
+    would make "a refusal is not a fault" unassertable.
+    """
 
     def __init__(self):
         self.metrics = {}
         self.failed = None
+        self.declined = None
 
     def update(self, **kw):
         self.metrics.update(kw)
 
     def fail(self, error):
         self.failed = error
+
+    def decline(self, why):
+        self.declined = why

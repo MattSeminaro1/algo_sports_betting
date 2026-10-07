@@ -232,6 +232,19 @@ def _run_writer(agent: Agent, rec) -> dict:
     # revert path would throw that away too.
     if fence.git("status", "--porcelain").stdout.strip():
         why = "working tree is dirty; refusing to patch on top of it"
+        # `declined`, AND IT WAS A SILENT `ok` UNTIL NOW. Same condition, same
+        # words and now the same STATUS as run/coverage_audit.py's copy of this
+        # guard, which a758e1a moved off `failed` for the same reason: a job
+        # that refused because a precondition IT DOES NOT OWN was unmet has
+        # neither failed nor done its work.
+        #
+        # `ok` is the worse of the two wrong answers, because nothing counts
+        # it. streaming run 2475 and sre run 2480 -- 2026-10-04 at 06:30 and
+        # 07:00, 1.0s and 3.2s, both refusing on the six files the WRITER's own
+        # 06:00 scope rejection had just left in the tree -- sat in
+        # v_job_health as healthy sweeps, and watchdog.check_jobs_declined,
+        # which exists for exactly this shape, had nothing to count.
+        rec.decline(why)
         rec.update(refused=why)
         return {"ok": False, "why": why}
 
@@ -280,6 +293,16 @@ def _run_writer(agent: Agent, rec) -> dict:
     # rather than be abandoned there unexamined.
     if not ok_call:
         rec.fail(said)
+    # THE CAUSE, KEPT FOR THE TWO GATE PATHS BELOW, which call fail() again and
+    # would otherwise replace it with their own verdict -- `_failure` is
+    # last-write-wins (shared/runlog.py). d565518 is the whole argument for
+    # leading with the cause: agents/budget.py::recent_rate_limit greps
+    # `runs.error` for "rate limited" to hold the other agents off, and runlog
+    # keeps only the first MAX_ERROR_CHARS, so a cause that does not lead does
+    # not survive at all. Same name and same shape as run/coverage_audit.py's
+    # `cut_off`, deliberately: this is the other caller of ask_privileged and
+    # the two have already drifted apart twice.
+    cut_off = "" if ok_call else f"the agent did not finish: {said.strip()[-200:]}"
     print(said)
 
     # THE UNION OF BOTH WAYS AN AGENT CAN CHANGE THIS REPO: files left in the
@@ -332,6 +355,38 @@ def _run_writer(agent: Agent, rec) -> dict:
         # forces a human to look rather than a cleanup that hides the question.
         rec.update(changed=len(changed), rejected="scope",
                    violations=len(violations))
+        # AND RECORDED `failed`. This returned ok:False to the caller --
+        # agents/__main__.py::cmd_run exits 1 on it and Task Scheduler stored
+        # that 1 -- while telling the run log nothing, so the one surface
+        # anybody reads said the run was fine. EIGHT runs in the 14 days to
+        # 2026-10-06 were rejected here and recorded `ok`: sre 1571, 1685,
+        # 2024, 2250, 2596, 2824 and writer 773, 2468, $47.61 of model spend
+        # between them. v_job_health reported `sre runs=14 failures=0` while 6
+        # of those 14 had produced nothing that landed. Two of them -- sre on
+        # 10-04 18:30 and 10-05 18:30 -- are two failures in three days, which
+        # is watchdog.check_job_failures' exact threshold, and it never fired.
+        #
+        # `failed`, NOT `declined`: what this gate tests is the AGENT'S OWN
+        # OUTPUT, not a precondition it does not own, which is the entire
+        # distinction Run.decline rests on. The run produced no commit and left
+        # a tree dirty enough to block every writer behind it -- it lost its
+        # work and must stay loud, the same call d565518 made for
+        # coverage_audit's test gate.
+        #
+        # 2026-10-04 IS WHAT THE SILENCE COST, end to end. The writer was
+        # rejected here at 06:00 and left six files in the tree; streaming
+        # refused at 06:30, sre at 07:00 and coverage_audit at 08:00, the last
+        # of which tripped "coverage_audit failed 2x in 3 days" and spent an
+        # unattended SRE run. At 13:39 the repo owner, with no surface saying
+        # those files were an agent's REJECTED patch, swept them into 9ab8a0e
+        # with `git add -A` and had to split them back out as 86e01c9 ("Not my
+        # work -- these were already modified on disk by the technical writer
+        # agent"). The only record that they were rejected was
+        # `metrics.rejected`, which nothing reads, and a line on stderr.
+        # a758e1a read that morning as a human's uncommitted work; it was this
+        # gate, two hours earlier, reporting success.
+        rec.fail(f"{cut_off}{'; ' if cut_off else ''}went outside its scope: "
+                 f"{'; '.join(violations)}")
         print("REJECTED (out of scope). The working tree is UNTOUCHED -- these "
               "files may not all be the agent's:", file=sys.stderr)
         for v in violations:
@@ -358,6 +413,15 @@ def _run_writer(agent: Agent, rec) -> dict:
             branch = _park(agent, "tests failed", changed)
         rec.update(changed=len(changed), rejected="tests",
                    self_committed=self_committed)
+        # `failed` for the same reason as the scope gate above, and fixed in
+        # the same change: leaving one of the three gate paths silent is the
+        # "fixing one and not the other" this file has already paid for twice
+        # (the `head` comment above, and run/coverage_audit.py's copy of this
+        # gate). No run took this path in the 14 days to 2026-10-06 -- the hole
+        # was the same hole, and waiting for a rejection to prove it is how the
+        # scope path got eight of them.
+        rec.fail(f"{cut_off}{'; ' if cut_off else ''}the test suite failed; "
+                 f"the attempt is on {branch}.\n{test_out}")
         return {"ok": False, "said": said, "why": "the test suite failed",
                 "tests": test_out, "branch": branch}
 

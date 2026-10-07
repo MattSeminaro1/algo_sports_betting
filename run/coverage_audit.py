@@ -401,6 +401,15 @@ Edit batch_pickem/league_markets.py ONLY. For each mapping you add:
    LIVE). Books quote the full game, so those are different events.
 8. If a league genuinely has nothing usable, add it to NO_BOOK_REFERENCE with
    the reason instead of forcing a mapping.
+9. EVERY NEW NO_BOOK_REFERENCE KEY ALSO NEEDS A ONE-LINE EDIT TO EACH DATED
+   TEST THAT COUNTS THAT DICT, in the same patch. Those tests read
+   `len(set(NO_BOOK_REFERENCE) - {...}) == N`: add your key to the SUBTRACTION
+   SET, never to N. A test named for a date is a test about what that day did,
+   and raising its count rewrites it into a test about what the pile holds
+   today. Grep `set(NO_BOOK_REFERENCE) - {` to find them; there are two.
+   Skipping this is how two of this job's nine runs in the fortnight to
+   2026-10-06 were reverted -- 2026-09-27 added NASCAR, F1 and BOXING and
+   tripped three of them, and 2026-10-05 added WNBA SERIES and tripped two.
 
 Add a test to tests/test_league_coverage.py for every stat you map. The full
 suite runs before anything is committed and a failure discards your work.

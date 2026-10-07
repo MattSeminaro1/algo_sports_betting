@@ -374,6 +374,21 @@ def test_both_run_paths_assemble_context():
 class _Rec:
     def __init__(self):
         self.metrics = {}
+        self.failed = None
+        self.declined = None
 
     def update(self, **kw):
         self.metrics.update(kw)
+
+
+    # fail() and decline() because _run_writer's gate paths now record their
+    # outcome in the run log, not just in the dict they return. A stand-in that
+    # is missing a method the real Run has does not fail loudly here -- it
+    # raises AttributeError from inside the code under test and reads like a
+    # bug in the gate. The canonical copy of this class is in
+    # tests/test_agent_runner.py; three files keep their own.
+    def fail(self, error):
+        self.failed = error
+
+    def decline(self, why):
+        self.declined = why

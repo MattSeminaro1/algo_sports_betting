@@ -138,6 +138,9 @@ defmodule BoardLiveWeb.AgentsPanel do
   defp state_label(%{state: :running}), do: "RUNNING"
   defp state_label(%{state: :orphaned}), do: "never finished"
   defp state_label(%{state: :failed, age_h: h}), do: "FAILED #{fmt_age(h)}"
+  # Named, not red: the run refused on purpose. Amber for the same reason
+  # :orphaned is -- something a human should look at, nothing that broke.
+  defp state_label(%{state: :declined, age_h: h}), do: "DECLINED #{fmt_age(h)}"
   defp state_label(%{age_h: h}), do: fmt_age(h)
 
   defp fmt_age(nil), do: "-"
@@ -148,6 +151,7 @@ defmodule BoardLiveWeb.AgentsPanel do
   defp state_class(:running), do: "bg-blue-100 text-blue-800"
   defp state_class(:failed), do: "bg-red-100 text-red-800"
   defp state_class(:orphaned), do: "bg-amber-100 text-amber-800"
+  defp state_class(:declined), do: "bg-amber-100 text-amber-800"
   defp state_class(:never), do: "bg-gray-100 text-gray-600"
   defp state_class(_), do: "bg-green-100 text-green-800"
 

@@ -83,24 +83,45 @@ defmodule BoardLive.Agents do
 
   defp build_row(name, last, now) do
     age_s = now - trunc(last.started_ts || now)
-    running? = is_nil(last.ended_ts) and last.status == "running"
 
     %{
       name: name,
-      # An unfinished row older than an hour is a corpse, not a live run.
-      state:
-        cond do
-          running? and age_s < 3600 -> :running
-          running? -> :orphaned
-          last.status == "failed" -> :failed
-          true -> :ok
-        end,
+      state: state_of(last, now),
       age_h: Float.round(age_s / 3600, 1),
       cost: cost_of(last.metrics),
       seconds: last.duration_s && Float.round(last.duration_s, 0),
       error: last.error,
       report: latest_report(name)
     }
+  end
+
+  @doc """
+  Which of the chip states one run row is in. PUBLIC and pure so a test can
+  reach it: `status/0` reads the real `data/board.db`, and a test must not
+  write to that to produce a row of a given status.
+
+  THREE STATUSES END A RUN -- `ok`, `failed` and `declined` -- and this
+  carried two until 2026-10-06. `declined` is a job that ran and REFUSED
+  because a precondition it does not own was unmet (see
+  shared/runlog.py::Run.decline); it fell through to `:ok`, so the Agents tab
+  rendered a green chip and an age for a run that did nothing. That is the
+  reading Run.decline calls the worse of the two wrong answers, in the surface
+  a human actually looks at. coverage_audit could reach that status from
+  2026-10-04 (a758e1a) and agents/runner.py's dirty-tree guard from
+  2026-10-06, so both would have shown as success.
+  """
+  def state_of(%{status: status, started_ts: started, ended_ts: ended}, now) do
+    age_s = now - trunc(started || now)
+    running? = is_nil(ended) and status == "running"
+
+    cond do
+      # An unfinished row older than an hour is a corpse, not a live run.
+      running? and age_s < 3600 -> :running
+      running? -> :orphaned
+      status == "failed" -> :failed
+      status == "declined" -> :declined
+      true -> :ok
+    end
   end
 
   defp cost_of(nil), do: nil

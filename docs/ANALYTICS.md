@@ -159,7 +159,9 @@ database degrades this to silence rather than taking down the scrape.
 
 **There are three ways to end, not two.** `ok`, `failed`, and `declined` — the
 job ran and *refused*, because a precondition it does not own was unmet.
-`run/coverage_audit.py` will not commit over a dirty working tree; it refused
+`run/coverage_audit.py` will not commit over a dirty working tree, and
+`agents/runner.py :: _run_writer` carries the same guard for `sre`, `writer`
+and `streaming`. The audit refused
 correctly on 2026-10-02 and again on 2026-10-04, both were recorded `failed`,
 and together they tripped `watchdog.check_job_failures`
 ("coverage_audit failed 2x in 3 days") and spent an unattended SRE run looking
@@ -188,6 +190,34 @@ got "claude CLI not found" and produced a one-line report was recorded `ok` in
 appeared there, purely because the sandboxed `ask` raises where this one
 returns.
 
+**A gate rejecting an agent's patch is a failed run, and for three weeks it was
+a silent `ok`.** `_run_writer` has three exits that produce nothing: a dirty
+tree before it starts, a change outside the agent's scope, and a failing test
+suite. Each returned `ok:False` to `agents/__main__.py`, which exits 1 — Task
+Scheduler stored that 1 — and none of them told the run log anything. In the 14
+days to 2026-10-06 **eight** runs were rejected on scope and recorded `ok`
+(`sre` 1571, 1685, 2024, 2250, 2596, 2824; `writer` 773, 2468), $47.61 of model
+spend between them, while `v_job_health` read `sre runs=14 failures=0`. Two of
+those — 10-04 and 10-05, both 18:30 — are two failures in three days, exactly
+`watchdog.check_job_failures`' threshold, and nothing fired. The scope and test
+gates now record `failed`: what they judge is the agent's **own output**, and a
+run that produced no commit and left a tree dirty enough to block every writer
+behind it lost its work and must stay loud. The dirty-tree guard records
+`declined` instead, the same word and the same reasoning as the audit's copy
+of it.
+
+**2026-10-04 is what the silence cost, end to end.** The `writer` was rejected
+on scope at 06:00 and left six files in the working tree; `streaming` refused
+at 06:30, `sre` at 07:00, and `coverage_audit` at 08:00 — the last of which
+tripped "coverage_audit failed 2x in 3 days" and spent an unattended SRE run.
+At 13:39 the repo owner, with no surface anywhere saying those six files were
+an agent's *rejected* patch, swept them into `9ab8a0e` with `git add -A` and
+had to split them back out as `86e01c9` ("Not my work — these were already
+modified on disk by the technical writer agent"). Four jobs, one alert, one
+mis-scoped commit, and the run log said the writer run was fine. `a758e1a`
+read that morning as a human's uncommitted work; it was this gate, two hours
+earlier, reporting success.
+
 **The reason the agent stopped leads `error`, even when something later fails
 too.** `run/coverage_audit.py` keeps a cut-off agent's work if the tree is
 dirty and lets the test gate judge it — but an agent killed mid-edit usually
@@ -203,7 +233,10 @@ truncated from the front, so it survives. **This is load-bearing:**
 `agents/budget.py :: recent_rate_limit` greps `runs.error` for `rate limited`
 and holds the other agents off for `RATE_LIMIT_QUIET_MIN`, so overwriting that
 word left the agent that spends the most model time the one agent whose
-throttling the back-off could not see.
+throttling the back-off could not see. `_run_writer` keeps a `cut_off` of its
+own for the same reason: an agent cut off mid-edit leaves a tree its gates then
+reject, so without it the gate's verdict is the last thing written to `error`
+and the quota is gone again.
 
 Metrics were chosen for what fails silently:
 

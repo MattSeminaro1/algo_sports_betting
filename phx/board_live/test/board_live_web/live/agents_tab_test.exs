@@ -160,8 +160,25 @@ defmodule BoardLiveWeb.AgentsTabTest do
     assert length(rows) == length(BoardLive.Agents.known())
 
     for r <- rows do
-      assert r.state in [:ok, :failed, :running, :orphaned, :never]
+      assert r.state in [:ok, :failed, :running, :orphaned, :never, :declined]
     end
+  end
+
+  test "a declined run is not rendered as a success" do
+    # `declined` -- the job ran and REFUSED, because a precondition it does not
+    # own was unmet. build_row/3's cond had two terminal statuses and three
+    # exist, so this fell through to :ok: a green chip and an age, for a run
+    # that did nothing. That is the reading runlog.Run.decline calls the worse
+    # of the two wrong answers, in the surface a human actually looks at.
+    now = System.system_time(:second)
+
+    row = %{status: "declined", started_ts: now - 7200, ended_ts: now - 7190}
+
+    assert BoardLive.Agents.state_of(row, now) == :declined
+    # The other two terminal statuses still land where they did, so this is
+    # a new branch rather than a reshuffled cond.
+    assert BoardLive.Agents.state_of(%{row | status: "ok"}, now) == :ok
+    assert BoardLive.Agents.state_of(%{row | status: "failed"}, now) == :failed
   end
 
   test "a report that does not exist reads as nil rather than crashing" do
