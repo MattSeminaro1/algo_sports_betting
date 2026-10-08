@@ -32,7 +32,9 @@ defmodule BoardLive.ParlaySocketTest do
       delay_ms: 1_000,
       reconnect_pending?: false,
       silence_ref: make_ref(),
-      last_frame_at: nil
+      last_frame_at: nil,
+      snapshot_limit: ParlaySocket.snapshot_limit(),
+      snapshot_seen?: false
     }
   end
 
@@ -219,6 +221,278 @@ defmodule BoardLive.ParlaySocketTest do
       ExUnit.CaptureLog.capture_log(fun)
     after
       Logger.configure(level: prev)
+    end
+  end
+
+  # ---------------------------------------------------------------------
+  # A REJECTED UPGRADE MUST NOT BLAME THE KEY UNLESS THE STATUS DOES.
+  #
+  # 2026-10-07: ParlayAPI 500'd on and off all afternoon -- 290 rejected
+  # upgrades in board_live.log between 14:08 and 20:07, and the 17:00 batch's
+  # match step died on the same outage. Every one of those warnings carried
+  # "(401/403 means the API key itself is the problem, not the network)"
+  # because the hint was appended unconditionally, so a vendor outage was read
+  # as an expired key. The key was valid throughout.
+  #
+  # conn_pid/stream_ref are nil on both sides so the live clause matches and
+  # close_gun/1 takes its nil branch -- no running gun supervisor needed.
+  # ---------------------------------------------------------------------
+  # ---------------------------------------------------------------------
+  # THE 2026-10-07 CONNECTION LEAK.
+  #
+  # Twenty minutes after a reboot this node held 592 ESTABLISHED TLS
+  # connections to parlay-api.com on one API key, while the dashboard sat on
+  # "waiting for the first tick..." and /api/health reported all six sports
+  # `connected?: true, streaming?: true`. Three paths gave up on a connection
+  # without closing it, and the next :gun.open orphaned it with gun's own
+  # retry still driving it.
+  #
+  # THE INVARIANT IS BOTH FIELDS, and that is the point. `conn_pid == nil`
+  # alone proves nothing: the two close-frame clauses already nil'd it, which
+  # is exactly how the pid was lost before anything could close it. Only
+  # teardown/1 also clears monitor_ref, so asserting both is what proves the
+  # path went through the teardown rather than nilling fields by hand.
+  #
+  # conn_pid is a real spawned pid here, not nil -- with nil, close_gun/1
+  # takes its no-op branch and the :gun_down regression (which KEPT conn_pid)
+  # would pass against the buggy code. :gun is started under MIX_ENV=test and
+  # :gun.close/1 answers {:error, :not_found} for a pid it does not own.
+  # ---------------------------------------------------------------------
+  describe "a connection that is given up on is closed, not leaked" do
+    defp live_state do
+      %{fresh_state() | conn_pid: spawn(fn -> Process.sleep(:infinity) end)}
+    end
+
+    defp assert_torn_down({:noreply, out}) do
+      assert out.conn_pid == nil,
+             "conn_pid survived -- the next :gun.open orphans it, which is the leak"
+
+      assert out.monitor_ref == nil,
+             "monitor_ref survived -- this path did not go through teardown/1"
+
+      out
+    end
+
+    test "a close frame WITH a code" do
+      state = live_state()
+      msg = {:gun_ws, state.conn_pid, state.stream_ref, {:close, 1009, "message too big"}}
+      out = assert_torn_down(ParlaySocket.handle_info(msg, state))
+      assert out.reconnect_pending?
+    end
+
+    test "a bare close frame" do
+      state = live_state()
+      msg = {:gun_ws, state.conn_pid, state.stream_ref, :close}
+      assert_torn_down(ParlaySocket.handle_info(msg, state))
+    end
+
+    # The one that kept conn_pid outright, and the single biggest contributor:
+    # 28-32 of these a minute, every minute, each one leaking a connection.
+    test ":gun_down" do
+      state = live_state()
+      msg = {:gun_down, state.conn_pid, :http, :closed, []}
+      assert_torn_down(ParlaySocket.handle_info(msg, state))
+    end
+
+    test ":gun_down with a reconnect already scheduled still tears down" do
+      state = %{live_state() | reconnect_pending?: true}
+      msg = {:gun_down, state.conn_pid, :http, :closed, []}
+      {:noreply, out} = ParlaySocket.handle_info(msg, state)
+
+      assert out.conn_pid == nil, "a second :gun_down leaked the connection it reported"
+      assert out.monitor_ref == nil
+      # Still exactly one reconnect in flight -- not a second one.
+      assert out.reconnect_pending?
+    end
+
+    test ":gun_error" do
+      state = live_state()
+      msg = {:gun_error, state.conn_pid, state.stream_ref, :badarg}
+      assert_torn_down(ParlaySocket.handle_info(msg, state))
+    end
+
+    test "a rejected upgrade" do
+      state = live_state()
+      msg = {:gun_response, state.conn_pid, state.stream_ref, :fin, 500, []}
+      assert_torn_down(ParlaySocket.handle_info(msg, state))
+    end
+
+    test "the silence timeout" do
+      state = live_state()
+      msg = {:silence_timeout, state.silence_ref}
+      assert_torn_down(ParlaySocket.handle_info(msg, state))
+    end
+
+    test "the connection process dying" do
+      state = live_state()
+      msg = {:DOWN, state.monitor_ref, :process, state.conn_pid, :killed}
+      assert_torn_down(ParlaySocket.handle_info(msg, state))
+    end
+
+    # close_gun/1 kills the gun process, so the :DOWN for a connection we
+    # closed on purpose would arrive after monitor_ref was cleared, match no
+    # :DOWN clause, and land in the unhandled-message warning path.
+    test "the monitor is flushed, so no stale :DOWN survives the teardown" do
+      conn = spawn(fn -> Process.sleep(:infinity) end)
+      ref = Process.monitor(conn)
+      Process.exit(conn, :kill)
+      # The :DOWN is queued before the handler runs -- that is the case.
+      state = %{fresh_state() | conn_pid: conn, monitor_ref: ref}
+
+      {:noreply, _} = ParlaySocket.handle_info({:gun_down, conn, :http, :closed, []}, state)
+
+      refute_received {:DOWN, ^ref, :process, _, _}
+    end
+
+    # gun's default is 5 internal retries, which gives an abandoned
+    # connection a reconnect policy of its own -- invisible to this process,
+    # since its :gun_up no longer matches conn_pid, but still holding a
+    # connection open against the key's cap.
+    test ":gun.open asks for no retries of its own" do
+      assert ParlaySocket.gun_open_opts()[:retry] == 0
+      assert ParlaySocket.gun_open_opts()[:transport] == :tls
+    end
+  end
+
+  # ---------------------------------------------------------------------
+  # THE 2026-10-07 SNAPSHOT THAT KILLED ITS OWN CONNECTION.
+  #
+  # With the connection leak fixed and exactly six connections open, four of
+  # six sports still sat in a 50-drops-per-minute loop for eight minutes.
+  # Every cycle: upgrade succeeds, the server acknowledges the subscription
+  # at limit=1000 in the SAME millisecond, then the link dies 1.5s later with
+  # no `initial_state` ever delivered. mlb, nfl, ncaaf and nhl took 94-128 of
+  # those greetings and not one snapshot; wnba (533 rows) and nba (0 rows)
+  # got theirs immediately and then held one connection with zero drops.
+  #
+  # So the signal is not "did it drop" -- everything drops -- it is "did the
+  # server talk to us and then drop without the snapshot".
+  # ---------------------------------------------------------------------
+  describe "the snapshot limit steps down when a snapshot never arrives" do
+    # session_frames > 0 is the "the server greeted us" part: the `connected`
+    # frame counts, so a session that got that far and no further is the case.
+    defp greeted_state(limit) do
+      %{live_state() | snapshot_limit: limit, snapshot_seen?: false, session_frames: 1}
+    end
+
+    test "a greeted session with no snapshot halves the limit" do
+      # One state, not two calls -- a second greeted_state/1 spawns a
+      # different conn_pid and the message then matches no clause at all.
+      state = greeted_state(1000)
+      {:noreply, out} = ParlaySocket.handle_info(drop_msg(state), state)
+      assert out.snapshot_limit == 500
+    end
+
+    test "it keeps halving down to the floor and then stops" do
+      assert step(1000) == 500
+      assert step(500) == 250
+      assert step(250) == 125
+      assert step(125) == 125, "stepped below the floor"
+      assert step(125) == ParlaySocket.min_snapshot_limit()
+    end
+
+    # The whole point of the discriminator: an ordinary mid-stream drop on a
+    # sport whose snapshot DID arrive must not cut that sport's coverage.
+    test "a drop AFTER the snapshot landed leaves the limit alone" do
+      state = %{greeted_state(1000) | snapshot_seen?: true}
+      {:noreply, out} = ParlaySocket.handle_info(drop_msg(state), state)
+      assert out.snapshot_limit == 1000
+    end
+
+    # No frames at all means we never heard from the server, which is not
+    # evidence about size -- it is a dead link, and shrinking the ask would
+    # silently cut coverage every time the network blipped.
+    test "a drop with no frames received leaves the limit alone" do
+      state = %{greeted_state(1000) | session_frames: 0}
+      {:noreply, out} = ParlaySocket.handle_info(drop_msg(state), state)
+      assert out.snapshot_limit == 1000
+    end
+
+    test "the step-down is logged as the coverage cut it is" do
+      import ExUnit.CaptureLog
+
+      state = greeted_state(1000)
+      log = capture_log(fn -> ParlaySocket.handle_info(drop_msg(state), state) end)
+
+      assert log =~ "without sending a snapshot at limit=1000"
+      assert log =~ "retrying at 500"
+      assert log =~ "fewer props known"
+    end
+
+    # An initial_state frame is what clears the flag, so the NEXT drop on that
+    # connection is treated as an ordinary one.
+    test "receiving a snapshot marks the session" do
+      state = %{live_state() | stream_ref: nil}
+
+      msg = {:gun_ws, state.conn_pid, nil, {:text, JSON.encode!(%{
+        "type" => "initial_state", "count" => 1,
+        "snapshot_complete" => true, "data" => [%{"player" => "X"}]
+      })}}
+
+      {:noreply, out} = ParlaySocket.handle_info(msg, state)
+      assert out.snapshot_seen?
+    end
+
+    test "each new upgrade starts a session with no snapshot yet" do
+      state = %{live_state() | snapshot_seen?: true}
+      msg = {:gun_upgrade, state.conn_pid, state.stream_ref, ["websocket"], []}
+
+      {:noreply, out} = ParlaySocket.handle_info(msg, state)
+
+      refute out.snapshot_seen?,
+             "a stale flag from the previous session hides the next failure"
+    end
+
+    defp drop_msg(state), do: {:gun_down, state.conn_pid, :http, :closed, []}
+
+    defp step(limit) do
+      state = greeted_state(limit)
+      {:noreply, out} = ParlaySocket.handle_info(drop_msg(state), state)
+      out.snapshot_limit
+    end
+  end
+
+  defp reject_log(status) do
+    import ExUnit.CaptureLog
+
+    state = %{fresh_state() | conn_pid: nil, stream_ref: nil}
+    msg = {:gun_response, nil, nil, :fin, status, []}
+    capture_log(fn -> ParlaySocket.handle_info(msg, state) end)
+  end
+
+  describe "a rejected upgrade's log line" do
+    test "a 500 does NOT blame the API key" do
+      log = reject_log(500)
+
+      assert log =~ "upgrade rejected with HTTP 500"
+      assert log =~ "NOT an auth failure"
+      refute log =~ "the API key itself is the problem",
+             "a vendor 500 was reported as a key failure -- the 2026-10-07 regression"
+    end
+
+    test "a 401 still blames the API key, because there it is the answer" do
+      log = reject_log(401)
+
+      assert log =~ "upgrade rejected with HTTP 401"
+      assert log =~ "the API key itself is the problem"
+      refute log =~ "NOT an auth failure"
+    end
+
+    test "a 403 reads the same as a 401" do
+      assert reject_log(403) =~ "the API key itself is the problem"
+    end
+
+    test "a 429 is named as rate limiting rather than either of the above" do
+      log = reject_log(429)
+
+      assert log =~ "rate limited upstream"
+      refute log =~ "the API key itself is the problem"
+    end
+
+    # 530 was the real 2026-09-15 status (a Cloudflare tunnel failure upstream,
+    # covered above); it must clear the key too, not just 5xx we have seen.
+    test "an unfamiliar status clears the key as well" do
+      assert reject_log(530) =~ "NOT an auth failure"
     end
   end
 

@@ -734,6 +734,17 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     assert html =~ "zzz_no_such_player"
   end
 
+  # The page header is not the Docs tab, and that is why it was missed: the
+  # sweep that made every docs_panel.ex mention derive the count left this one
+  # literal behind, one line above the tab bar, visible on every tab.
+  test "the page header's sport count tracks the supervisor", %{conn: conn} do
+    {:ok, _view, html} = live(conn, "/")
+    n = length(BoardLive.ParlaySupervisor.sports())
+
+    assert html =~ "BoardLive.ParlaySocket, #{n} sports"
+    refute html =~ "BoardLive.ParlaySocket, 4 sports"
+  end
+
   test "docs tab renders real status content, not a stub", %{conn: conn} do
     {:ok, view, _html} = live(conn, "/")
     html = view |> element("button", "Docs") |> render_click()
@@ -761,6 +772,15 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     # BoardLive.ParlaySupervisor.sports/0, so this asserts the rendered
     # number tracks the module rather than pinning a literal that would
     # itself go stale on the next sport.
+    #
+    # THE ASSERTION ITSELF WAS NEVER WRITTEN. This comment sat above the next
+    # unrelated check, describing a guard that did not exist, and the page
+    # header in dashboard_live.ex went on saying "4 sports" while six were
+    # streaming -- found 2026-10-07 by reading the rendered page rather than
+    # the code. A comment is not a test.
+    n = length(BoardLive.ParlaySupervisor.sports())
+    assert html =~ "x#{n} sports", "the SVG diagram label no longer tracks sports/0"
+    assert html =~ "#{n} sports over a real websocket", "the Tab status prose is stale"
     # THE MOVED-ROW CHECK, IN BOTH REPRESENTATIONS. Added 2026-10-02 after the
     # app recommended demons and goblins on untakeable sides for three days
     # because Universe is a pool and a row's tier changes under it. The prose

@@ -811,7 +811,8 @@ defmodule BoardLiveWeb.DashboardLive do
       <h1 class="text-2xl font-bold mb-1">Board Live</h1>
       <p class="text-sm text-gray-500 mb-4">
         Rows below are live ParlayAPI quotes over a real websocket
-        (BoardLive.ParlaySocket, 4 sports). See the Docs tab for details.
+        (BoardLive.ParlaySocket, {length(BoardLive.ParlaySupervisor.sports())} sports).
+        See the Docs tab for details.
       </p>
 
       <div class="flex gap-1 border-b mb-4 flex-wrap">

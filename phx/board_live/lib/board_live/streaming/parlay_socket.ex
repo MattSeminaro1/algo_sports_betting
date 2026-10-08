@@ -116,6 +116,13 @@ defmodule BoardLive.ParlaySocket do
         delay_ms: ParlayProtocol.initial_other_backoff_ms(),
         reconnect_pending?: false,
         silence_ref: nil,
+        # Per-connection, stepped down by snapshot_backoff/1 when the server
+        # greets us and then dies without ever delivering a snapshot.
+        # snapshot_limit/0 rather than @snapshot_limit: the attribute is
+        # defined further down, beside the measurements that justify it, and
+        # an attribute must be set before it is read at compile time.
+        snapshot_limit: snapshot_limit(),
+        snapshot_seen?: false,
         # Monotonic, so it cannot be dragged around by a clock adjustment --
         # this number exists to be subtracted from `now`, and a wall clock that
         # steps backwards would read as a feed that went silent.
@@ -128,7 +135,7 @@ defmodule BoardLive.ParlaySocket do
 
   @impl true
   def handle_continue(:connect, state) do
-    case :gun.open(@host, @port, %{transport: :tls, protocols: [:http]}) do
+    case :gun.open(@host, @port, gun_open_opts()) do
       {:ok, conn_pid} ->
         ref = Process.monitor(conn_pid)
 
@@ -204,11 +211,17 @@ defmodule BoardLive.ParlaySocket do
   @snapshot_limit 1000
   def snapshot_limit, do: @snapshot_limit
 
+  # The floor for snapshot_backoff/1. 1000 -> 500 -> 250 -> 125 and no
+  # further: below this a snapshot is too thin to be worth the reconnect, and
+  # a link that still cannot carry 125 rows is not failing over size.
+  @min_snapshot_limit 125
+  def min_snapshot_limit, do: @min_snapshot_limit
+
   @impl true
   def handle_info({:gun_up, conn_pid, _protocol}, %{conn_pid: conn_pid} = state) do
     path =
       "/v1/ws/odds/#{state.sport}?apiKey=#{state.api_key}" <>
-        "&kinds=prop&limit=#{@snapshot_limit}"
+        "&kinds=prop&limit=#{state.snapshot_limit}"
 
     stream_ref = :gun.ws_upgrade(conn_pid, path)
     {:noreply, %{state | stream_ref: stream_ref}}
@@ -238,6 +251,7 @@ defmodule BoardLive.ParlaySocket do
      reset_silence_timer(%{
        state
        | session_frames: 0,
+         snapshot_seen?: false,
          delay_ms: ParlayProtocol.initial_other_backoff_ms()
      })}
   end
@@ -247,17 +261,25 @@ defmodule BoardLive.ParlaySocket do
   # upgrade -- worth logging the status plainly since a 401/403 here means
   # "the key is wrong", not "the network hiccuped", and looks identical to
   # every other disconnect otherwise.
+  #
+  # THE HINT IS PER-STATUS, AND THAT IS THE WHOLE POINT. Until 2026-10-07 the
+  # note "401/403 means the API key itself is the problem" was appended to
+  # EVERY status, so ParlayAPI's afternoon of 500s -- 290 of them between
+  # 14:08 and 20:07, the same upstream outage that killed the 17:00 batch's
+  # match step on /sports/baseball_mlb/events -- read as an authentication
+  # failure and sent a human to check a key that was valid the entire time.
+  # A diagnostic that names a cause the status code has already ruled out is
+  # worse than no diagnostic, because it is believed.
   def handle_info(
         {:gun_response, conn_pid, _stream_ref, _is_fin, status, _headers},
         %{conn_pid: conn_pid} = state
       ) do
     Logger.warning(
       "ParlaySocket(#{state.sport}): upgrade rejected with HTTP #{status} " <>
-        "(401/403 means the API key itself is the problem, not the network)"
+        upgrade_hint(status)
     )
 
-    close_gun(state)
-    schedule_reconnect(%{state | conn_pid: nil, stream_ref: nil}, :other)
+    drop_and_reconnect(state, :other)
   end
 
   def handle_info(
@@ -284,30 +306,32 @@ defmodule BoardLive.ParlaySocket do
       ) do
     class = ParlayProtocol.classify_close(code, state.session_frames)
     log_close(state, code, class)
-    schedule_reconnect(%{state | conn_pid: nil, stream_ref: nil}, class)
+    drop_and_reconnect(state, class)
   end
 
   def handle_info(
         {:gun_ws, conn_pid, stream_ref, :close},
         %{conn_pid: conn_pid, stream_ref: stream_ref} = state
       ) do
-    schedule_reconnect(%{state | conn_pid: nil, stream_ref: nil}, :other)
+    drop_and_reconnect(state, :other)
   end
 
   def handle_info({:gun_error, conn_pid, _stream_ref, reason}, %{conn_pid: conn_pid} = state) do
     Logger.warning("ParlaySocket(#{state.sport}): gun error: #{inspect(reason)}")
-    close_gun(state)
-    schedule_reconnect(%{state | conn_pid: nil, stream_ref: nil}, :other)
+    drop_and_reconnect(state, :other)
   end
 
   # The TCP connection itself dropped without a clean WS close frame -- no
   # code to classify, so :other (exponential backoff).
   def handle_info({:gun_down, conn_pid, _proto, reason, _killed}, %{conn_pid: conn_pid} = state) do
     if state.reconnect_pending? do
-      {:noreply, state}
+      # A reconnect is already scheduled, so don't schedule a second one --
+      # but this connection still has to be torn down. Returning the state
+      # untouched is what leaked it.
+      {:noreply, teardown(state)}
     else
       Logger.warning("ParlaySocket(#{state.sport}): connection down: #{inspect(reason)}")
-      schedule_reconnect(%{state | stream_ref: nil}, :other)
+      drop_and_reconnect(state, :other)
     end
   end
 
@@ -319,7 +343,10 @@ defmodule BoardLive.ParlaySocket do
         %{monitor_ref: ref, reconnect_pending?: false} = state
       ) do
     Logger.warning("ParlaySocket(#{state.sport}): connection process died: #{inspect(reason)}")
-    schedule_reconnect(%{state | conn_pid: nil, stream_ref: nil}, :other)
+    # Already dead, so the close is a no-op -- routed through the shared
+    # teardown anyway so that "every path that abandons a connection goes
+    # through teardown/1" has no exceptions to remember.
+    drop_and_reconnect(state, :other)
   end
 
   def handle_info({:DOWN, ref, :process, _pid, _reason}, %{monitor_ref: ref} = state) do
@@ -339,8 +366,7 @@ defmodule BoardLive.ParlaySocket do
         "(heartbeat is 30s) -- treating the link as dead"
     )
 
-    close_gun(state)
-    schedule_reconnect(%{state | conn_pid: nil, stream_ref: nil}, :other)
+    drop_and_reconnect(state, :other)
   end
 
   def handle_info({:silence_timeout, _stale_ref}, state), do: {:noreply, state}
@@ -426,6 +452,7 @@ defmodule BoardLive.ParlaySocket do
       {:ok, %{"type" => "initial_state"} = msg} ->
         log_snapshot(state, msg)
         rows = msg["data"] || []
+        state = %{state | snapshot_seen?: true}
         Enum.reduce(List.wrap(rows), state, &publish_row(&2, &1))
 
       # Carries the filters actually in force. Worth a line at INFO so a
@@ -518,6 +545,127 @@ defmodule BoardLive.ParlaySocket do
     Process.send_after(self(), {:silence_timeout, ref}, @silence_timeout_ms)
     %{state | silence_ref: ref}
   end
+
+  # 401/403 is the ONLY shape that implicates the key. Everything else
+  # explicitly clears it, so the next reader does not go looking there.
+  defp upgrade_hint(status) when status in [401, 403],
+    do: "-- the API key itself is the problem, not the network"
+
+  defp upgrade_hint(429),
+    do: "-- rate limited upstream, not a key problem"
+
+  defp upgrade_hint(_status),
+    do: "-- NOT an auth failure (that would be 401/403), so the key is fine and this is upstream of us"
+
+  # ONE CONNECTION PER PROCESS, AND IT IS THIS FUNCTION'S JOB TO KEEP IT THAT WAY.
+  #
+  # THE 2026-10-07 CONNECTION LEAK. Twenty minutes after a reboot this node
+  # held 592 ESTABLISHED TLS connections to parlay-api.com on a single API
+  # key, and the dashboard showed "waiting for the first tick..." the entire
+  # time. /api/health read `connected?: true, streaming?: true` for all six
+  # sports with frame ages under five seconds, because the only frames
+  # arriving were the handshake frames of a reconnect loop running 30 times a
+  # minute. `published_count` was 0 for four of the six sports.
+  #
+  # Three paths abandoned a connection without closing it:
+  #
+  #   * the close frame WITH a code -- set conn_pid: nil first, so the pid was
+  #     lost and nothing could ever close it
+  #   * the bare close frame -- same
+  #   * :gun_down -- kept conn_pid, and the next :gun.open overwrote it
+  #
+  # :gun_error and :silence_timeout called close_gun/1 and were fine, which is
+  # what made this hard to see: the teardown existed, three callers just did
+  # not reach it. So there is no longer a caller that CAN forget -- every path
+  # that gives up on a connection goes through here, and the tests assert the
+  # state invariant (conn_pid and monitor_ref both nil) that only this
+  # function establishes.
+  #
+  # Compounding it: :gun.open was called without `retry: 0`, so every orphan
+  # kept reconnecting on gun's OWN schedule, holding its connection open and
+  # invisible to us -- its :gun_up no longer matched our conn_pid, so it could
+  # never upgrade or deliver a frame again. The leak was self-feeding: more
+  # orphans, more server-side shedding, more drops, more orphans.
+  defp drop_and_reconnect(state, class),
+    do: schedule_reconnect(state |> snapshot_backoff() |> teardown(), class)
+
+  # A SNAPSHOT TOO BIG TO SURVIVE IS INDISTINGUISHABLE FROM A DEAD LINK,
+  # unless you look at what the session got through before it died.
+  #
+  # 2026-10-07 21:21, measured on the fixed build with the connection leak
+  # already gone and exactly six connections open. Four of six sports sat in
+  # a 50-drops-per-minute loop for eight straight minutes, and every cycle
+  # looked like this:
+  #
+  #   21:29:03.038  baseball_mlb: connected                       <- upgrade OK
+  #   21:29:03.038  baseball_mlb: connected, filters %{"limit" => 1000, ...}
+  #   21:29:04.545  baseball_mlb: connection down: :closed        <- 1.5s later
+  #
+  # The upgrade succeeds and the server ACKNOWLEDGES the subscription at
+  # limit=1000 in the same millisecond -- so the key, the session and the
+  # network are all fine -- and then the link dies before `initial_state`
+  # ever arrives. mlb, nfl, ncaaf and nhl received 94-128 of those greetings
+  # each and not one snapshot. basketball_wnba (533 rows) and basketball_nba
+  # (0 rows) got theirs in one go and then held a single connection for the
+  # rest of the night with ZERO drops.
+  #
+  # The split is by snapshot size, nothing else, which is also what the ten
+  # close-code 1009s ("message too big") earlier the same day were saying --
+  # all of them on mlb, ncaaf and nfl, none on the basketballs.
+  #
+  # So: a session that got as far as the server talking to us but never got
+  # its snapshot asks for half as much next time. Stepping down rather than
+  # pinning a lower constant because the ceiling that works is per-sport and
+  # moves with the board -- CFB's 8,165 rows and WNBA's 533 do not have the
+  # same answer, and 1000 was measured as RIGHT for mlb on 2026-09-29 (see
+  # snapshot_limit/0) and wrong for it tonight.
+  #
+  # `session_frames > 0` is what distinguishes "the snapshot killed it" from
+  # "the network never came up": no frames at all means we never heard from
+  # the server, which is not evidence about size.
+  defp snapshot_backoff(%{snapshot_seen?: true} = state), do: state
+
+  defp snapshot_backoff(%{session_frames: 0} = state), do: state
+
+  defp snapshot_backoff(%{snapshot_limit: limit} = state)
+       when limit <= @min_snapshot_limit,
+       do: state
+
+  defp snapshot_backoff(state) do
+    next = max(div(state.snapshot_limit, 2), @min_snapshot_limit)
+
+    # WARNING, not info: this is a deliberate coverage cut. Props outside the
+    # smaller snapshot are unknown to this node until a book ticks them, which
+    # is the same cost log_snapshot/2 already shouts about for truncation.
+    Logger.warning(
+      "ParlaySocket(#{state.sport}): the server greeted us and then dropped " <>
+        "the link without sending a snapshot at limit=#{state.snapshot_limit} " <>
+        "-- retrying at #{next}. Smaller snapshot = fewer props known until a " <>
+        "book ticks them."
+    )
+
+    %{state | snapshot_limit: next}
+  end
+
+  defp teardown(state) do
+    close_gun(state)
+    demonitor(state.monitor_ref)
+    %{state | conn_pid: nil, stream_ref: nil, monitor_ref: nil}
+  end
+
+  # [:flush] because close_gun/1 kills the gun process: without it the :DOWN
+  # for a connection we deliberately closed arrives after monitor_ref has been
+  # cleared, matches no :DOWN clause, and lands in the unhandled-message
+  # warning path.
+  defp demonitor(nil), do: :ok
+  defp demonitor(ref), do: Process.demonitor(ref, [:flush])
+
+  # `retry: 0` IS PART OF THE LEAK FIX, not a tuning knob -- see
+  # drop_and_reconnect/2. gun's default is 5 internal retries, which gave a
+  # connection a reconnect policy of its own, racing the one this GenServer
+  # already implements in schedule_reconnect/2. Exposed as a function so a
+  # test can pin it; nothing else reads it.
+  def gun_open_opts, do: %{transport: :tls, protocols: [:http], retry: 0}
 
   defp close_gun(%{conn_pid: nil}), do: :ok
   defp close_gun(%{conn_pid: conn_pid}), do: :gun.close(conn_pid)
