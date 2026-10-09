@@ -218,6 +218,20 @@ mis-scoped commit, and the run log said the writer run was fine. `a758e1a`
 read that morning as a human's uncommitted work; it was this gate, two hours
 earlier, reporting success.
 
+**Most of those rejections were the fence contradicting CLAUDE.md, not the
+agent going somewhere it should not.** 7 of the 16 `sre` runs in the 14 days to
+2026-10-07 were rejected on scope, and the two whose file lists survive -- a
+scope rejection records only a `violations` COUNT, so the other five cannot be
+recovered -- were out of scope on markdown and nothing else: `a758e1a`
+(`docs/ANALYTICS.md`, `docs/SCHEMA.md`) and `92f0836` (`docs/ANALYTICS.md`,
+plus `agents/runner.py`). Both were later landed by a human exactly as the
+agent left them. This repo's first rule is that a change updates every place
+describing it *in the same commit*; the SRE's scope did not include `docs/**`,
+so the brief it reads required an edit the fence reverted it for making. `docs/**`
+is in scope from 2026-10-07. `agents/**` deliberately is not: `agents/runner.py`
+holds the gates and `agents/registry.py` holds the allowlist itself, so a patch
+there still reaches a human the slow way, by being left in the working tree.
+
 **The reason the agent stopped leads `error`, even when something later fails
 too.** `run/coverage_audit.py` keeps a cut-off agent's work if the tree is
 dirty and lets the test gate judge it — but an agent killed mid-edit usually
@@ -321,6 +335,7 @@ woken.
 |---|---|---|
 | every 5 min | pulse | the dead man's switch ping; alerts on a dead live feed |
 | hourly | sample metrics | `metrics` — the series every Grafana panel reads |
+| hourly from 09:00 | paper auto | `paper_entries`, trigger `auto` — the simulated bettor |
 | 03:00 | compact events | gzips finished partitions **and aged `data/raw` snapshots (27x)** |
 | 04:00 | backup | a verified copy of raw, events and the database |
 | 08:00 | coverage audit | mapping changes, commits |
@@ -332,14 +347,23 @@ woken.
 | 10:35 | settle espn | outcomes (NFL / CFB / NBA / WNBA / NHL) |
 | 10:50 | backfill graded | `graded_legs`, replayed from `data/raw` |
 | 11:00, every 30 min | sync lineups | confirmed lineups, probable pitchers |
+| 11:05 | paper settle | grades every pending paper entry |
 | 17:00 | daily scan | board + matched |
 | 17:10 | snapshot lines | closing lines |
 | 17:20 | push compare | `push_comparisons` |
+| 17:25 | paper record | `paper_entries`, trigger `push` — what a human was sent |
 | 18:30 | watchdog | alerts on anything quiet |
+
+The three paper rows were missing from this table until 2026-10-07, which is
+the same omission that kept them out of the run log: all three were registered
+and running, none called `runlog.track`, so none appeared in `v_job_health` at
+all. They open a row under `paper_auto`, `paper_record` and `paper_settle` now.
 
 Every row but the 17:00 scan is registered by `install_tasks.ps1`; the scan
 predates it and runs as `PrizePicks Daily 5PM CT`. `run/doctor.py`'s
-`EXPECTED_TASKS` is the authoritative list of the sixteen it does register.
+`EXPECTED_TASKS` is the authoritative list of the twenty-three it does
+register. This said *sixteen* until 2026-10-07 — under-counting the scheduled
+work by seven, in the one sentence a reader would have checked `paper` against.
 
 Ordering constraints are in [`PIPELINE.md`](PIPELINE.md) — they are not
 stylistic.

@@ -43,7 +43,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from shared import paperstore
+from shared import paperstore, runlog
 
 # Entries a section needs before its return is allowed to suppress anything.
 #
@@ -318,14 +318,30 @@ def main() -> int:
     ap.add_argument("--days", type=float, default=60.0)
     a = ap.parse_args()
 
+    # ONLY THE THREE SCHEDULED BRANCHES GET A RUN ROW. --sections, --triggers,
+    # --suppressed and the bare scoreboard are things a human types to read a
+    # number; filing a run for those would put hand-typed reads into the table
+    # whose whole purpose is reporting on UNATTENDED work, and turn `runs` into
+    # a count of how often somebody looked.
     if a.auto:
-        r = auto_place()
-        print(f"auto: {r.get('found', 0)} play(s) offered, "
-              f"{r.get('eligible', 0)} cleared +EV, {r['recorded']} newly placed"
-              + (f"  [{r['why']}]" if r.get("why") else ""))
-        if r.get("found") and not r.get("recorded"):
-            print("  (nothing new -- the same recommendation is not a second "
-                  "bet; the leg set is deduped)")
+        with runlog.track("paper_auto") as rec:
+            r = auto_place()
+            rec.update(found=r.get("found", 0), eligible=r.get("eligible", 0),
+                       recorded=r.get("recorded", 0))
+            print(f"auto: {r.get('found', 0)} play(s) offered, "
+                  f"{r.get('eligible', 0)} cleared +EV, "
+                  f"{r['recorded']} newly placed"
+                  + (f"  [{r['why']}]" if r.get("why") else ""))
+            if r.get("found") and not r.get("recorded"):
+                print("  (nothing new -- the same recommendation is not a "
+                      "second bet; the leg set is deduped)")
+            # A `why` HERE IS THE BETTOR REFUSING, NOT BREAKING. auto_place
+            # returns one when the board offers nothing it calls +EV, which is
+            # the correct answer on a thin slate and must not read as a fault.
+            # The two record paths below are the opposite case: theirs names an
+            # input that was supposed to be there and was not.
+            if r.get("why"):
+                rec.update(refused=r["why"])
         return 0
 
     if a.triggers:
@@ -352,34 +368,71 @@ def main() -> int:
     if a.record:
         # BOTH BY DEFAULT. Recording only one would make the by-source table look
         # like a comparison while being a measurement of one thing.
-        ok = True
-        if a.source in ("batch", "both"):
-            r = record_today()
-            print(f"batch  {r.get('report', '?')}: found {r.get('found', 0)} "
-                  f"play(s), recorded {r['recorded']} new"
-                  + (f"  [{r['why']}]" if r.get("why") else ""))
-            ok = ok and not r.get("why")
-        if a.source in ("elixir", "both"):
-            r = record_elixir()
-            print(f"elixir {r.get('report', '?')}: found {r.get('found', 0)} "
-                  f"play(s), recorded {r['recorded']} new"
-                  + (f"  [{r['why']}]" if r.get("why") else ""))
-        return 0 if ok else 0
+        with runlog.track("paper_record") as rec:
+            failures = []
+            if a.source in ("batch", "both"):
+                r = record_today()
+                print(f"batch  {r.get('report', '?')}: found "
+                      f"{r.get('found', 0)} play(s), recorded "
+                      f"{r['recorded']} new"
+                      + (f"  [{r['why']}]" if r.get("why") else ""))
+                rec.update(batch_found=r.get("found", 0),
+                           batch_recorded=r.get("recorded", 0))
+                if r.get("why"):
+                    failures.append(f"batch: {r['why']}")
+            if a.source in ("elixir", "both"):
+                r = record_elixir()
+                print(f"elixir {r.get('report', '?')}: found "
+                      f"{r.get('found', 0)} play(s), recorded "
+                      f"{r['recorded']} new"
+                      + (f"  [{r['why']}]" if r.get("why") else ""))
+                rec.update(elixir_found=r.get("found", 0),
+                           elixir_recorded=r.get("recorded", 0))
+                # THE ELIXIR HALF'S `why` WAS PRINTED AND DROPPED -- only the
+                # batch branch folded into the old flag. So "offline preview
+                # failed; is the Elixir tree built?" left this job exiting 0 with
+                # half the comparison missing, and the by-source table then
+                # reads as a measurement of one recommender rather than a
+                # comparison of two.
+                if r.get("why"):
+                    failures.append(f"elixir: {r['why']}")
+            # `return 0 if ok else 0` STOOD HERE: the flag was computed, folded
+            # over one of the two sources, and then discarded by a conditional
+            # whose two branches are the same value. So the 17:25 job that exists
+            # to capture the 17:00 report said `ok` when there was NO REPORT ON
+            # DISK -- which does not mean "nothing to record", it means the 17:00
+            # scan produced nothing. `fail` and not `decline`: neither `why` is a
+            # precondition this job does not own, it owns reading the report it
+            # is scheduled 25 minutes after.
+            if failures:
+                rec.fail("; ".join(failures))
+                return 1
+        return 0
 
     if a.settle:
-        slates = ([a.slate] if a.slate else
-                  sorted({e["slate_date"] for e in paperstore.pending()}))
-        if not slates:
-            print("nothing pending")
-            return 0
-        for s in slates:
-            t = paperstore.settle_slate(s)
-            print(f"{s}: settled {t['settled']}  won {t.get('won', 0)}  "
-                  f"lost {t.get('lost', 0)}  void {t.get('void', 0)}  "
-                  f"ungradeable {t.get('ungradeable', 0)}"
-                  + (f"  (retried {t['retried']}, "
-                     f"newly resolved {t.get('resolved', 0)})"
-                     if t.get("retried") else ""))
+        with runlog.track("paper_settle") as rec:
+            slates = ([a.slate] if a.slate else
+                      sorted({e["slate_date"] for e in paperstore.pending()}))
+            if not slates:
+                print("nothing pending")
+                rec.update(slates=0, settled=0)
+                return 0
+            settled = 0
+            for s in slates:
+                t = paperstore.settle_slate(s)
+                settled += t["settled"]
+                print(f"{s}: settled {t['settled']}  won {t.get('won', 0)}  "
+                      f"lost {t.get('lost', 0)}  void {t.get('void', 0)}  "
+                      f"ungradeable {t.get('ungradeable', 0)}"
+                      + (f"  (retried {t['retried']}, "
+                         f"newly resolved {t.get('resolved', 0)})"
+                         if t.get("retried") else ""))
+            # `settled` AND `slates` BOTH, because zero settled over four slates
+            # and zero settled over zero slates are different days and only the
+            # first is worth looking at. Not a failure either way: an ungradeable
+            # slate is an outcome feed that has not caught up, which this job
+            # does not own and cannot hurry.
+            rec.update(slates=len(slates), settled=settled)
         return 0
 
     if a.suppressed:

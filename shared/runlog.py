@@ -122,6 +122,18 @@ JOB_KIND = {
     "coverage_audit": "agent", "backfill": "batch", "watchdog": "batch",
     "sample_metrics": "batch", "merge_teams": "batch",
     "settle_espn": "batch", "push_compare": "batch",
+    # THE PAPER JOBS HAD NO ENTRY AND NO track() CALL, so all three were absent
+    # from v_job_health entirely -- the same hole `daily` was in above, found
+    # the same way (23 scheduled tasks, 22 job names in the run log). Nothing
+    # else would have noticed: run/digest.py reads paperstore's P&L each
+    # morning, which shows a NUMBER, and a number that stops moving because
+    # --settle died looks exactly like a number that stops moving because
+    # nothing graded.
+    #
+    # Three names, not one, because the cadences differ and a single freshness
+    # rule cannot judge both: --auto is hourly, --record and --settle are once a
+    # day. Same reason settle_outcomes and settle_espn are separate.
+    "paper_auto": "batch", "paper_record": "batch", "paper_settle": "batch",
     "analyst": "agent", "agent_daemon": "agent",
     "sre": "agent", "writer": "agent", "streaming": "agent", "pm": "agent",
     "stream": "stream", "collect": "stream",

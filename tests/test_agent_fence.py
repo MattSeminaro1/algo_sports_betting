@@ -88,6 +88,39 @@ def test_every_write_agent_declares_a_scope():
             assert a.writes, f"{name} may write code with no declared scope"
 
 
+def test_the_sre_may_write_the_docs_its_own_house_rule_demands():
+    """CLAUDE.md requires a docs update in the SAME commit as the change.
+
+    The fence refused one. 7 of the 16 `sre` runs in the 14 days to 2026-10-07
+    were rejected on scope, and the two whose paths survive -- a758e1a and
+    92f0836, each of which a human later landed as-is -- were outside scope
+    ONLY on markdown under docs/. A brief that mandates a file and a fence that
+    reverts it for touching that file cannot both be satisfied, and the agent
+    lost ~$5 and left a dirty tree each time it tried.
+    """
+    assert fence.check_scope(["docs/ANALYTICS.md", "docs/SCHEMA.md"],
+                             allow=AGENTS["sre"].writes) == []
+
+
+def test_the_sre_still_cannot_edit_the_gates_that_judge_it():
+    """The other half of 92f0836's rejection, and it does NOT move.
+
+    `agents/runner.py` holds the scope and test gates; `agents/registry.py`
+    holds this very allowlist. An agent that may edit either can widen its own
+    fence, which is DENY_ALWAYS's argument about .github/workflows one layer in.
+    """
+    bad = fence.check_scope(["agents/runner.py", "agents/registry.py"],
+                            allow=AGENTS["sre"].writes)
+    assert len(bad) == 2
+
+
+def test_widening_to_docs_did_not_widen_anything_else():
+    """`docs/**` is markdown and json in one directory, not a second `**`."""
+    assert fence.check_scope(["config.local.json"],
+                             allow=AGENTS["sre"].writes)
+    assert fence.check_scope(["setup.py"], allow=AGENTS["sre"].writes)
+
+
 def test_no_agent_claims_a_protected_path():
     """A scope that overlaps DENY_ALWAYS is a brief nobody can satisfy."""
     for name, a in AGENTS.items():

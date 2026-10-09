@@ -826,3 +826,143 @@ class TestAnAmbiguousLegGradesOnlyWhenTheVerdictCannotDiffer:
         v = paperstore._agreed_value(self._leg(9.5, "Under"),
                                      self._candidates(2.0, 3.0))
         assert v in (2.0, 3.0)
+
+
+# ------------------------------------------- the scheduled runs are VISIBLE
+#
+# All three paper tasks were registered in Task Scheduler and absent from
+# v_job_health entirely, because nothing here called runlog.track -- the same
+# hole `daily` was in until 2026-10-02, found the same way (23 scheduled tasks,
+# 22 job names in the run log). run/digest.py reads paperstore's P&L every
+# morning, which shows a NUMBER, and a number that stops moving because
+# --settle died looks exactly like a number that stops moving because nothing
+# graded that day.
+
+
+def _runs(job):
+    from shared import db, runlog  # noqa: F401 -- registers `runs`
+
+    return [dict(r) for r in db.connect().execute(
+        "SELECT job, status, error, metrics FROM runs WHERE job = ?", (job,))]
+
+
+def _main(argv, monkeypatch):
+    import sys
+
+    from run import paper
+
+    monkeypatch.setattr(sys, "argv", ["paper", *argv])
+    return paper.main()
+
+
+def test_the_hourly_bettor_opens_a_run_row(monkeypatch):
+    from run import paper
+
+    monkeypatch.setattr(paper, "auto_place",
+                        lambda: {"found": 4, "eligible": 1, "recorded": 1})
+
+    assert _main(["--auto"], monkeypatch) == 0
+    rows = _runs("paper_auto")
+    assert len(rows) == 1 and rows[0]["status"] == "ok"
+    assert '"recorded": 1' in rows[0]["metrics"]
+
+
+def test_a_bettor_that_placed_nothing_is_not_a_failure(monkeypatch):
+    """auto_place returns a `why` when the board offers nothing it calls +EV.
+
+    That is the correct answer on a thin slate, so it must not read as a fault
+    on a table whose `failures` column decides whether anyone goes looking.
+    """
+    from run import paper
+
+    monkeypatch.setattr(paper, "auto_place",
+                        lambda: {"found": 0, "eligible": 0, "recorded": 0,
+                                 "why": "nothing cleared +EV"})
+
+    assert _main(["--auto"], monkeypatch) == 0
+    assert _runs("paper_auto")[0]["status"] == "ok"
+
+
+def test_settling_records_the_slates_it_looked_at(monkeypatch):
+    from run import paper
+
+    monkeypatch.setattr(paperstore, "pending",
+                        lambda: [{"slate_date": "2026-10-06"}])
+    monkeypatch.setattr(paperstore, "settle_slate",
+                        lambda s: {"settled": 3, "won": 1, "lost": 2})
+
+    assert _main(["--settle"], monkeypatch) == 0
+    rows = _runs("paper_settle")
+    assert len(rows) == 1 and rows[0]["status"] == "ok"
+    assert '"slates": 1' in rows[0]["metrics"]
+    assert '"settled": 3' in rows[0]["metrics"]
+
+
+def test_a_missing_report_fails_the_record_run(monkeypatch):
+    """`return 0 if ok else 0` stood here: both branches were the same value.
+
+    So the 17:25 job that exists to capture the 17:00 report said `ok` when
+    there was NO REPORT ON DISK -- which does not mean "nothing to record", it
+    means the 17:00 scan produced nothing.
+    """
+    from run import paper
+
+    monkeypatch.setattr(paper, "record_today",
+                        lambda: {"recorded": 0, "why": "no report on disk"})
+    monkeypatch.setattr(paper, "record_elixir",
+                        lambda: {"recorded": 2, "found": 2})
+
+    assert _main(["--record"], monkeypatch) == 1
+    rows = _runs("paper_record")
+    assert len(rows) == 1 and rows[0]["status"] == "failed"
+    assert "no report on disk" in rows[0]["error"]
+
+
+def test_the_elixir_half_failing_also_fails_the_run(monkeypatch):
+    """Only the batch branch folded into the old flag, so a failed offline
+    preview left the job exiting 0 with half the comparison missing."""
+    from run import paper
+
+    monkeypatch.setattr(paper, "record_today",
+                        lambda: {"recorded": 2, "found": 2})
+    monkeypatch.setattr(paper, "record_elixir",
+                        lambda: {"recorded": 0, "found": 0,
+                                 "why": "offline preview failed"})
+
+    assert _main(["--record"], monkeypatch) == 1
+    rows = _runs("paper_record")
+    assert rows[0]["status"] == "failed"
+    assert "offline preview failed" in rows[0]["error"]
+
+
+def test_both_halves_working_is_a_clean_run(monkeypatch):
+    from run import paper
+
+    monkeypatch.setattr(paper, "record_today",
+                        lambda: {"recorded": 1, "found": 3})
+    monkeypatch.setattr(paper, "record_elixir",
+                        lambda: {"recorded": 2, "found": 2})
+
+    assert _main(["--record"], monkeypatch) == 0
+    assert _runs("paper_record")[0]["status"] == "ok"
+
+
+def test_reading_the_scoreboard_files_no_run(monkeypatch):
+    """A hand-typed read must not appear in the table that reports on
+    unattended work, or `runs` becomes a count of how often somebody looked."""
+    _main(["--sections"], monkeypatch)
+
+    from shared import db, runlog  # noqa: F401 -- registers `runs`
+
+    assert db.connect().execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 0
+
+
+def test_each_scheduled_paper_job_is_classified(monkeypatch):
+    """A job name with no JOB_KIND entry is silently filed as a batch job --
+    see the comment there. These three ARE batch; the point is that the
+    classification is declared rather than defaulted."""
+    from shared import runlog
+
+    for job in ("paper_auto", "paper_record", "paper_settle"):
+        assert runlog.JOB_KIND.get(job) == "batch", job
+

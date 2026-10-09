@@ -157,8 +157,35 @@ SRE = Agent(
     profile="write",
     schedule="daily 07:00 + on a watchdog finding",
     context=("inbox", "jobs"),
+    # `docs/**` IS IN SCOPE BECAUSE CLAUDE.md MAKES IT MANDATORY. The repo's
+    # first rule is that a change which alters what feeds a component, or moves
+    # something's status, updates every place describing it IN THE SAME COMMIT.
+    # Almost every fault this agent is dispatched for is exactly that kind of
+    # change -- so the brief it reads requires a docs edit and the fence
+    # reverted it for making one. Those two cannot both be satisfied, and the
+    # fence was losing: 7 of the 16 `sre` runs in the 14 days to 2026-10-07 were
+    # rejected on scope, and both of the two whose paths are recoverable --
+    # a758e1a (docs/ANALYTICS.md, docs/SCHEMA.md) and 92f0836
+    # (docs/ANALYTICS.md, agents/runner.py) -- were out of scope ONLY on
+    # markdown under docs/. Replayed through fence.check_scope today, each is
+    # exactly 2 violations, matching the `violations: 2` those runs recorded.
+    #
+    # This widens no gate that can catch a fault. Prose cannot move a price, a
+    # devig or a test result, and `writer` already holds `**/*.md` across the
+    # WHOLE repo -- so markdown is agent-writable here on a wider path than this
+    # grants. What it stops is a rejection that cost ~$5 a run and left the tree
+    # dirty, which then blocked every agent behind it (see agents/runner.py's
+    # account of 2026-10-04: four jobs lost to one morning's rejected patch).
+    #
+    # `agents/**` IS DELIBERATELY STILL OUT, and that is the remaining half of
+    # 92f0836's rejection rather than an oversight. agents/runner.py holds the
+    # scope and test gates themselves and agents/registry.py holds this very
+    # allowlist; an agent that may edit them can widen its own fence, which is
+    # DENY_ALWAYS's argument about .github/workflows one layer in. A fix that
+    # lives there has to be read by a human, and today it reaches one by being
+    # left in the working tree.
     writes=("run/**", "shared/**", "batch_pickem/**", "prediction/**",
-            "scripts/**", "tests/**", "*.cmd", "*.ps1", "phx/**"),
+            "scripts/**", "tests/**", "docs/**", "*.cmd", "*.ps1", "phx/**"),
     goal="""
 Read v_job_health, v_runs and the recent watchdog findings. For each failure,
 orphan or absent job: find the ROOT CAUSE and fix it.
