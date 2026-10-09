@@ -48,14 +48,7 @@ def board_dates(player: str, stat: str, slate_date: str) -> list[str]:
     different follow-up. paperstore.board_game_date is the single definition of
     which window and which refusal rule; it answers only yes-or-no.
     """
-    rows = db.connect().execute(
-        "SELECT DISTINCT date(start_time) d FROM board "
-        "WHERE lower(player) = lower(?) AND lower(stat) = lower(?) "
-        "AND start_time IS NOT NULL "
-        "AND date(start_time) BETWEEN ? AND date(?, ?)",
-        (player, stat, slate_date, slate_date,
-         f"+{paperstore.PAPER_DATE_WINDOW_D} day")).fetchall()
-    return sorted(r["d"] for r in rows if r["d"])
+    return paperstore.board_date_candidates(player, stat, slate_date)
 
 
 def stamp(dry_run: bool = False) -> dict:

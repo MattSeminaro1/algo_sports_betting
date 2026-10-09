@@ -787,6 +787,16 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     # lives in two separate paragraphs (the Universe one and the tier-filter
     # one) and the diagram carries its own label, which is three places to
     # drift -- the shape of every stale-docs incident this file guards.
+    # THE THREE SETTLEMENT STATES, in the paragraph that explains the
+    # arithmetic. It described `ungradeable` as the only non-verdict, and
+    # paper.ex's own comment claimed ungradeable "means no answer will ever
+    # come" -- which is what `unresolvable` means, added 2026-10-07. Two
+    # separate texts describing one thing, the drift this file guards.
+    assert html =~ "<strong>unresolvable</strong>",
+           "the Docs paragraph still knows only one kind of ungraded entry"
+    assert html =~ "retried on every settle pass",
+           "the paragraph lost what makes ungradeable different from never"
+
     assert html =~ "reject_moved_rows/2", "the Universe paragraph lost the fix"
     assert html =~ "MOVED TO ANOTHER TIER", "what ages out is listed incompletely"
     assert html =~ "It is enforced TWICE", "the tier-filter paragraph is stale"

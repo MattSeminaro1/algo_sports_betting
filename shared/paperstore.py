@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS paper_entries(
     trigger     TEXT DEFAULT 'push',
     -- filled by settlement, NULL until then
     status      TEXT,               -- won | lost | void | ungradeable
+                                    --   | unresolvable  (see retire_unresolvable)
     graded_legs INTEGER,            -- how many of n_legs could be graded
     pushed      INTEGER,            -- legs that landed exactly on the line
     payout      REAL,               -- multiple returned, 0.0 for a loss
@@ -137,6 +138,24 @@ def board_game_date(player: str, stat: str, slate_date: str) -> str | None:
     entries, adding it took unique resolutions from 105 down to 84 and pushed 45
     legs into "not on the board".
     """
+    dates = board_date_candidates(player, stat, slate_date)
+    return dates[0] if len(dates) == 1 else None
+
+
+def board_date_candidates(player: str, stat: str, slate_date: str) -> list[str]:
+    """Every date the board shows this player and stat in the window, sorted.
+
+    SPLIT OUT OF board_game_date 2026-10-07 because "the board has no row for
+    this leg" and "the board has three and cannot choose" both arrive there as
+    None, and retire_unresolvable() must act on the first and never the second.
+    An absent leg can never be dated; an ambiguous one already HAS its dates and
+    is one discriminator away from being gradeable, so retiring it would throw
+    away a recoverable entry.
+
+    One definition, three callers: board_game_date above, the retirement
+    criterion, and run/paper_stamp_dates.board_dates, which reports the full
+    list so it can say WHY a leg was left alone.
+    """
     try:
         rows = db.connect().execute(
             "SELECT DISTINCT date(start_time) d FROM board "
@@ -146,10 +165,9 @@ def board_game_date(player: str, stat: str, slate_date: str) -> str | None:
             (player, stat, slate_date, slate_date,
              f"+{PAPER_DATE_WINDOW_D} day")).fetchall()
     except Exception:                               # noqa: BLE001
-        return None
+        return []
 
-    dates = sorted({r["d"] for r in rows if r["d"]})
-    return dates[0] if len(dates) == 1 else None
+    return sorted({r["d"] for r in rows if r["d"]})
 
 
 def _with_game_date(leg: dict, slate_date: str) -> dict:
@@ -251,6 +269,11 @@ def pending(slate_date: str | None = None,
     re-settled by hand". It was not -- `settle_slate` calls this function, so by
     hand or on a schedule it was equally skipped.
     """
+    # `unresolvable` is EXCLUDED HERE BY BEING ABSENT, which is the whole
+    # mechanism -- see retire_unresolvable(). It is deliberately not a verdict
+    # and deliberately not retried: an entry whose leg can never be dated has
+    # nothing left to wait for, and retrying it every pass is the only cost of
+    # keeping it. Reopened by reopen_unresolvable() if that ever stops holding.
     statuses = ("status IS NULL" if not retry_ungradeable
                 else "(status IS NULL OR status = 'ungradeable')")
     sql = (f"SELECT * FROM paper_entries WHERE {statuses}"
@@ -393,7 +416,9 @@ def settle(entry: dict, outcomes: dict, by_date: dict | None = None,
                    NOT a loss -- it is unknown, and counting unknowns as losses
                    is how a coverage gap turns into a fake losing record.
       void         every leg that could be graded pushed. Stake returned.
-      lost         any graded leg missed. All-must-hit, so one miss ends it.
+      lost         any graded leg missed. All-must-hit, so one miss ends it --
+                   INCLUDING when other legs have no outcome yet. A loss needs
+                   one fact, not all of them.
       won          every leg hit or pushed, and at least one hit.
     """
     from batch_pickem.pushes import outcome as grade_leg
@@ -415,12 +440,37 @@ def settle(entry: dict, outcomes: dict, by_date: dict | None = None,
         elif got != "win":
             missed += 1
 
-    if graded < len(legs):
-        return {"status": "ungradeable", "graded_legs": graded,
-                "pushed": pushed, "payout": None}
+    # A MISS DECIDES THE ENTRY BEFORE COMPLETENESS DOES, and these two checks
+    # were in the other order for no reason but the order they were written in.
+    #
+    # The docstring above has said "lost: any graded leg missed. All-must-hit,
+    # so one miss ends it" since this function was first written, and the code
+    # asked "are all the legs graded?" first -- so an entry with one leg known
+    # MISSED and one leg unknown was reported as "cannot be graded" when it was
+    # already lost. Nothing about the unknown leg can rescue it: there is no
+    # flex rung here, every leg must hit, and `entry_ev` ("any loss kills the
+    # entry") and `entry_multiplier_after_pushes` ("the trailing zeros mean it
+    # pays NOTHING if that leg loses") both price it that way.
+    #
+    # Measured on the archive 2026-10-07: 29 of 73 ungradeable entries already
+    # had a missed leg -- 24 of them 3-leg entries with 2 of 3 known, 5 with 1
+    # of 3. Grading goes 94/175 (54%) -> 123/175 (70%) on data already on disk.
+    #
+    # NO NEW RISK, and that is worth being explicit about because this moves a
+    # verdict onto incomplete information. "Lost" needs ONE fact, not all of
+    # them, and every fact used here is one the old code had already computed
+    # and then discarded. The ambiguous-date legs stay safe for the same reason
+    # they were safe before: _leg_value only returns a value for them when
+    # _agreed_value has checked the verdict is identical on every candidate
+    # date, so a miss derived that way is a miss on any reading of the leg.
     if missed:
         return {"status": "lost", "graded_legs": graded, "pushed": pushed,
                 "payout": 0.0}
+    # Still incomplete and nothing has missed: an unknown leg can still lose,
+    # so this is genuinely unknown rather than a push-only void.
+    if graded < len(legs):
+        return {"status": "ungradeable", "graded_legs": graded,
+                "pushed": pushed, "payout": None}
 
     from batch_pickem.pushes import entry_multiplier_after_pushes
 
@@ -525,6 +575,58 @@ def outcome_index_by_date(dates) -> dict:
         if r["value"] is not None:
             idx[(name_key(r["player"] or ""), (r["stat"] or "").lower(),
                  r["game_date"])] = float(r["value"])
+
+    # THEN `outcomes`, FOR WHAT graded_legs CANNOT REACH.
+    #
+    # graded_legs is the board JOINED to the box scores -- one row per OFFERED
+    # LINE -- so a prop the board stopped carrying, or whose row never got
+    # written, has no entry here even though the box score itself is on disk.
+    # `outcomes` is the raw box score, 205,608 rows against graded_legs' 173,980.
+    #
+    # Measured 2026-10-07: of 50 still-unknown legs, 5 had their value sitting
+    # in `outcomes` for exactly the date the leg named. Two of them DECIDED
+    # their entry -- DJ Lagway threw 4 pass TDs against an Under 1.5, Makai
+    # Lemon had 27 receiving yards against an Over 35.5 -- so without this they
+    # would have been retired as unresolvable while the archive held the answer.
+    #
+    # graded_legs STILL WINS where it has a row, deliberately: it carries the
+    # board's own stat spelling and has already passed the pre-game guard, so
+    # it is the better-attested of two agreeing sources. This only fills gaps.
+    #
+    # The join is by name slug, because `outcomes` keys on player_id
+    # ("cfb:drew_wagner") and a leg knows only a name. name_key() of the
+    # de-slugged id is the same key the rest of this module uses, verified
+    # against the archive: "drew_wagner" -> "drew wagner", "ha_seong_kim" ->
+    # "ha kim", matching name_key("Ha-Seong Kim"). stat_key needs no mapping at
+    # all -- it is already the lowercase spelling a leg carries.
+    #
+    # REFUSE-ON-COLLISION, same rule as everywhere else here: player_id carries
+    # a league prefix and a name does not, so two leagues can hold the same
+    # name. If two distinct player_ids answer the same (name, stat, date) with
+    # DIFFERENT values there is nothing in the leg to choose between them, and
+    # the leg stays ungradeable rather than being graded against a coin flip.
+    seen: dict = {}
+    for r in db.connect().execute(
+            "SELECT o.player_id, o.stat_key, o.value, o.game_id "
+            "FROM outcomes o WHERE o.value IS NOT NULL"):
+        gid = (r["game_id"] or "").split(":")
+        if len(gid) < 3 or gid[1] not in set(dates):
+            continue
+        pid = r["player_id"] or ""
+        slug = (pid.split(":", 1)[1] if ":" in pid else pid).replace("_", " ")
+        k = (name_key(slug), (r["stat_key"] or "").lower(), gid[1])
+        if k in idx:                     # graded_legs already answered this
+            continue
+        prev = seen.get(k)
+        if prev is None:
+            seen[k] = (pid, float(r["value"]))
+        elif prev[0] != pid and prev[1] != float(r["value"]):
+            seen[k] = (None, None)       # collision: two players, two answers
+
+    for k, (pid, value) in seen.items():
+        if pid is not None:
+            idx[k] = value
+
     return idx
 
 
@@ -571,6 +673,92 @@ def settle_slate(slate_date: str) -> dict:
         if r["status"] != "ungradeable":
             tally["resolved"] += 1
     return tally
+
+
+UNRESOLVABLE = "unresolvable"
+
+
+def unresolvable_entries(today: str | None = None) -> list[dict]:
+    """Ungradeable entries that can never become gradeable, with the reason.
+
+    WHY A FOURTH STATE EXISTS AT ALL. `ungradeable` means "the archive holds no
+    outcome for at least one leg YET", and pending() therefore retries it on
+    every settle pass -- correctly, because settle_espn and backfill widen
+    coverage daily. But a leg recorded before 2026-10-06 carries no game_date,
+    and the only thing that could ever supply one is a `board` row for that
+    player and stat, which the batch prunes every run. Once the board no longer
+    has it AND the date window has closed, no future pass can change the answer.
+    Measured 2026-10-07: 22 of 175 entries, every one of them retried on every
+    pass forever.
+
+    IT IS NOT A VERDICT AND MUST NEVER BE COUNTED LIKE ONE. by_section's
+    `settled` count and pnl()'s filter both list won/lost/void explicitly, so
+    these rows stay in `recorded` and out of the return -- grade% keeps
+    reporting what the archive genuinely could not settle, which is the number
+    that stops an unmeasurable section reading as a fine one. Deleting the rows
+    instead would drive grade% to 100% by construction and quietly make the
+    metric meaningless.
+
+    THE WINDOW CONDITION IS THE SAFETY. Inside PAPER_DATE_WINDOW_D of the slate
+    a board row for that leg may still arrive, so an entry is only retired once
+    that window has passed -- otherwise this would retire entries whose date was
+    about to become available.
+    """
+    import datetime
+
+    today = today or datetime.date.today().isoformat()
+    cutoff = (datetime.date.fromisoformat(today)
+              - datetime.timedelta(days=PAPER_DATE_WINDOW_D)).isoformat()
+
+    out = []
+    for e in pending():
+        if e.get("status") != "ungradeable" or (e["slate_date"] or "") >= cutoff:
+            continue
+        stuck = []
+        for leg in json.loads(e["legs_json"]):
+            if leg.get("game_date"):
+                continue
+            # ABSENT, not merely ambiguous -- see board_date_candidates. A leg
+            # the board still lists on two dates is one discriminator short of
+            # gradeable and must keep being retried.
+            if not board_date_candidates(leg.get("player") or "",
+                                         leg.get("stat") or "",
+                                         e["slate_date"]):
+                stuck.append(leg)
+        if stuck:
+            out.append({"entry_id": e["entry_id"], "slate_date": e["slate_date"],
+                        "source": e["source"], "section": e["section"],
+                        "undatable_legs": len(stuck), "n_legs": e["n_legs"],
+                        "players": [l.get("player") for l in stuck]})
+    return out
+
+
+def retire_unresolvable(today: str | None = None,
+                        dry_run: bool = False) -> dict:
+    """Mark the entries unresolvable_entries() names. Reversible; idempotent."""
+    rows = unresolvable_entries(today)
+    if not dry_run and rows:
+        con = db.connect()
+        with con:
+            con.executemany(
+                "UPDATE paper_entries SET status = ? WHERE entry_id = ?",
+                [(UNRESOLVABLE, r["entry_id"]) for r in rows])
+    return {"retired": len(rows), "entries": rows, "dry_run": dry_run}
+
+
+def reopen_unresolvable() -> int:
+    """Put every retired entry back to `ungradeable` so it is retried again.
+
+    The counterpart that makes retiring safe to do: if coverage arrives from a
+    direction this did not anticipate -- a board re-import, a new outcome feed
+    -- one call undoes the whole thing and the next settle pass picks them up.
+    """
+    con = db.connect()
+    with con:
+        cur = con.execute(
+            "UPDATE paper_entries SET status = 'ungradeable' WHERE status = ?",
+            (UNRESOLVABLE,))
+    return cur.rowcount
 
 
 def pnl(source: str | None = None, section: str | None = None,

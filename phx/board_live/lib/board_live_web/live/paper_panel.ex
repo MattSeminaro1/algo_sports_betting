@@ -50,8 +50,9 @@ defmodule BoardLiveWeb.PaperPanel do
         <div class="text-sm font-medium text-amber-900">Nothing settled yet</div>
         <p class="text-xs text-amber-800 mt-1">
           {@summary.recorded} entry(ies) recorded, {@summary.pending} awaiting
-          grading and {@summary.ungradeable} with no outcome in the archive. A
-          return needs settled entries; give it a week or two of slates.
+          grading, {@summary.ungradeable} with no outcome in the archive yet and
+          {@summary.unresolvable} that can never be dated. A return needs settled
+          entries; give it a week or two of slates.
         </p>
       </div>
 
@@ -362,6 +363,13 @@ defmodule BoardLiveWeb.PaperPanel do
   # least one leg. BOTH ARE RETRIED on every settle pass, because settle_espn and
   # backfill widen coverage daily -- so "no outcome" means not yet, not never.
   #
+  # "no date" (status `unresolvable`) IS THE ONE THAT MEANS NEVER, added
+  # 2026-10-07. Its leg was recorded before game_date existed and the board row
+  # that could supply one is pruned, so no future pass can change the answer and
+  # it is no longer retried. Worded as the REASON rather than as "unresolvable"
+  # because the reason is the actionable part: nothing is coming for this one,
+  # and it is not a loss.
+  #
   # This comment used to say an ungradeable entry "is re-examined when re-settled
   # by hand", which was false: paperstore.pending matched `status IS NULL` only,
   # so nothing revisited it by hand either. Nine auto entries placed before 04:00
@@ -370,6 +378,9 @@ defmodule BoardLiveWeb.PaperPanel do
   defp label(%{status: nil}), do: "pending"
   defp label(%{status: "ungradeable", graded_legs: g, n_legs: n}),
     do: "no outcome (#{g || 0}/#{n})"
+
+  defp label(%{status: "unresolvable", graded_legs: g, n_legs: n}),
+    do: "no date (#{g || 0}/#{n})"
 
   defp label(%{status: "won", pushed: p}) when is_integer(p) and p > 0,
     do: "won (#{p} push)"
@@ -381,5 +392,7 @@ defmodule BoardLiveWeb.PaperPanel do
   defp chip("lost"), do: "bg-red-100 text-red-800"
   defp chip("void"), do: "bg-gray-100 text-gray-700"
   defp chip("ungradeable"), do: "bg-amber-100 text-amber-800"
+  # Slate, not amber: amber reads as "waiting", and this one is not waiting.
+  defp chip("unresolvable"), do: "bg-slate-100 text-slate-600"
   defp chip(_), do: "bg-gray-100 text-gray-600"
 end

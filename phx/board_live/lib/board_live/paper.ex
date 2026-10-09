@@ -26,7 +26,18 @@ defmodule BoardLive.Paper do
       entries would report the measurable sections and imply the rest were fine.
   """
 
-  @statuses ~w(won lost void ungradeable)
+  # `unresolvable` ADDED 2026-10-07, and it is not a fourth flavour of verdict.
+  # won/lost/void are verdicts; `ungradeable` means "no outcome for some leg
+  # YET" and is retried on every settle pass; `unresolvable` means a leg can
+  # NEVER be dated -- it was recorded before 2026-10-06, so it carries no
+  # game_date, and the only thing that could supply one is a `board` row the
+  # batch has long since pruned. 19 entries, retried on every pass forever
+  # until shared.paperstore.retire_unresolvable stopped it.
+  #
+  # Kept in `recorded` and out of `settled`, exactly like ungradeable, so
+  # grade% still reports what the archive genuinely could not settle. Deleting
+  # the rows instead would drive grade% to 100% by construction.
+  @statuses ~w(won lost void ungradeable unresolvable)
 
   def statuses, do: @statuses
 
@@ -75,11 +86,21 @@ defmodule BoardLive.Paper do
       won: count(settled, "won"),
       lost: count(settled, "lost"),
       void: count(settled, "void"),
-      # PENDING and UNGRADEABLE are different states and the UI says so. Pending
-      # means the games have not been graded yet and the answer is coming;
-      # ungradeable means no answer will ever come.
+      # PENDING, UNGRADEABLE AND UNRESOLVABLE ARE THREE STATES AND THE UI SAYS
+      # SO. Pending has never been graded and its games may not have been
+      # played. Ungradeable was graded and the archive held nothing for at
+      # least one leg YET -- settle_espn and backfill widen coverage daily, so
+      # it is retried on every pass. Unresolvable is the only one that means
+      # never: a leg with no game_date and no board row left to supply one.
+      #
+      # THIS COMMENT USED TO SAY ungradeable "means no answer will ever come",
+      # which was the opposite of true and contradicted paperstore.pending's
+      # own docstring. It is what `unresolvable` now actually means, and the
+      # two were worth separating rather than leaving one word doing both jobs
+      # badly.
       pending: Enum.count(rows, &is_nil(&1.status)),
       ungradeable: count(rows, "ungradeable"),
+      unresolvable: count(rows, "unresolvable"),
       staked: staked,
       returned: returned,
       roi: if(staked > 0, do: returned / staked - 1.0)
@@ -112,6 +133,7 @@ defmodule BoardLive.Paper do
         lost: s.lost,
         pending: s.pending,
         ungradeable: s.ungradeable,
+        unresolvable: s.unresolvable,
         roi: s.roi,
         gradeable_pct:
           if(s.recorded > 0, do: 100.0 * s.settled / s.recorded, else: 0.0)
@@ -174,6 +196,7 @@ defmodule BoardLive.Paper do
         void: s.void,
         pending: s.pending,
         ungradeable: s.ungradeable,
+        unresolvable: s.unresolvable,
         roi: s.roi,
         gradeable_pct:
           if(s.recorded > 0, do: 100.0 * s.settled / s.recorded, else: 0.0)

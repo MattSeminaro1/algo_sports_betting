@@ -125,6 +125,100 @@ def test_a_push_alongside_a_miss_still_loses():
     assert paperstore.settle(_entry(legs), idx)["status"] == "lost"
 
 
+# ------------------------------------- a loss needs ONE fact, not all of them
+
+def test_a_known_miss_loses_the_entry_even_with_a_leg_still_UNKNOWN():
+    """THE 29-ENTRY BACKFILL, 2026-10-07.
+
+    settle() asked "are all the legs graded?" BEFORE "did any graded leg
+    miss?", so an entry with one leg known missed and one leg unknown was
+    reported as "cannot be graded" when it was already lost. Its own docstring
+    had said "one miss ends it" the whole time.
+
+    Measured on the archive: 29 of 73 ungradeable entries already had a missed
+    leg, taking grading from 94/175 (54%) to 123/175 (70%) with no new data.
+    """
+    legs = [_leg("A", "hits", 1.5), _leg("Nobody", "hits", 1.5)]
+    idx = _idx(("A", "hits", 1.0))      # A missed; Nobody has no outcome
+
+    r = paperstore.settle(_entry(legs), idx)
+
+    assert r["status"] == "lost", "a known miss was reported as ungradeable"
+    assert r["payout"] == 0.0
+    assert r["graded_legs"] == 1, "only one leg actually had an outcome"
+
+
+def test_a_miss_beats_an_unknown_in_a_3_leg_too():
+    """The real shape of the archive's backlog: 24 of the 29 were 3-leg
+    entries with 2 of 3 known."""
+    legs = [_leg("A", "hits", 1.5), _leg("B", "hits", 1.5),
+            _leg("Nobody", "hits", 1.5)]
+    idx = _idx(("A", "hits", 3.0), ("B", "hits", 0.0))     # B missed
+
+    r = paperstore.settle(_entry(legs), idx)
+
+    assert r["status"] == "lost"
+    assert r["graded_legs"] == 2
+
+
+def test_a_push_and_a_miss_with_a_leg_unknown_still_loses():
+    legs = [_leg("A", "hits", 1.0), _leg("B", "hits", 1.5),
+            _leg("Nobody", "hits", 1.5)]
+    idx = _idx(("A", "hits", 1.0),      # push
+               ("B", "hits", 1.0))      # missed
+
+    r = paperstore.settle(_entry(legs), idx)
+
+    assert r["status"] == "lost"
+    assert r["pushed"] == 1
+
+
+# THE OTHER HALF OF THE REORDER, and the one that keeps it honest: only a MISS
+# may decide early. A leg that HIT tells you nothing about the unknown one, so
+# those entries must stay unknown -- 44 of the 73 did.
+def test_a_leg_that_HIT_does_not_decide_an_entry_with_an_unknown_leg():
+    legs = [_leg("A", "hits", 1.5), _leg("Nobody", "hits", 1.5)]
+    idx = _idx(("A", "hits", 3.0))      # A hit; the rest is unknown
+
+    r = paperstore.settle(_entry(legs), idx)
+
+    assert r["status"] == "ungradeable"
+    assert r["payout"] is None
+
+
+def test_pushes_alone_with_an_unknown_leg_are_not_a_void():
+    """void means the stake comes back, which requires knowing nothing LOST.
+    An unknown leg can still lose, so this is not yet decided either way."""
+    legs = [_leg("A", "hits", 1.0), _leg("Nobody", "hits", 1.5)]
+    idx = _idx(("A", "hits", 1.0))      # push
+
+    assert paperstore.settle(_entry(legs), idx)["status"] == "ungradeable"
+
+
+def test_a_miss_from_an_AMBIGUOUS_date_is_still_a_miss():
+    """An ambiguous-date leg only gets a value when _agreed_value has checked
+    the verdict is identical on every candidate date -- so a miss derived that
+    way is a miss on any reading of the leg, and may decide the entry."""
+    legs = [_leg("A", "hits", 2.5), _leg("Nobody", "hits", 1.5)]
+    # Played either day; 1 and 2 both miss Over 2.5, so the verdict agrees.
+    cands = {(name_key("A"), "hits"): [1.0, 2.0]}
+
+    r = paperstore.settle(_entry(legs), {}, None, cands)
+
+    assert r["status"] == "lost"
+
+
+def test_an_ambiguous_date_whose_verdict_DISAGREES_decides_nothing():
+    legs = [_leg("A", "hits", 2.5), _leg("Nobody", "hits", 1.5)]
+    # 2 misses Over 2.5 and 3 clears it: the day matters, so it stays unknown.
+    cands = {(name_key("A"), "hits"): [2.0, 3.0]}
+
+    r = paperstore.settle(_entry(legs), {}, None, cands)
+
+    assert r["status"] == "ungradeable"
+    assert r["graded_legs"] == 0
+
+
 def test_an_ungradeable_leg_makes_the_entry_UNKNOWN_not_lost():
     """Counting unknowns as losses turns a coverage gap into a losing record,
     and would make the number look worse the less of the board can be graded."""

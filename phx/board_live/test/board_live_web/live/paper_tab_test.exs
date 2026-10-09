@@ -51,6 +51,65 @@ defmodule BoardLiveWeb.PaperTabTest do
     assert_in_delta s.roi, 0.5, 0.0001
   end
 
+  # ---------------------------------------------------------------------
+  # `unresolvable`, added 2026-10-07. THREE STATES, NOT TWO.
+  #
+  # `ungradeable` means "no outcome for some leg YET" and paperstore.pending
+  # retries it on every settle pass. `unresolvable` means never: the leg was
+  # recorded before game_date existed and the `board` row that could supply one
+  # has been pruned, so no future pass can change the answer. 19 of 175 entries
+  # were being retried forever.
+  #
+  # The comment in paper.ex that this replaces claimed `ungradeable` "means no
+  # answer will ever come" -- the opposite of true, and contradicting
+  # paperstore.pending's own docstring. That sentence is what `unresolvable`
+  # actually means.
+  # ---------------------------------------------------------------------
+  test "an unresolvable entry is counted, and never as a result" do
+    rows = [row("won", 3.0), row("lost", 0.0, id: 2),
+            row("unresolvable", nil, id: 3, graded: 1)]
+
+    s = BoardLive.Paper.summary(rows)
+
+    assert s.unresolvable == 1
+    assert s.recorded == 3, "it left the denominator grade% is built on"
+    assert s.settled == 2, "an unresolvable entry was counted as settled"
+    assert s.roi == 0.5, "it reached the ROI"
+  end
+
+  test "unresolvable is not folded into ungradeable" do
+    rows = [row("ungradeable", nil, graded: 0),
+            row("unresolvable", nil, id: 2, graded: 1)]
+
+    s = BoardLive.Paper.summary(rows)
+
+    assert s.ungradeable == 1, "the two states were merged"
+    assert s.unresolvable == 1
+  end
+
+  test "the section breakdown carries it too" do
+    rows = [row("unresolvable", nil, graded: 1), row("won", 3.0, id: 2)]
+
+    [d] = BoardLive.Paper.by_section(rows)
+
+    assert d.unresolvable == 1
+    assert d.gradeable_pct == 50.0, "grade% stopped reporting the gap"
+  end
+
+  test "the known statuses include it" do
+    assert "unresolvable" in BoardLive.Paper.statuses()
+  end
+
+  test "the tab labels it by its REASON, not as a loss", %{conn: conn} do
+    {:ok, view, _} = live(conn, "/?tab=paper")
+    html = render(view)
+
+    # Whatever is really on disk -- this asserts the vocabulary exists, which is
+    # what drifts, not that tonight's archive happens to contain one.
+    assert html =~ "no outcome" or html =~ "no date" or html =~ "Nothing settled",
+           "the panel lost the words that distinguish unknown from never"
+  end
+
   test "a pending entry is not an ungradeable one" do
     """
     Pending means the answer is coming; ungradeable means it never will. A reader

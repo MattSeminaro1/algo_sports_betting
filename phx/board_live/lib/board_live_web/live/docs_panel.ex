@@ -1206,7 +1206,12 @@ defmodule BoardLiveWeb.DocsPanel do
         as losses is how reported ROI once read &minus;16.6% against a real
         &minus;7.1%. An <strong>ungradeable</strong> entry is unknown rather than
         lost, and is excluded from both sides of the ROI, because folding unknowns
-        in makes the record look worse the LESS of the board can be graded. And
+        in makes the record look worse the LESS of the board can be graded -- it
+        means "no outcome for some leg YET" and is retried on every settle pass,
+        while <strong>unresolvable</strong> is the one that means never: a leg
+        recorded before <code>game_date</code> existed, whose date only a pruned
+        <code>board</code> row could supply. Both stay in grade%; neither is
+        priced. And
         <code>over_hit</code> is recorded from the over's point of view always, so
         an under read directly off it yields exactly its own complement.
       </p>
