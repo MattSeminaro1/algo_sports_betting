@@ -199,7 +199,15 @@ class TestATimeoutOverFinishedWorkIsNotAFailedRun:
                             lambda: (False, "claude timed out after 25 min"))
         monkeypatch.setattr(ca, "run_tests",
                             lambda: (tests_pass, "2943 passed"))
-        monkeypatch.setattr(ca, "coverage_now", lambda: 0.44)
+        # coverage_snapshot, not coverage_now: the run is judged on the ROW
+        # delta now, because the percentage could not show this job working
+        # (see coverage_snapshot's docstring -- twelve commits reported an
+        # unmoved figure). coverage_now still exists and reads this same dict.
+        monkeypatch.setattr(ca, "coverage_snapshot",
+                            lambda: {"pct": 0.44, "pct_of_mappable": 0.51,
+                                     "mapped_rows": 20_000,
+                                     "total_rows": 45_000,
+                                     "adjudicated_rows": 6_000})
         monkeypatch.setattr(ca, "_notify_done",
                             lambda *a, **k: None)
         monkeypatch.setattr(ca, "_notify_failed", lambda *a, **k: None)

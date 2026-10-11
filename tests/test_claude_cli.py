@@ -114,11 +114,95 @@ def test_the_privileged_profile_is_deliberately_not_sandboxed():
 
 def test_the_privileged_profile_still_returns_the_envelope():
     """No envelope, no cost and no token count -- so no visibility, which is
-    the entire reason this path stopped being a raw subprocess call."""
+    the entire reason this path stopped being a raw subprocess call.
+
+    `stream-json` since 2026-10-11, whose LAST line is the identical result
+    envelope `json` produced -- same cost and token fields -- plus one NDJSON
+    line per message on the way, which is where the agent's own Edit/Write
+    calls come from. The fence used to infer authorship from `git status` and
+    could not tell the agent's edit from a human's during the run.
+    """
     priv = claude_cli.build_privileged_command("claude.exe")
 
     assert "--output-format" in priv
-    assert priv[priv.index("--output-format") + 1] == "json"
+    assert priv[priv.index("--output-format") + 1] == "stream-json"
+    # The CLI REFUSES stream-json with -p unless --verbose is present, so this
+    # is a requirement rather than a debugging preference.
+    assert "--verbose" in priv
+
+
+def test_the_sealed_profile_is_left_on_the_plain_envelope(tmp_path):
+    """It holds `--tools ""` and cannot edit anything, so there is no
+    authorship to record -- and the analyst is the one path where a parsing
+    change would buy nothing and risk a nightly report."""
+    cmd = claude_cli.build_command("claude.exe", tmp_path / "mcp.json")
+
+    assert cmd[cmd.index("--output-format") + 1] == "json"
+
+
+# ------------------------------------- the agent's own account of what it wrote
+
+def test_the_write_tools_an_agent_used_are_recorded():
+    stream = "\n".join([
+        '{"type":"system","subtype":"init"}',
+        '{"type":"assistant","message":{"content":[{"type":"tool_use",'
+        '"name":"Write","input":{"file_path":"a/b.py","content":"x"}}]}}',
+        '{"type":"assistant","message":{"content":[{"type":"tool_use",'
+        '"name":"Edit","input":{"file_path":"c/d.ex"}}]}}',
+        '{"type":"result","result":"done","total_cost_usd":0.1}',
+    ])
+
+    doc, files = claude_cli._parse_stream(stream)
+
+    assert files == ["a/b.py", "c/d.ex"]
+    assert doc["result"] == "done", "the envelope was lost"
+
+
+def test_a_read_only_tool_is_not_an_edit():
+    """Read and Bash are not authorship claims. Bash especially: an agent can
+    edit through it, which is why this list never narrows the scope check."""
+    stream = ('{"type":"assistant","message":{"content":[{"type":"tool_use",'
+              '"name":"Read","input":{"file_path":"secrets.py"}}]}}')
+
+    _doc, files = claude_cli._parse_stream(stream)
+
+    assert files == []
+
+
+def test_a_single_json_document_is_not_mistaken_for_a_stream():
+    """The sealed profile still returns one object, and _invoke falls back to
+    json.loads when this returns no result event."""
+    doc, files = claude_cli._parse_stream('{"result":"hello","is_error":false}')
+
+    assert doc is None and files == []
+
+
+def test_an_unparseable_line_is_skipped_rather_than_fatal():
+    """This sits in front of the two agents that push to main."""
+    stream = "\n".join([
+        "not json at all",
+        '{"type":"assistant","message":{"content":[{"type":"tool_use",'
+        '"name":"Write","input":{"file_path":"a.py"}}]}}',
+        "{truncated",
+        '{"type":"result","result":"ok"}',
+    ])
+
+    doc, files = claude_cli._parse_stream(stream)
+
+    assert files == ["a.py"] and doc["result"] == "ok"
+
+
+def test_the_same_file_edited_twice_is_listed_once():
+    stream = "\n".join([
+        '{"type":"assistant","message":{"content":[{"type":"tool_use",'
+        '"name":"Edit","input":{"file_path":"a.py"}}]}}',
+        '{"type":"assistant","message":{"content":[{"type":"tool_use",'
+        '"name":"Edit","input":{"file_path":"a.py"}}]}}',
+    ])
+
+    _doc, files = claude_cli._parse_stream(stream)
+
+    assert files == ["a.py"]
 
 
 def test_a_privileged_run_reports_failure_rather_than_raising(monkeypatch):

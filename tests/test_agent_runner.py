@@ -119,10 +119,113 @@ def test_the_rejection_branch_reaches_the_run_log_not_only_stderr():
     import agents.runner as r_mod
 
     src = inspect.getsource(r_mod._run_writer)
-    scope_block = src.split("went outside its scope")[1][:400]
 
-    assert "parked on" in scope_block, "the error string omits the branch"
+    # Matched on the rec.fail() argument itself, not on the first occurrence of
+    # the phrase: "went outside its scope" now appears twice, the other being
+    # the no-change-on-retry refusal, and splitting on it found that one.
+    assert 'parked on {branch}' in src, "the recorded error omits the branch"
     assert "rec.update(branch=" in src, "the branch never reaches the run log"
+
+
+# ------------------------------------------------- one retry, and only one
+#
+# The agent cannot see the fence until it has hit it -- check_scope runs after
+# the model stops -- so the first it learns of a violation is that its whole
+# patch was reverted. 7 of 16 `sre` runs in the 14 days to 2026-10-07 died that
+# way, at ~$5 each, overwhelmingly on narrow misses a named path would fix.
+
+def _reject_then(monkeypatch, second_paths, ok_call=True):
+    """Out of scope on attempt 1; `second_paths` on attempt 2."""
+    calls = {"n": 0, "prompts": []}
+    parked = {"n": 0}
+
+    # returncode too: a retry that LANDS reaches the commit and push, which
+    # read it. The rejection-only tests above never got that far.
+    monkeypatch.setattr(
+        "agents.fence.git",
+        lambda *a, **k: type("R", (), {"stdout": "", "returncode": 0})())
+    monkeypatch.setattr("agents.fence.park",
+                        lambda b, r, paths=None: parked.update(n=parked["n"] + 1) or b)
+    monkeypatch.setattr(runner, "_run_tests", lambda **k: (True, ""))
+
+    def ask(prompt, **k):
+        calls["n"] += 1
+        calls["prompts"].append(prompt)
+        return (ok_call, "done")
+
+    monkeypatch.setattr("agents.claude_cli.ask_privileged", ask)
+
+    def changed():
+        return ["batch_pickem/payouts.py"] if calls["n"] == 1 else second_paths
+
+    monkeypatch.setattr("agents.fence.changed_paths", changed)
+    return calls, parked
+
+
+def test_a_scope_rejection_is_retried_once_with_the_refused_paths(monkeypatch):
+    calls, _ = _reject_then(monkeypatch, ["shared/feeds/espn.py"])
+
+    r = runner._run_writer(_writer_agent(), _Rec())
+
+    assert calls["n"] == 2, "the rejection was not retried"
+    assert "batch_pickem/payouts.py" in calls["prompts"][1],         "the retry did not name the path that was refused"
+    assert "last attempt" in calls["prompts"][1]
+    assert r["ok"] is True, "the in-scope second attempt did not land"
+
+
+def test_the_retry_gets_a_shorter_timeout_so_the_pair_fits_the_task_limit(
+        monkeypatch):
+    """The scheduled tasks carry a two-hour ExecutionTimeLimit, and past it
+    Windows kills the process with no run-log row at all."""
+    seen = []
+    monkeypatch.setattr("agents.fence.git",
+                        lambda *a, **k: type("R", (), {"stdout": ""})())
+    monkeypatch.setattr("agents.fence.park", lambda b, r, paths=None: b)
+    monkeypatch.setattr(runner, "_run_tests", lambda **k: (True, ""))
+    monkeypatch.setattr("agents.fence.changed_paths",
+                        lambda: ["batch_pickem/payouts.py"])
+
+    def ask(prompt, **k):
+        seen.append(k.get("timeout"))
+        return (True, "done")
+
+    monkeypatch.setattr("agents.claude_cli.ask_privileged", ask)
+
+    runner._run_writer(_writer_agent(), _Rec())
+
+    assert seen == [runner.WRITE_TIMEOUT_S, runner.RETRY_TIMEOUT_S]
+    assert runner.RETRY_TIMEOUT_S < runner.WRITE_TIMEOUT_S
+
+
+def test_a_second_rejection_stops_rather_than_guessing_again(monkeypatch):
+    """A second rejection means the hint did not help, and the right answer
+    then is a human."""
+    calls, parked = _reject_then(monkeypatch, ["batch_pickem/payouts.py"])
+
+    r = runner._run_writer(_writer_agent(), _Rec())
+
+    assert calls["n"] == 2, "it tried a third time"
+    assert r["ok"] is False and r["attempts"] == 2
+    assert parked["n"] == 2, "the second attempt was not parked too"
+
+
+def test_a_call_that_never_finished_is_not_retried(monkeypatch):
+    """A timeout or a session limit leaves no useful hint, and retrying into a
+    rate limit is what agents/budget.py exists to stop."""
+    calls, _ = _reject_then(monkeypatch, ["shared/feeds/espn.py"], ok_call=False)
+
+    runner._run_writer(_writer_agent(), _Rec())
+
+    assert calls["n"] == 1, "a failed call was retried"
+
+
+def test_the_retry_is_recorded_so_the_cost_is_attributable(monkeypatch):
+    _reject_then(monkeypatch, ["shared/feeds/espn.py"])
+
+    rec = _Rec()
+    runner._run_writer(_writer_agent(), rec)
+
+    assert rec.metrics.get("scope_retry") == 1
 
 
 def test_a_failing_suite_is_parked(monkeypatch):

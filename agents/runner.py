@@ -286,7 +286,51 @@ def _run_reader(agent: Agent, rec) -> dict:
     return {"ok": True, "said": said, "seconds": round(time.time() - started)}
 
 
-def _run_writer(agent: Agent, rec) -> dict:
+# A SCOPE REJECTION GETS ONE SECOND ATTEMPT, and only the second one.
+#
+# The agent cannot see the fence until it has hit it: check_scope runs after
+# the model stops, so the first it learns of a violation is that its whole
+# patch was reverted. In the 14 days to 2026-10-07 that cost 7 of 16 `sre` runs
+# and ~$5 each, and the rejections were overwhelmingly narrow -- markdown under
+# docs/, or an Elixir test beside the code it covers -- the kind of thing a
+# sentence naming the offending path fixes. Telling it which paths were refused
+# and asking again is cheaper than a human doing it tomorrow.
+#
+# BOUNDED AT EXACTLY ONE, for three reasons that each cap it independently:
+#
+#   * quota. agents/budget.py is blunt that the scarce resource is the session
+#     limit shared with the human who owns this box, and a retry doubles a
+#     run's share of it at 06:00-08:00.
+#   * wall clock. The scheduled tasks carry a two-hour ExecutionTimeLimit, and
+#     past it Windows kills the process with NO run-log row at all. 45 + 22.5
+#     minutes of model time plus two test runs of up to 15 fits; a third
+#     attempt does not, which is why RETRY_TIMEOUT_S is half.
+#   * a second rejection is evidence the hint did not help, and the right
+#     answer then is a human, not a third guess.
+#
+# NOT ATTEMPTED AFTER A FAILED CALL. A timeout or a session limit leaves no
+# useful hint and retrying into a rate limit is precisely what budget.py exists
+# to stop.
+RETRY_TIMEOUT_S = WRITE_TIMEOUT_S // 2
+
+
+def _retry_hint(violations: list[str], agent: Agent) -> str:
+    return (
+        "YOUR PREVIOUS ATTEMPT THIS RUN WAS REVERTED, and this is the retry.\n\n"
+        "Every file you changed was discarded because these paths are outside "
+        "the scope you are allowed to write:\n\n"
+        + "\n".join(f"  {v}" for v in violations)
+        + "\n\nThe work itself may have been right -- it was not judged. Do it "
+        "again WITHOUT touching those paths. If the change genuinely cannot be "
+        "made inside your scope, make no change at all and say so in your "
+        "report, naming the path you would need: that reaches a human, and a "
+        "second rejected patch does not.\n\nThis is your last attempt this run.")
+
+
+def _run_writer(agent: Agent, rec, attempt: int = 1,
+                retry_hint: str | None = None,
+                prior_violations: list[str] | None = None,
+                prior_branch: str | None = None) -> dict:
     """Let the agent change the repo, then decide whether to keep it."""
     from agents import claude_cli
 
@@ -342,8 +386,12 @@ def _run_writer(agent: Agent, rec) -> dict:
     if ctx:
         prompt = f"{prompt}\n\n{ctx}"
 
+    if retry_hint:
+        prompt = f"{prompt}\n\n{retry_hint}"
+
     ok_call, said = claude_cli.ask_privileged(
-        prompt, trace_name=agent.name, timeout=WRITE_TIMEOUT_S)
+        prompt, trace_name=agent.name,
+        timeout=WRITE_TIMEOUT_S if attempt == 1 else RETRY_TIMEOUT_S)
     rec.update(profile="write", cost_usd=claude_cli.LAST_COST.get(agent.name))
     # ok_call WENT INTO THE RETURNED DICT AND NEVER INTO THE RUN LOG, so the
     # one surface anybody reads said the run was fine. The sre run at
@@ -382,6 +430,27 @@ def _run_writer(agent: Agent, rec) -> dict:
 
     changed = sorted(set(fence.changed_paths()) | set(committed_files))
     if not changed:
+        # A RETRY THAT CHANGES NOTHING IS NOT "NOTHING WAS NEEDED". The first
+        # attempt was rejected on scope and its patch is on a branch, so the
+        # work is still outstanding and a human has to decide -- recording this
+        # as a clean sweep would hide exactly the run worth looking at. Caught
+        # by tests/test_self_commit_gate.py when the retry was added: a
+        # self-commit rejected on attempt 1 came back `ok` on attempt 2.
+        #
+        # It is also the outcome _retry_hint ASKS for when the change cannot be
+        # made in scope ("make no change at all and say so in your report"), so
+        # it is a correct refusal rather than a fault -- hence declined, with
+        # the branch named and the original violation kept.
+        if attempt == 2 and prior_violations:
+            why = (f"first attempt went outside its scope "
+                   f"({'; '.join(prior_violations)}); the retry made no "
+                   f"change. The patch is on {prior_branch} for a human.")
+            rec.update(changed=0, self_committed=False)
+            rec.decline(why)
+            return {"ok": False, "said": said, "changed": [], "why": why,
+                    "violations": prior_violations, "branch": prior_branch,
+                    "attempts": 2}
+
         # Not a failure. "I looked and there was nothing to fix" is the correct
         # outcome most days, and an agent that felt obliged to produce a diff
         # every run would be actively dangerous.
@@ -477,6 +546,33 @@ def _run_writer(agent: Agent, rec) -> dict:
         # `metrics.rejected`, which nothing reads, and a line on stderr.
         # a758e1a read that morning as a human's uncommitted work; it was this
         # gate, two hours earlier, reporting success.
+        # WHAT THE AGENT SAID IT EDITED, used for ATTRIBUTION AND NOT FOR
+        # GATING. The scope check above runs on the full git diff and must keep
+        # doing so: a write agent holds --dangerously-skip-permissions, so it
+        # can edit through Bash as easily as through Edit, and narrowing the
+        # gate to self-reported files would let anything written by a shell
+        # command past the fence entirely.
+        #
+        # What the report IS good for is the question a diff cannot answer --
+        # whether a reverted file was the agent's. stream-json gives the agent's
+        # own Edit/Write calls (agents/claude_cli._parse_stream), so a path in
+        # the diff that the agent never reported is either a human editing
+        # during the run or an edit made through the shell. Both are worth
+        # naming at the moment they are reverted, which is the surprise this
+        # whole path used to cause.
+        reported = claude_cli.LAST_FILES.get(agent.name) or []
+        if reported:
+            rel = {str(Path(p)).replace(str(ROOT) + "\\", "")
+                   .replace(str(ROOT) + "/", "").replace("\\", "/")
+                   for p in reported}
+            unreported = [p for p in changed if p not in rel]
+            rec.update(files_reported=len(rel), files_unreported=len(unreported))
+            if unreported:
+                print(f"  NOTE: {len(unreported)} reverted path(s) the agent "
+                      f"never reported editing -- a concurrent edit, or made "
+                      f"through the shell: {'; '.join(unreported[:5])}",
+                      file=sys.stderr)
+
         branch = _park(agent, "out of scope", changed)
         # THE BRANCH NAME GOES IN THE RUN LOG, not only on stderr. The whole
         # 2026-10-04 sequence happened because the only record that those files
@@ -489,8 +585,25 @@ def _run_writer(agent: Agent, rec) -> dict:
               f"Out of scope:", file=sys.stderr)
         for v in violations:
             print(f"  - {v}", file=sys.stderr)
+
+        # ONE RETRY, NOW THAT THE TREE IS CLEAN AGAIN. The park above is what
+        # makes this possible at all: before it, a second attempt would have
+        # started on the first attempt's dirty tree and declined immediately.
+        # Recursing rather than looping so the retry goes through every gate
+        # again -- dirty check, fresh HEAD, scope, tests, commit -- instead of
+        # a second copy of that chain drifting out of step with this one.
+        if attempt == 1 and ok_call:
+            rec.update(scope_retry=1)
+            print(f"  retrying once with the refused paths named "
+                  f"({RETRY_TIMEOUT_S // 60} min)", file=sys.stderr)
+            return _run_writer(agent, rec, attempt=2,
+                               retry_hint=_retry_hint(violations, agent),
+                               prior_violations=violations,
+                               prior_branch=branch)
+
         return {"ok": False, "said": said, "why": "went outside its scope",
-                "violations": violations, "branch": branch}
+                "violations": violations, "branch": branch,
+                "attempts": attempt}
 
     ok_tests, test_out = _run_tests()
     if not ok_tests:

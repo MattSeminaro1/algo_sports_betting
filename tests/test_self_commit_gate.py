@@ -118,7 +118,15 @@ def test_the_test_suite_RUNS_on_a_self_commit(wired):
 
 
 def test_the_committed_files_are_scope_checked(monkeypatch):
-    """An out-of-scope self-commit must be caught like any other."""
+    """An out-of-scope self-commit must be caught like any other.
+
+    THIS TEST CAUGHT THE RETRY'S FIRST BUG. With one retry added (2026-10-11),
+    attempt 1 rejected the self-commit and reset main, and attempt 2 then saw a
+    clean tree and no new commit -- so the run took the "nothing was needed"
+    early return and reported ok. A rejected first attempt whose retry changes
+    nothing is NOT a clean sweep: the work is outstanding and parked on a
+    branch, which is the run most worth looking at.
+    """
     g = _Git(head="aaaa111", after="bbbb222")
 
     def diff(*args, **kw):

@@ -116,8 +116,30 @@ def git(*args, timeout: int = 300) -> subprocess.CompletedProcess:
 # --------------------------------------------------------------- evidence
 
 def board_gaps() -> dict:
-    """Unmapped board stats per league, with row counts."""
-    from batch_pickem.league_markets import map_stat_for
+    """Unmapped board stats per league, with row counts.
+
+    AN ADJUDICATED "NO" IS NOT A GAP, and conflating the two is what made this
+    job look busy and achieve nothing. A league's `stat_map` holds two different
+    things: a stat that is ABSENT has never been looked at, and a stat PRESENT
+    and mapped to None has been looked at and deliberately rejected -- Anytime
+    TDs is a yes/no market with no line, Rush Attempts is NFL-only and CFB
+    rejects it, period lines would price a quarter against a full game.
+    `map_stat_for` returns None for both, so both landed in `gaps` and were
+    handed to the agent every morning as open work.
+
+    Measured 2026-10-11: of 57,847 board rows, 7,954 across 79 stats were
+    already adjudicated and still being presented as gaps. That is what the
+    twelve "[auto] coverage audit: 42.6% -> 42.6%" commits were doing -- 184 to
+    485 lines a run of re-argued rejections and their tests, landing real
+    documentation and zero mappings, because the stats on offer had all been
+    decided already. The headline percentage was accurate and useless: it could
+    not move, and nothing said why.
+
+    So the three states are counted separately. `gaps` keeps ONLY the genuinely
+    unexamined stats, which is the list worth an agent's morning; `adjudicated`
+    carries the rest so the number is still visible rather than quietly dropped.
+    """
+    from batch_pickem.league_markets import LEAGUES, map_stat_for
     from shared import db
 
     rows = db.connect().execute(
@@ -126,20 +148,36 @@ def board_gaps() -> dict:
     out: dict[str, dict] = {}
     for r in rows:
         lg = (r["league"] or "").upper()
-        e = out.setdefault(lg, {"mapped": 0, "unmapped": 0, "gaps": []})
+        e = out.setdefault(lg, {"mapped": 0, "unmapped": 0, "adjudicated": 0,
+                                "gaps": [], "adjudicated_stats": []})
         try:
             m = map_stat_for(lg, r["stat"])
         except Exception:                       # noqa: BLE001
             m = None
         if m:
             e["mapped"] += r["n"]
+            continue
+
+        e["unmapped"] += r["n"]
+        # PRESENT-AND-None is the adjudication. `.get()` cannot tell it from
+        # absent, which is the whole bug, so membership is the test.
+        stat_map = (LEAGUES.get(lg) or {}).get("stat_map") or {}
+        if (r["stat"] or "").strip().lower() in stat_map:
+            e["adjudicated"] += r["n"]
+            e["adjudicated_stats"].append({"stat": r["stat"], "rows": r["n"]})
         else:
-            e["unmapped"] += r["n"]
             e["gaps"].append({"stat": r["stat"], "rows": r["n"]})
+
     for e in out.values():
         e["gaps"].sort(key=lambda g: -g["rows"])
+        e["adjudicated_stats"].sort(key=lambda g: -g["rows"])
         e["total"] = e["mapped"] + e["unmapped"]
         e["coverage"] = round(e["mapped"] / e["total"], 4) if e["total"] else 0.0
+        # Against what is actually reachable. The whole-board figure counts
+        # rows nobody will ever map and so understates the work by design.
+        reachable = e["total"] - e["adjudicated"]
+        e["coverage_of_mappable"] = (round(e["mapped"] / reachable, 4)
+                                     if reachable else 0.0)
     return out
 
 
@@ -294,6 +332,9 @@ def gather(max_leagues: int = 8) -> dict:
         "generated_at": datetime.datetime.now().isoformat(timespec="seconds"),
         "board_total_rows": sum(e["total"] for e in cov.values()),
         "board_mapped_rows": sum(e["mapped"] for e in cov.values()),
+        # Rows nobody will ever map, kept out of the denominator a run is
+        # judged by. 7,954 of 57,847 on 2026-10-11.
+        "board_adjudicated_rows": sum(e["adjudicated"] for e in cov.values()),
         "configured_leagues": {k: v["sport_key"] for k, v in LEAGUES.items()},
         "previously_rejected": NO_BOOK_REFERENCE,
         "leagues": [],
@@ -308,6 +349,14 @@ def gather(max_leagues: int = 8) -> dict:
             "previously_rejected": NO_BOOK_REFERENCE.get(lg)
                                    or NO_BOOK_REFERENCE.get(lg.title()),
             "unmapped_stats": big[:20],
+            # ALREADY DECIDED, SHOWN SO IT IS NOT RE-ARGUED. These used to be
+            # mixed into `unmapped_stats`, so the agent spent its morning
+            # re-adjudicating Anytime TDs and the rejections it had written
+            # itself the week before -- see board_gaps(). Named and separated,
+            # with the row counts, so the reasoning is still available for a
+            # genuine reversal without being offered as open work.
+            "already_adjudicated": e["adjudicated_stats"][:20],
+            "coverage_of_mappable": e["coverage_of_mappable"],
             "candidate_sports": [],
         }
         keys = ([cfg["sport_key"]] if cfg else
@@ -495,10 +544,42 @@ def run_tests() -> tuple[bool, str]:
 
 
 def coverage_now() -> float:
+    return coverage_snapshot()["pct"]
+
+
+def _snapshot_of(packet: dict) -> dict:
+    """The same three numbers, read off an evidence packet already in hand."""
+    tot = packet.get("board_total_rows") or 0
+    mp = packet.get("board_mapped_rows") or 0
+    adj = packet.get("board_adjudicated_rows") or 0
+    reachable = tot - adj
+    return {"pct": mp / tot if tot else 0.0,
+            "pct_of_mappable": mp / reachable if reachable else 0.0,
+            "mapped_rows": mp, "total_rows": tot, "adjudicated_rows": adj}
+
+
+def coverage_snapshot() -> dict:
+    """Coverage three ways, because one of them cannot show this job working.
+
+    MAPPED ROWS IS THE NUMBER A RUN MOVES. The headline percentage divides by
+    the whole board, 61% of which sits in leagues LEAGUES does not configure at
+    all (SOCCER alone is 20,548 rows), so a run that maps a 926-row NFL stat
+    shifts it by 1.6 points while three small ones shift it by less than the one
+    decimal place the commit message prints. Twelve consecutive commits reported
+    "X% -> X%" and nobody could tell whether that meant careful work or none.
+
+    So the commit message and the notification now lead with the ROW DELTA,
+    which is integer, attributable and cannot round to invisible, and keep both
+    percentages beside it for context.
+    """
     cov = board_gaps()
     tot = sum(e["total"] for e in cov.values())
     mp = sum(e["mapped"] for e in cov.values())
-    return mp / tot if tot else 0.0
+    adj = sum(e["adjudicated"] for e in cov.values())
+    reachable = tot - adj
+    return {"pct": mp / tot if tot else 0.0,
+            "pct_of_mappable": mp / reachable if reachable else 0.0,
+            "mapped_rows": mp, "total_rows": tot, "adjudicated_rows": adj}
 
 
 def main() -> None:
@@ -531,10 +612,16 @@ def _main(args, rec=None) -> None:
     packet = gather()
     EVIDENCE.parent.mkdir(parents=True, exist_ok=True)
     EVIDENCE.write_text(json.dumps(packet, indent=2), encoding="utf-8")
-    before = packet["board_mapped_rows"] / max(packet["board_total_rows"], 1)
+    # FROM THE PACKET, NOT A SECOND QUERY. The packet is the snapshot the agent
+    # was shown, so judging the run against anything else compares its work to
+    # a board it never saw -- and re-reading here would also make this function
+    # need a `board` table that every test of the gates below stubs out.
+    snap_before = _snapshot_of(packet)
+    before = snap_before["pct"]
     if rec:
         rec.update(board_rows=packet["board_total_rows"],
-                   mapped_before=round(before, 4))
+                   mapped_before=round(before, 4),
+                   mapped_rows_before=snap_before["mapped_rows"])
     print(f"  {packet['board_total_rows']} board rows, "
           f"{before*100:.1f}% mapped")
     for lg in packet["leagues"]:
@@ -659,17 +746,32 @@ def _main(args, rec=None) -> None:
         raise SystemExit(f"{cut_off}{'; ' if cut_off else ''}tests failed; "
                          f"reverted to {head[:7]}.\n{test_out}")
 
-    after = coverage_now()
+    snap_after = coverage_snapshot()
+    after = snap_after["pct"]
+    gained = snap_after["mapped_rows"] - snap_before["mapped_rows"]
     if rec:
-        rec.update(mapped_after=round(after, 4))
+        rec.update(mapped_after=round(after, 4),
+                   mapped_rows_after=snap_after["mapped_rows"],
+                   rows_gained=gained)
     summary_path = ROOT / "data" / "coverage_summary.txt"
     summary = (summary_path.read_text(encoding="utf-8").strip()
                if summary_path.exists() else said[-800:])
 
+    # THE SUBJECT SAYS WHAT CHANGED, and "0 new rows mapped" is the most useful
+    # thing it can say. Twelve commits in a row reported an unmoved percentage
+    # while landing 184 to 485 lines each; a run that maps nothing now says so
+    # in the first five words, which makes a week of them visible in
+    # `git log --oneline` instead of requiring someone to diff every one.
+    headline = (f"+{gained} rows mapped" if gained > 0
+                else "0 new rows mapped" if gained == 0
+                else f"{gained} rows mapped (COVERAGE WENT DOWN)")
     git("add", "-A")
     git("commit", "-m",
-        f"[auto] coverage audit: {before*100:.1f}% -> {after*100:.1f}% of the "
-        f"board mapped\n\n{summary[:3000]}\n\nDecided unattended by "
+        f"[auto] coverage audit: {headline}; "
+        f"{before*100:.1f}% -> {after*100:.1f}% of the board, "
+        f"{snap_before['pct_of_mappable']*100:.1f}% -> "
+        f"{snap_after['pct_of_mappable']*100:.1f}% of the mappable part"
+        f"\n\n{summary[:3000]}\n\nDecided unattended by "
         f"run.coverage_audit. NOT REVIEWED BY A HUMAN.")
     sha = git("rev-parse", "--short", "HEAD").stdout.strip()
     push = git("push", "origin", "main")

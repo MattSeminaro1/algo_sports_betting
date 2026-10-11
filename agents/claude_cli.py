@@ -202,10 +202,82 @@ def build_privileged_command(cli: str, model: str | None = None) -> list[str]:
            # subprocess call: it carries the cost, tokens and turn count that
            # make the run visible in Langfuse. Without it these two agents --
            # the ones that push to main -- were the ones nobody could see.
-           "--output-format", "json"]
+           # STREAM-JSON SO THE FENCE KNOWS WHOSE EDIT IT IS JUDGING.
+           #
+           # `json` returns one envelope at the end and nothing about what
+           # happened on the way, so agents/fence.py had to infer authorship
+           # from `git status` -- and a diff cannot tell the agent's edit from
+           # one a human made during the forty-five minutes it was running.
+           # That ambiguity is the whole reason a scope rejection used to leave
+           # the tree dirty rather than revert it, which cost thirteen declined
+           # runs in the three days to 2026-10-11.
+           #
+           # stream-json emits one NDJSON line per message, and an assistant
+           # message carries its `tool_use` blocks with `input.file_path`. So
+           # the agent's OWN Edit/Write calls are recorded, and the git diff
+           # becomes a cross-check rather than the evidence. The last line is
+           # `{"type":"result", ...}` -- the identical envelope `json` produced,
+           # with the same cost and token fields -- so nothing downstream of
+           # _invoke changes.
+           #
+           # --verbose is REQUIRED by the CLI alongside -p and stream-json, not
+           # a debugging preference; without it the format is refused.
+           #
+           # THE SEALED PROFILE IS DELIBERATELY NOT CHANGED. It holds
+           # `--tools ""` and cannot edit anything, so there is no authorship to
+           # record, and the analyst is the one path where a parsing change
+           # would buy nothing and risk a nightly report.
+           "--output-format", "stream-json", "--verbose"]
     if model:
         cmd += ["--model", model]
     return cmd
+
+
+# Tools that change a file on disk, and the key each one names it with.
+_WRITE_TOOLS = {"Write": "file_path", "Edit": "file_path",
+                "MultiEdit": "file_path", "NotebookEdit": "notebook_path"}
+
+# trace_name -> the files that run's agent edited, as IT reported them.
+LAST_FILES: dict[str, list[str]] = {}
+
+
+def _parse_stream(stdout: str) -> tuple[dict | None, list[str]]:
+    """(final result envelope, files the agent edited) from NDJSON output.
+
+    TOLERANT BY DESIGN, because this sits in front of the two agents that push
+    to main. A line that will not parse is skipped rather than fatal, and a
+    stdout that is not NDJSON at all returns (None, []) so the caller falls
+    back to reading it as a single JSON document -- which is exactly what the
+    sealed profile still produces.
+    """
+    doc: dict | None = None
+    files: list[str] = []
+    for line in stdout.splitlines():
+        line = line.strip()
+        if not line or not line.startswith("{"):
+            continue
+        try:
+            ev = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(ev, dict):
+            continue
+        if ev.get("type") == "result":
+            doc = ev
+        elif ev.get("type") == "assistant":
+            content = (ev.get("message") or {}).get("content") or []
+            for block in content:
+                if not isinstance(block, dict):
+                    continue
+                if block.get("type") != "tool_use":
+                    continue
+                key = _WRITE_TOOLS.get(block.get("name") or "")
+                if not key:
+                    continue
+                path = (block.get("input") or {}).get(key)
+                if isinstance(path, str) and path and path not in files:
+                    files.append(path)
+    return doc, files
 
 
 def build_command(cli: str, config_path: Path,
@@ -395,12 +467,16 @@ def _invoke(cmd: list[str], prompt: str, trace_name: str, timeout: int,
         return False, why
     seconds = time.monotonic() - started
 
-    # --output-format json wraps the answer, but a CLI that fell back to plain
-    # text should still produce a report rather than a parse error.
-    try:
-        doc = json.loads(r.stdout)
-    except json.JSONDecodeError:
-        doc = None
+    # NDJSON FIRST (the privileged profile), then a single document (the sealed
+    # one), then plain text. A CLI that fell back to prose should still produce
+    # a report rather than a parse error.
+    doc, edited = _parse_stream(r.stdout)
+    LAST_FILES[trace_name] = edited
+    if doc is None:
+        try:
+            doc = json.loads(r.stdout)
+        except json.JSONDecodeError:
+            doc = None
 
     # TRACE THE FAILURES TOO. A trace that only covers the runs that worked
     # answers the least interesting version of "what are my agents doing" --
