@@ -50,6 +50,54 @@ defmodule BoardLive.MarketMap do
     "player_receiving_yards" => "Receiving Yards",
     "player_interceptions" => "INT",
     "player_longest_reception" => "Longest Reception",
+    # --- FOOTBALL ALIASES, added 2026-10-10. The feed spells several football
+    # markets two ways, and this map knew only the long one: on the Control
+    # tab's unmapped list that day, player_rush_yds (424k), player_pass_yds
+    # (367k), player_rec_yds (316k) and player_reception_yds (766k) were all
+    # being dropped while their long twins above matched. Every label behind
+    # them in data/coverage_evidence.json (2026-10-09) is FULL-GAME --
+    # "Rushing Yards", "Pass Yards", "Receiving Yards" -- and the short three
+    # carry bovada and fanduel, consensus books the long spellings do not.
+    #
+    # player_pass_completions and player_kicking_points are new stats, not
+    # aliases: 80 standard Pass Completions and 63 standard Kicking Points
+    # rows across NFL and CFB matched nothing on 2026-10-10.
+    #
+    # TRANSCRIBED, NOT DERIVED: each key is one shared/feeds/parlayapi.py's
+    # PARLAY_TO_ODDS_MARKET already normalises, to a canonical that BOTH
+    # NFL_MAP and CFB_MAP in batch_pickem/league_markets.py accept. Both maps,
+    # because this one has no league dimension and NFL and CFB share stat
+    # names. That rule is what keeps three tempting neighbours OUT:
+    #   * player_rush_attempts / player_pass_attempts (and the -ing forms) and
+    #     player_rush_reception_yds -- NFL_MAP accepts them, CFB_MAP rejects
+    #     them, and mapping them here would match CFB rows anyway. Needs a
+    #     league dimension first.
+    #   * player_pass_tds -- both maps accept "pass tds", but the RAW key is
+    #     labelled "1Q Pass TDs" / "1H Pass TDs" on some books (league_markets
+    #     records both), which would price a period line against full-game
+    #     rows. player_passing_tds above is the safe spelling.
+    #
+    # AND THE TWO BIGGEST UNMAPPED KEYS ARE NOT OVERSIGHTS, noted here because
+    # a reader checking the Control tab's list will see them at the top and
+    # wonder. Both are excluded by the FIRST half of the rule above:
+    #
+    #   * player_anytime_touchdowns (968,867 seen) and player_anytime_td
+    #     (197,322) -- the largest unmapped markets on the board, and neither
+    #     is in PARLAY_TO_ODDS_MARKET at all. They are also yes/no markets
+    #     with no line, so there is no over/under for a board row to be priced
+    #     against; a stat_type here would match nothing and mean nothing.
+    #   * player_passing_touchdowns (155,103) -- normalises to player_pass_tds,
+    #     which both maps accept, so the both-maps rule would admit it. It is
+    #     held out anyway because it is the SAME market as the raw
+    #     player_pass_tds key excluded just above, and carries the same period
+    #     labelling. Mapping one spelling and not the other would be worse
+    #     than mapping neither.
+    "player_rush_yds" => "Rush Yards",
+    "player_pass_yds" => "Pass Yards",
+    "player_rec_yds" => "Receiving Yards",
+    "player_reception_yds" => "Receiving Yards",
+    "player_pass_completions" => "Pass Completions",
+    "player_kicking_points" => "Kicking Points",
     "player_points" => "Points",
     "player_rebounds" => "Rebounds",
     "player_assists" => "Assists",

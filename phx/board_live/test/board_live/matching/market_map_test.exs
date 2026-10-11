@@ -46,6 +46,31 @@ defmodule BoardLive.MarketMapTest do
     end
   end
 
+  # Added 2026-10-10. The short spellings are the SAME full-game markets as the
+  # long ones already mapped (labels "Rushing Yards" / "Pass Yards" /
+  # "Receiving Yards" in coverage_evidence.json), so both must land on one
+  # stat_type -- a split here would match one book and not the other.
+  test "football short-spelling aliases land on the same stat as the long ones" do
+    assert MarketMap.to_stat_type("player_rush_yds") == MarketMap.to_stat_type("player_rushing_yards")
+    assert MarketMap.to_stat_type("player_pass_yds") == MarketMap.to_stat_type("player_passing_yards")
+    assert MarketMap.to_stat_type("player_rec_yds") == "Receiving Yards"
+    assert MarketMap.to_stat_type("player_reception_yds") == "Receiving Yards"
+    assert MarketMap.to_stat_type("player_pass_completions") == "Pass Completions"
+    assert MarketMap.to_stat_type("player_kicking_points") == "Kicking Points"
+  end
+
+  # The map has no league dimension, so a key is only safe if NFL_MAP AND
+  # CFB_MAP both accept its stat. These are NFL-accepted, CFB-rejected
+  # (attempts, rush+rec), or period-labelled on some books (player_pass_tds:
+  # "1Q Pass TDs"). Mapping any of them prices rows it must not.
+  test "football keys that need a league or period dimension stay unmapped" do
+    for key <- ~w(player_rush_attempts player_rushing_attempts player_pass_attempts
+                  player_passing_attempts player_rush_reception_yds player_pass_tds) do
+      assert MarketMap.to_stat_type(key) == nil,
+             "#{key} is unsafe in a sport-blind map -- see the alias note in market_map.ex"
+    end
+  end
+
   # player_hits is the sharpest one: icehockey_nhl's own feed key for a body
   # check, which normalize_market sends to BASEBALL's `batter_hits` because it
   # is sport-blind. It would be the right event under a canonical name and

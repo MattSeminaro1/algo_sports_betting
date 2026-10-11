@@ -823,6 +823,11 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     assert html =~ "NHL1P"
     assert html =~ "Headshots on Maps 1+2"
     assert html =~ "player_total_saves"
+    # The 2026-10-10 football aliases, and the both-maps rule that kept the
+    # attempts keys and raw player_pass_tds out.
+    assert html =~ "player_kicking_points"
+    assert html =~ "both <code>NFL_MAP</code> and <code>CFB_MAP</code>"
+    assert html =~ "1Q Pass TDs"
     # The season-league half of the guard widening, including the fact that
     # NFLSZN was the already-live exposure rather than a hockey-only concern.
     assert html =~ "NFLSZN"

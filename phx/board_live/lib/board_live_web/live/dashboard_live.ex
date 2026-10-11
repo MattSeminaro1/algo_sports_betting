@@ -1318,9 +1318,9 @@ defmodule BoardLiveWeb.DashboardLive do
         <p class="text-xs text-gray-500 mb-2">
           A deliberate subset of <code>batch_pickem/league_markets.py</code>'s
           full,
-          hand-curated table -- just the markets observed live across the 4
-          streamed sports (baseball_mlb, americanfootball_nfl,
-          americanfootball_ncaaf, basketball_nba), verified against real
+          hand-curated table -- just the markets observed live across the
+          {length(BoardLive.ParlaySupervisor.sports())} streamed sports
+          ({Enum.join(BoardLive.ParlaySupervisor.sports(), ", ")}), verified against real
           stat_type strings pulled from the board. Anything not listed here
           is real, narrower coverage, not a bug -- see the Docs tab's
           BoardLive.MarketMap section for the full reasoning and its one

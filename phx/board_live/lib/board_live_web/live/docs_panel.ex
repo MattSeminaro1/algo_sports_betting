@@ -787,6 +787,21 @@ defmodule BoardLiveWeb.DocsPanel do
         map by pattern-matching names fails a test.
       </p>
       <p>
+        Six football keys added 2026-10-10 follow the same transcription rule,
+        plus one more because this map has no league dimension and NFL and CFB
+        share stat names: a key goes in only if <code>PARLAY_TO_ODDS_MARKET</code>
+        already normalises it AND both <code>NFL_MAP</code> and <code>CFB_MAP</code>
+        accept its stat. Four are short spellings of yardage markets already
+        mapped under their long names (<code>player_rush_yds</code>,
+        <code>player_pass_yds</code>, <code>player_rec_yds</code>,
+        <code>player_reception_yds</code>), carrying books the long spellings do
+        not; two are stats that matched nothing before
+        (<code>player_pass_completions</code>, <code>player_kicking_points</code>).
+        Left out on purpose: rush/pass attempts and rush+rec yards (CFB_MAP
+        rejects them) and the raw <code>player_pass_tds</code> key, which some
+        books label "1Q Pass TDs".
+      </p>
+      <p>
         One trap is worth naming because this map has NO sport dimension:
         <code>league_markets.py</code>
         records that esports/CS2's own <code>player_shots_on_goal</code>
