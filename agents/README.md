@@ -63,9 +63,11 @@ Tracing never breaks the work: every failure in that path is swallowed and
 printed to stderr, because a Langfuse outage taking down the nightly analyst
 is worse than a missing trace.
 
-**A model API key** — only for `--backend crew`. Codestral's Experiment tier at
-<https://console.mistral.ai/> is 1B tokens/month and the only free allowance
-sized for agent work. You do not need it to run the analyst.
+**No model API key.** There was one, for `--backend crew`, and that backend was
+removed on 2026-10-11 (`c0ded7b`) along with CrewAI itself. Every agent runs on
+the Claude Code CLI already installed on this box, under a subscription. What
+is scarce is the session quota those runs share with the human who owns the
+box, not a bill — see `agents/budget.py`.
 
 ```json
 {
@@ -103,7 +105,6 @@ The analyst also keeps its own entry point, which is what the 10:05 task runs:
 python -m agents.analyst --dry-run          # show config and prompt, call nothing
 python -m agents.analyst                    # the standing questions
 python -m agents.analyst --ask "why did graded_legs collapse on 09-24?"
-python -m agents.analyst --backend crew     # CrewAI instead, needs a model key
 ```
 
 Reports land in `data/agents/`.
@@ -238,9 +239,12 @@ prompt out of argv on both profiles and asserts it still arrives on stdin.
 
 ## The fence (the sealed profile)
 
-Both backends reach the archive through the same three tools in
-`agents/tools.py` — the CLI over MCP (`agents/mcp_server.py`), CrewAI directly
-— so there is one fence to get right rather than two to keep in sync.
+Every agent reaches the archive through the same three tools in
+`agents/tools.py`, over MCP (`agents/mcp_server.py`) — one fence rather than
+two to keep in sync. That was the reason for sharing them when there were two
+backends, and it is why removing CrewAI changed nothing here: the `@tool`
+decorator those tools carried was the only thing the framework supplied, and it
+is now fifteen local lines in the same file.
 
 **The SQL gate.** A statement must BEGIN with `SELECT`, `WITH`, `EXPLAIN` or an
 introspection pragma, one per call. This is an allowlist because `mode=ro` is
