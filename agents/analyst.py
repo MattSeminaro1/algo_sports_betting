@@ -3,22 +3,32 @@
     python -m agents.analyst                      # today's standing questions
     python -m agents.analyst --ask "..."          # one question
     python -m agents.analyst --dry-run            # show the setup, call nothing
-    python -m agents.analyst --backend crew       # CrewAI + a model API key
 
 WHY THIS ONE FIRST. It is the only agent whose worst case is a wrong sentence
 in a file. It has no write path -- see agents/tools.py, where the fence is a
 keyword allowlist over a `mode=ro` SQLite handle rather than an instruction --
 so it can be given wide latitude to look wherever it likes.
 
-TWO BACKENDS, AND THE DEFAULT IS THE CLI. `cli` drives the Claude Code
-installation already on this box through agents/claude_cli.py: no second API
-key, no per-token cost, and a stronger model than the free tier of anything
-else. `crew` is the original CrewAI path and still works, but it needs a model
-API key and exists mainly so this is not locked to one vendor's CLI.
+ONE BACKEND. It drives the Claude Code installation already on this box
+through agents/claude_cli.py: no second API key, no per-token cost, and a
+stronger model than the free tier of anything else.
 
-Both reach the archive through the same three tools in agents/tools.py -- the
-CLI over MCP, CrewAI directly -- so there is one fence to get right rather
-than two to keep in sync.
+THE CREWAI BACKEND WAS REMOVED 2026-10-11, and it had already stopped being
+runnable. It was kept "so this is not locked to one vendor's CLI", which reads
+well until you check it: `agent_api_key` was unset, `litellm` was not installed
+in the venv, so `--backend crew` died on import rather than falling back. A
+fallback that cannot execute is not a fallback, it is 12 MB of dependency and a
+second code path to keep in sync with the one that runs.
+
+It also could not have matched the sandbox. agents/claude_cli.py pins
+`--tools ""`, `--strict-mcp-config`, `--restricted` and
+`--permission-prompts none`; CrewAI's equivalent was the tool list alone, and
+agents/mcp_server.py records an early adversarial run reading
+config.local.json through a Bash call no rule had approved. If a second vendor
+is ever wanted, the thing to port is that sandbox, not this code.
+
+The archive is still reached through the three tools in agents/tools.py, now
+over MCP only -- one fence rather than two to keep in sync.
 
 WHAT IT IS TOLD NOT TO DO, and why each one is here rather than assumed:
 
@@ -46,8 +56,7 @@ import datetime
 import sys
 from pathlib import Path
 
-from shared.config import (get_agent_api_key, get_agent_model,
-                           get_langfuse_keys)
+from shared.config import get_langfuse_keys
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT_DIR = ROOT / "data" / "agents"
@@ -89,34 +98,10 @@ def _langfuse():
         return None
 
 
-def build_agent():
-    from crewai import Agent, LLM
-
-    from agents.tools import job_health, list_schema, run_sql
-
-    key = get_agent_api_key()
-    if not key:
-        raise RuntimeError(
-            "No agent API key. Set AGENT_API_KEY, or add "
-            '{"agent_api_key": "..."} to config.local.json. '
-            "Codestral's free Experiment tier (1B tokens/month) is the default "
-            "model -- see https://console.mistral.ai/")
-
-    return Agent(
-        role="Betting data analyst",
-        goal=("Find what is WRONG or SURPRISING in the archive and say so "
-              "plainly, with the sample size attached."),
-        backstory=BRIEFING,
-        tools=[run_sql, list_schema, job_health],
-        llm=LLM(model=get_agent_model(), api_key=key),
-        verbose=True,
-        allow_delegation=False,
-    )
-
-
-# The backstory belongs to the analyst, not to CrewAI, so the CLI backend gets
-# the same one. Two divergent briefings would mean the sceptical one is
-# whichever backend happened to be edited last.
+# The backstory belongs to the analyst. It was shared between the two backends
+# deliberately, so the sceptical briefing could not become whichever one was
+# edited last; with CrewAI gone there is one reader and the same reason to keep
+# it in one place.
 BRIEFING = (
     "You are a betting data analyst auditing an archive that has repeatedly "
     "fooled its own authors. A ranking rule once maximised reported edge by "
@@ -147,12 +132,11 @@ def _run_cli(prompt: str) -> str:
     return claude_cli.ask(f"{prompt}\n\n{EXPECTED}", system=BRIEFING)
 
 
-def run(question: str | None = None, dry_run: bool = False,
-        backend: str = "cli") -> str:
+def run(question: str | None = None, dry_run: bool = False) -> str:
     prompt = question or STANDING_QUESTIONS
 
     if dry_run:
-        _dry_run(prompt, backend)
+        _dry_run(prompt)
         return ""
 
     # RECORDED IN THE RUN LOG, because "did the analyst run last night" has to
@@ -166,36 +150,35 @@ def run(question: str | None = None, dry_run: bool = False,
     # is how a job looks healthy because somebody ran it by hand on the day it
     # failed.
     if question:
-        result = _ask(prompt, backend)
+        result = _ask(prompt)
         print(result)
         return _write_report(prompt, result)
 
     from shared import runlog
 
     with runlog.track("analyst") as rec:
-        result = _ask(prompt, backend)
-        rec.update(backend=backend, chars=len(result))
+        result = _ask(prompt)
+        # `backend` stayed in the run log after CrewAI was removed: the rows
+        # written before 2026-10-11 carry "cli" or "crew" and a column that
+        # silently stops being written reads as missing data rather than a
+        # retired choice.
+        rec.update(backend="cli", chars=len(result))
     print(result)
     return _write_report(prompt, result)
 
 
-def _ask(prompt: str, backend: str) -> str:
-    return _run_cli(prompt) if backend == "cli" else _run_crew(prompt)
+def _ask(prompt: str) -> str:
+    return _run_cli(prompt)
 
 
-def _dry_run(prompt: str, backend: str) -> None:
+def _dry_run(prompt: str) -> None:
     from agents import claude_cli
 
-    print(f"backend : {backend}")
-    if backend == "cli":
-        cli = claude_cli.find_cli()
-        print(f"claude  : {cli or 'NOT FOUND'}")
-        print(f"tools   : {', '.join(claude_cli.TOOLS)}")
-        print("sandbox : --tools '' (no Bash/Read/Glob/WebFetch), "
-              "--strict-mcp-config, --restricted, --permission-prompts none")
-    else:
-        print(f"model   : {get_agent_model()}")
-        print(f"api key : {'set' if get_agent_api_key() else 'NOT SET'}")
+    cli = claude_cli.find_cli()
+    print(f"claude  : {cli or 'NOT FOUND'}")
+    print(f"tools   : {', '.join(claude_cli.TOOLS)}")
+    print("sandbox : --tools '' (no Bash/Read/Glob/WebFetch), "
+          "--strict-mcp-config, --restricted, --permission-prompts none")
     p, _s, host = get_langfuse_keys()
     print(f"langfuse: {'configured -> ' + host if p else 'not configured'}")
     print(f"\nwould ask:\n{prompt}")
@@ -211,35 +194,13 @@ def _write_report(prompt: str, result: str) -> str:
     return result
 
 
-def _run_crew(prompt: str) -> str:
-    from crewai import Crew, Process, Task
-
-    agent = build_agent()
-    task = Task(description=prompt, expected_output=EXPECTED, agent=agent)
-
-    lf = _langfuse()
-    crew = Crew(agents=[agent], tasks=[task], process=Process.sequential,
-                verbose=True)
-    result = str(crew.kickoff())
-
-    if lf:
-        try:
-            lf.flush()
-        except Exception:  # noqa: BLE001
-            pass
-    return result
-
-
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--ask", help="one question instead of the standing set")
-    ap.add_argument("--backend", choices=("cli", "crew"), default="cli",
-                    help="cli drives the Claude Code install on this box "
-                         "(default, no API key); crew needs a model API key")
     ap.add_argument("--dry-run", action="store_true",
                     help="show the configuration and the prompt, call nothing")
     a = ap.parse_args()
-    run(question=a.ask, dry_run=a.dry_run, backend=a.backend)
+    run(question=a.ask, dry_run=a.dry_run)
     return 0
 
 

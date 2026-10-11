@@ -159,10 +159,11 @@ def test_job_health_returns_rows():
 # Asserted on the module surface so adding one is a deliberate act that
 # fails this test first.
 def test_the_tool_surface_is_only_these_three():
-    from crewai.tools.base_tool import BaseTool
-
+    # Was `crewai.tools.base_tool.BaseTool`. CrewAI was retired 2026-10-11 and
+    # the decorator is now local -- agents.tools._Tool. The test is unchanged in
+    # what it guards: adding a fourth tool to this module must fail here first.
     exported = {n for n, v in vars(tools).items()
-                if isinstance(v, BaseTool)}
+                if isinstance(v, tools._Tool)}
 
     assert exported == {"run_sql", "list_schema", "job_health"}, \
         f"the agent's tool surface changed: {exported}"

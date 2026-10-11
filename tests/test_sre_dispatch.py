@@ -298,18 +298,34 @@ def test_the_writer_path_injects_the_inbox(inbox, monkeypatch):
         "the SRE was dispatched without the findings it was dispatched for"
 
 
-def test_an_out_of_scope_change_is_left_alone_not_parked(monkeypatch):
-    """The 25-minute window is unclosable, so the response must be harmless.
+def test_an_out_of_scope_change_is_parked_whole_not_left_in_the_tree(monkeypatch):
+    """REVERSED 2026-10-11, and the reason it was the other way still stands.
 
-    Refusing to START on a dirty tree says nothing about a file that becomes
-    dirty DURING the run, and no snapshot taken beforehand can see one. This
-    nearly cost three files while the feature was being built: edited mid-run,
-    they would have been scope-checked as the agent's work and committed to a
-    rejection branch.
+    The 25-minute window is unclosable: refusing to START on a dirty tree says
+    nothing about a file that becomes dirty DURING the run, and no snapshot
+    taken beforehand can see one. That nearly cost three files while the
+    feature was being built. So leaving the tree alone was chosen because an
+    out-of-scope path is the one most likely to be someone else's.
 
-    An out-of-scope path is the one most likely to be someone else's, so the
-    tree is left exactly as it is -- visible in `git status`, and blocking the
-    next agent run, which is a fail-safe rather than a cleanup.
+    WHAT CHANGED IS THE MEASURED COST OF THE ALTERNATIVE, not the argument. In
+    the three days to 2026-10-11 that fail-safe produced THIRTEEN declined runs
+    from two rejected patches -- writer 06:00, streaming 06:30, sre 07:00,
+    coverage_audit 08:00, every morning, each one a real scheduled job that did
+    not happen. And on 2026-10-04 it ended with a human sweeping an agent's
+    rejected patch into 9ab8a0e and having to split it back out, because
+    nothing on any surface said whose work it was. A fail-safe that fires daily
+    and is read weekly trains people to ignore it.
+
+    PARKING IS NOT DELETION, which is what makes the trade acceptable:
+    fence.park commits every path to the branch BEFORE reverting it, so a
+    human's concurrent edit comes back with `git checkout <branch> -- <path>`.
+    It is the same bet test_a_failing_suite_still_parks already takes with the
+    same path list, and agents/fence.py's docstring always claimed both paths
+    behaved this way.
+
+    The real fix is to stop inferring authorship from a diff: a stream-json run
+    would record the agent's own Edit/Write tool uses. Until then the branch is
+    the safety net.
     """
     parked = {}
     monkeypatch.setattr(
@@ -326,8 +342,11 @@ def test_an_out_of_scope_change_is_left_alone_not_parked(monkeypatch):
     r = runner._run_writer(get("sre"), _Rec())
 
     assert r["ok"] is False
-    assert not parked, "a rejection branch swallowed possibly-someone-else's work"
-    assert r["branch"] is None, "the caller was told work was moved when it was not"
+    # THE WHOLE PATCH, not only the violating path: the in-scope half of a
+    # rejected patch is not a landable change on its own, and leaving it behind
+    # is what kept the tree dirty.
+    assert parked.get("p") == ["agents/README.md", "shared/feeds/espn.py"]
+    assert r["branch"], "the caller was not told where the work went"
 
 
 def test_a_failing_suite_still_parks(monkeypatch):

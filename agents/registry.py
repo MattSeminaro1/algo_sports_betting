@@ -284,7 +284,30 @@ STREAMING = Agent(
             # was found the hard way: subscribing a new sport requires fixing
             # the period guard at matcher.ex:239 in the same change, and without
             # this the agent could add the sport and not the guard.
-            "phx/board_live/lib/board_live/matching/**", "tests/**"),
+            "phx/board_live/lib/board_live/matching/**", "tests/**",
+            # THE ELIXIR HALF OF ITS OWN BRIEF, added 2026-10-11. `tests/**` is
+            # the PYTHON test directory; this project's Elixir tests live beside
+            # the app at phx/board_live/test/**, and CLAUDE.md's first rule
+            # requires the Docs panel and its regression assertion to be updated
+            # in the SAME COMMIT as any change under lib/board_live/**. So an
+            # agent allowed to edit matching/** was forbidden from writing the
+            # tests and docs that editing it obliges -- every correct Elixir
+            # change it could make was guaranteed out of scope.
+            #
+            # Measured on the 2026-10-10 06:30 run, which was right: it mapped
+            # six football market aliases covering ~2.1M dropped quote
+            # observations, with a test pinning the aliases, a test pinning the
+            # exclusions, the Docs prose and a Docs assertion -- and 4 of its 5
+            # files were violations. market_map.ex was the only one in scope.
+            #
+            # Narrowed to the two directories the brief actually obliges, not
+            # `phx/**`: board_live_web/live holds the Docs panel and the Control
+            # tab's unmapped-market list that this agent's work is reported on,
+            # and test/** is where any test for matching/** or streaming/** has
+            # to live. recommendations/** stays fenced in agents/fence.py.
+            "phx/board_live/test/**",
+            "phx/board_live/lib/board_live_web/live/docs_panel.ex",
+            "phx/board_live/lib/board_live_web/live/dashboard_live.ex"),
     goal="""
 THE GOAL: every row visible on the PrizePicks board has something to compare
 it against. A row nobody can price is a row the recommender cannot see.

@@ -24,12 +24,44 @@ that can only report is an agent that cannot do that damage.
 
 from __future__ import annotations
 
+import functools
 import sqlite3
 from pathlib import Path
 
-from crewai.tools import tool
-
 from shared import db as _db
+
+
+# THE DECORATOR IS LOCAL NOW, and it replaced a 12 MB dependency with fifteen
+# lines. This was `from crewai.tools import tool`, which existed solely so
+# CrewAI could introspect these three functions -- and the CrewAI backend was
+# retired on 2026-10-11 (see agents/analyst.py). Nothing else in the repo used
+# crewai, `litellm` was not even installed, and `agent_api_key` was unset, so
+# the import was carrying a dead framework for its decorator alone.
+#
+# The surface kept is exactly the surface used: `.name` and `.description` for
+# agents/mcp_server.py's _DOCS, and `.run()` for the MCP handlers and the
+# twelve call sites in tests/test_agent_tools.py. Keeping those three names is
+# what made this a dependency deletion rather than a refactor of the one module
+# whose read-only guarantees the sealed analyst rests on.
+#
+# The plain function stays callable and reachable as `.func`, so a future caller
+# that wants no wrapper at all is not forced through `.run`.
+class _Tool:
+    def __init__(self, name: str, fn):
+        self.name = name
+        self.func = fn
+        self.description = (fn.__doc__ or "").strip()
+        functools.update_wrapper(self, fn)
+
+    def __call__(self, *a, **kw):
+        return self.func(*a, **kw)
+
+    def run(self, *a, **kw):
+        return self.func(*a, **kw)
+
+
+def tool(name: str):
+    return lambda fn: _Tool(name, fn)
 
 ROOT = Path(__file__).resolve().parent.parent
 

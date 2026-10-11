@@ -87,6 +87,8 @@ def _system(agent: Agent) -> str:
     from agents import grader
 
     parts = [HOUSE_RULES, agent.briefing]
+    if agent.writes:
+        parts.append(_scope_text(agent))
     learned = grader.lessons(agent.name).strip()
     if learned:
         parts.append(
@@ -94,6 +96,42 @@ def _system(agent: Agent) -> str:
             "made that a source you do not write contradicted. Read them as "
             "your own history, not as general advice:\n\n" + learned)
     return "\n\n".join(p for p in parts if p).strip()
+
+
+def _scope_text(agent: Agent) -> str:
+    """The agent's own allowlist, in its briefing.
+
+    IT COULD NOT SEE THE FENCE IT WAS JUDGED BY. agents/fence.py checks every
+    path AFTER the run and reverts the patch whole if any is outside
+    `agent.writes` -- and nothing in the prompt ever named those globs, so the
+    agent was guessing at a boundary it had no way to read. In the 14 days to
+    2026-10-07, 7 of 16 `sre` runs were rejected here; the two whose paths
+    survive were out of scope on markdown alone, which is exactly the mistake a
+    visible allowlist prevents.
+
+    DENY_ALWAYS is listed separately and as absolute, because it outranks the
+    agent's own scope and a reader who sees only `writes` would conclude the
+    opposite -- `tests/**` looks like it covers everything under tests.
+    """
+    from agents import fence
+
+    allowed = "\n".join(f"  {g}" for g in agent.writes)
+    denied = "\n".join(f"  {g}" for g in fence.DENY_ALWAYS)
+    return (
+        "THE PATHS YOU MAY CHANGE. Every file you touch is checked against "
+        "this list after you stop, and if any one of them is outside it your "
+        "ENTIRE patch is reverted and parked on a branch -- including the "
+        "parts that were in scope. A fix you cannot land is worth less than a "
+        "smaller fix you can.\n\n"
+        f"{allowed}\n\n"
+        "Nothing else. Note what these globs do NOT cover: a directory of "
+        "tests under `tests/**` is not the same as tests that live beside the "
+        "code they cover, and a glob naming `lib/` does not reach that "
+        "project's `test/`. If the change you want needs a path that is not "
+        "listed, say so in your report and stop -- that reaches a human, "
+        "which a rejected patch does not.\n\n"
+        "NEVER, whatever the list above says:\n"
+        f"{denied}")
 
 
 def _context(agent: Agent, consume: bool = True) -> str:
@@ -374,10 +412,39 @@ def _run_writer(agent: Agent, rec) -> dict:
         # outside its remit, and committed to a rejection branch.
         #
         # An out-of-scope path is precisely the one most likely to belong to
-        # somebody else, so the safe action is none. The changes stay in the
-        # working tree, which is the most visible place they could possibly be,
-        # and the dirty tree then blocks the next agent run -- a fail-safe that
-        # forces a human to look rather than a cleanup that hides the question.
+        # somebody else, so for a year the safe action was none: the changes
+        # stayed in the working tree and the dirty tree blocked the next agent
+        # run -- a fail-safe meant to force a human to look.
+        #
+        # IT PARKS NOW, AND THE FAIL-SAFE IS WHY. Measured over the three days
+        # to 2026-10-11, leaving the tree dirty cost THIRTEEN declined runs
+        # from TWO rejected patches: writer 06:00, streaming 06:30, sre 07:00
+        # and coverage_audit 08:00, repeating every morning until a human
+        # happened to look. The 2026-10-04 account below is the same shape, and
+        # it ends with the repo owner sweeping an agent's rejected patch into
+        # 9ab8a0e with `git add -A` and splitting it back out as 86e01c9. A
+        # fail-safe that fires every morning and is read once a week is not
+        # forcing a human to look, it is training them to ignore it -- and
+        # agents/fence.py's own docstring has always said a scope rejection is
+        # "reverted whole and parked on a branch, exactly as a patch that fails
+        # the tests already is". The test path did that; this one did not.
+        #
+        # THE CONCURRENT-EDIT RISK IS REAL AND IS NOT SOLVED HERE, so it is
+        # stated rather than dismissed. `changed` is a diff against the pre-run
+        # sha, and no diff can tell the agent's edit from one a human made
+        # during the twenty-five minutes it was running. What makes parking
+        # acceptable anyway is that fence.park COMMITS EVERY PATH TO THE BRANCH
+        # BEFORE REVERTING IT -- nothing is destroyed, and a human's file comes
+        # back with `git checkout <branch> -- <path>`, which the message below
+        # names. That is the same bet the test-failure path already takes with
+        # the same path list; what was inconsistent was taking it there and not
+        # here.
+        #
+        # The authoritative fix is to stop guessing: `--output-format json`
+        # gives claude_cli only a final envelope, so switching the privileged
+        # call to `stream-json` and recording the agent's own Edit/Write tool
+        # uses would give an exact file list and make the diff a cross-check
+        # rather than the evidence. Worth doing; not done here.
         rec.update(changed=len(changed), rejected="scope",
                    violations=len(violations))
         # AND RECORDED `failed`. This returned ok:False to the caller --
@@ -410,14 +477,20 @@ def _run_writer(agent: Agent, rec) -> dict:
         # `metrics.rejected`, which nothing reads, and a line on stderr.
         # a758e1a read that morning as a human's uncommitted work; it was this
         # gate, two hours earlier, reporting success.
+        branch = _park(agent, "out of scope", changed)
+        # THE BRANCH NAME GOES IN THE RUN LOG, not only on stderr. The whole
+        # 2026-10-04 sequence happened because the only record that those files
+        # were an agent's rejected patch was `metrics.rejected`, which nothing
+        # reads, and a line on a stderr nobody was watching.
+        rec.update(branch=branch)
         rec.fail(f"{cut_off}{'; ' if cut_off else ''}went outside its scope: "
-                 f"{'; '.join(violations)}")
-        print("REJECTED (out of scope). The working tree is UNTOUCHED -- these "
-              "files may not all be the agent's:", file=sys.stderr)
+                 f"{'; '.join(violations)}; parked on {branch}")
+        print(f"  recover any file with `git checkout {branch} -- <path>`. "
+              f"Out of scope:", file=sys.stderr)
         for v in violations:
             print(f"  - {v}", file=sys.stderr)
         return {"ok": False, "said": said, "why": "went outside its scope",
-                "violations": violations, "branch": None}
+                "violations": violations, "branch": branch}
 
     ok_tests, test_out = _run_tests()
     if not ok_tests:

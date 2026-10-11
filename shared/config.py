@@ -83,23 +83,16 @@ def get_langfuse_keys() -> tuple[str | None, str | None, str]:
             host.strip())
 
 
-def get_agent_model() -> str:
-    """LiteLLM model id for the `crew` backend ONLY.
-
-    The analyst defaults to `--backend cli`, which drives the Claude Code
-    install already on this box and needs neither this nor a key. This is the
-    fallback path, so the default is the largest free allowance available:
-    Codestral's Experiment tier, 1B tokens/month (Groq's 100K tokens/DAY is a
-    handful of turns once a codebase is in context).
-    """
-    return (os.environ.get("AGENT_MODEL")
-            or _load_local().get("agent_model")
-            or "mistral/codestral-latest")
-
-
-def get_agent_api_key() -> str | None:
-    """Key for whatever get_agent_model() points at."""
-    key = os.environ.get("AGENT_API_KEY") or os.environ.get("MISTRAL_API_KEY")
-    if key:
-        return key.strip()
-    return _load_local().get("agent_api_key")
+# get_agent_model() AND get_agent_api_key() WERE HERE, REMOVED 2026-10-11.
+#
+# They configured the analyst's `--backend crew` path, which is gone with
+# CrewAI: every agent now runs on the Claude Code CLI already installed on this
+# box, under a subscription, so THERE IS NO MODEL API KEY ANYWHERE IN THIS
+# REPO. agents/budget.py is the thing to read instead -- what is scarce is the
+# session quota those runs share with the human who owns the box, not a bill.
+#
+# Worth recording rather than deleting silently: `agent_api_key` was never set
+# for the whole life of that path, and `litellm` was never installed, so the
+# backend it configured could not execute. Its absence never signalled
+# anything, and a future reader finding the key in no config file should not
+# read it as a setup step somebody forgot.

@@ -9,5 +9,12 @@ duckdb>=1.0  # SQL over the gzipped event-log partitions IN PLACE -- no import,
 # missing key and every caller tolerates it, so the 17:00 batch and
 # run.doctor never fail because an agent is unconfigured. See
 # agents/README.md.
-crewai>=1.15
+#
+# `crewai>=1.15` WAS HERE AND IS GONE (2026-10-11). The agents run on the
+# Claude Code CLI already installed on this box -- agents/claude_cli.py -- so
+# CrewAI was the retired `--backend crew` path only. It was 12 MB and it could
+# not even execute: `agent_api_key` was unset and `litellm`, which that path
+# imports, was never in the venv. The one thing it supplied was a `@tool`
+# decorator for the three archive tools, now fifteen local lines in
+# agents/tools.py. No model API key is needed anywhere in this repo.
 langfuse>=4.15  # tracing; the analyst runs untraced without keys

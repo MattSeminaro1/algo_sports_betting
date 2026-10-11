@@ -12,6 +12,8 @@ The two that matter most:
     the one change no agent may make.
 """
 
+import inspect
+
 import pytest
 
 from agents import budget, runner
@@ -68,9 +70,22 @@ def test_a_dirty_tree_refuses_rather_than_patching_over_it(monkeypatch):
 def test_out_of_scope_changes_are_refused_and_never_tested(monkeypatch):
     """Scope BEFORE tests: a payout rewrite can pass every test in this repo.
 
-    The tree is LEFT ALONE rather than parked -- see
-    test_an_out_of_scope_change_is_left_alone_not_parked in
-    tests/test_sre_dispatch.py for why moving it is the unsafe option.
+    IT PARKS NOW, AND THIS TEST USED TO ASSERT THE OPPOSITE. Leaving the tree
+    alone was chosen because an out-of-scope path is the one most likely to be a
+    human's concurrent edit, and no diff against the pre-run sha can tell those
+    apart. The cost of that choice was measured over the three days to
+    2026-10-11: THIRTEEN declined runs from two rejected patches -- writer
+    06:00, streaming 06:30, sre 07:00, coverage_audit 08:00, every morning --
+    plus, on 2026-10-04, a rejected patch swept into 9ab8a0e by a human who had
+    no surface telling them whose work it was.
+
+    What makes parking safe enough is that fence.park COMMITS the paths to the
+    branch before reverting them, so a human's file is recoverable with
+    `git checkout <branch> -- <path>` rather than lost -- the same bet the
+    test-failure path below already takes with the same path list. The
+    authoritative fix is recording the agent's own Edit/Write tool uses from a
+    stream-json run; until then the diff is the evidence and the branch is the
+    safety net.
     """
     tested = {"ran": False}
     parked = {}
@@ -91,7 +106,23 @@ def test_out_of_scope_changes_are_refused_and_never_tested(monkeypatch):
     assert r["ok"] is False
     assert "outside its scope" in r["why"]
     assert tested["ran"] is False, "the tests ran on an out-of-scope patch"
-    assert not parked, "an out-of-scope path was moved; it may not be the agent's"
+    assert parked.get("p") == ["batch_pickem/payouts.py"], (
+        "the rejected patch was left in the tree, which declines every agent "
+        "behind it until a human looks")
+    assert r["branch"], "the rejection branch was not reported to the caller"
+
+
+def test_the_rejection_branch_reaches_the_run_log_not_only_stderr():
+    """The 2026-10-04 mis-commit happened because the ONLY record that those
+    files were an agent's rejected patch was `metrics.rejected`, which nothing
+    reads, and a line on a stderr nobody was watching."""
+    import agents.runner as r_mod
+
+    src = inspect.getsource(r_mod._run_writer)
+    scope_block = src.split("went outside its scope")[1][:400]
+
+    assert "parked on" in scope_block, "the error string omits the branch"
+    assert "rec.update(branch=" in src, "the branch never reaches the run log"
 
 
 def test_a_failing_suite_is_parked(monkeypatch):
@@ -270,6 +301,9 @@ class TestARejectedRunIsNotRecordedOk:
                             lambda *a, **k: (True, "I improved the payouts"))
         monkeypatch.setattr("agents.fence.changed_paths",
                             lambda: ["batch_pickem/payouts.py"])
+        # Parking is what the scope gate does now, so it has to be stubbed
+        # here too -- see test_out_of_scope_changes_are_refused_and_never_tested.
+        monkeypatch.setattr("agents.fence.park", lambda b, r, paths=None: b)
         monkeypatch.setattr(runner, "_run_tests", lambda **k: (True, ""))
 
         rec = _Rec()
@@ -320,6 +354,7 @@ class TestARejectedRunIsNotRecordedOk:
                                     "limit · resets 11:30am"))
         monkeypatch.setattr("agents.fence.changed_paths",
                             lambda: ["batch_pickem/payouts.py"])
+        monkeypatch.setattr("agents.fence.park", lambda b, r, paths=None: b)
         monkeypatch.setattr(runner, "_run_tests", lambda **k: (True, ""))
 
         rec = _Rec()

@@ -88,6 +88,67 @@ def test_every_write_agent_declares_a_scope():
             assert a.writes, f"{name} may write code with no declared scope"
 
 
+# ------------------------------------- a brief that the fence forbids is a bug
+#
+# TWICE IN ONE WEEK an agent was rejected for doing what its own instructions
+# required, and each time the rejection cost ~$5 of model time and left a tree
+# dirty enough to decline every agent behind it -- thirteen declined runs in the
+# three days to 2026-10-11, from two patches.
+#
+#   * `sre` -- CLAUDE.md's first rule mandates updating every place describing a
+#     change in the SAME commit, and `docs/**` was not in its scope. Granted
+#     2026-10-07 (3c21d0b).
+#   * `streaming` -- `tests/**` is the PYTHON test directory, and this project's
+#     Elixir tests live at phx/board_live/test/**. CLAUDE.md additionally
+#     requires the Docs panel and its regression assertion for any change under
+#     lib/board_live/**. Its 2026-10-10 patch was correct and 4 of its 5 files
+#     were violations. Granted 2026-10-11.
+#
+# Neither was a model failure, and neither would have been caught by any test
+# that existed. This is that test: an obligation the house rules impose on an
+# agent's work must be inside the scope that judges it.
+#
+# HAND-MAINTAINED ON PURPOSE. Deriving "what this brief obliges" from prose is
+# not something to guess at; naming it is cheap and the list is short.
+OBLIGED = {
+    # agent: (a path its work obliges, why the house rules oblige it)
+    "sre": [
+        ("docs/ANALYTICS.md", "CLAUDE.md: update every place describing a change"),
+    ],
+    "streaming": [
+        ("phx/board_live/test/board_live/matching/market_map_test.exs",
+         "an Elixir change needs its Elixir test, which is not under tests/**"),
+        ("phx/board_live/lib/board_live_web/live/docs_panel.ex",
+         "CLAUDE.md: the Docs tab describes lib/board_live/** and drifts"),
+        ("phx/board_live/test/board_live_web/live/dashboard_live_test.exs",
+         "CLAUDE.md: add the Docs-tab regression assertion in the same commit"),
+    ],
+}
+
+
+@pytest.mark.parametrize(
+    "agent,path,why",
+    [(a, p, w) for a, items in OBLIGED.items() for p, w in items])
+def test_an_agent_may_write_what_its_brief_obliges(agent, path, why):
+    assert fence.check_scope([path], allow=AGENTS[agent].writes) == [], (
+        f"{agent} is required to produce {path} ({why}) and its own fence "
+        f"rejects it -- the brief and the scope cannot both be satisfied")
+
+
+# The widening must not have become a blank cheque. These are the paths the
+# split exists to keep out, and `streaming` editing any of them is the failure
+# the matching/** comment in registry.py is about.
+@pytest.mark.parametrize("path", [
+    "phx/board_live/lib/board_live/recommendations/quotes.ex",
+    "phx/board_live/lib/board_live_web/live/paper_panel.ex",
+    "agents/registry.py",
+    "agents/runner.py",
+])
+def test_streaming_still_cannot_reach_pricing_or_its_own_fence(path):
+    assert fence.check_scope([path], allow=AGENTS["streaming"].writes), (
+        f"{path} became writable when the Elixir test/docs paths were granted")
+
+
 def test_the_sre_may_write_the_docs_its_own_house_rule_demands():
     """CLAUDE.md requires a docs update in the SAME commit as the change.
 
