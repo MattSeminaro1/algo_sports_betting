@@ -51,7 +51,7 @@ def _record(legs, slate="2026-10-04", **kw):
             "INSERT INTO paper_entries (placed_ts, slate_date, source, section, "
             "confidence, n_legs, breakeven, ev_claimed, stake, legs_json, status) "
             "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-            (0.0, slate, kw.get("source", "elixir"),
+(__import__("time").time(), slate, kw.get("source", "elixir"),
              kw.get("section", "shortlist"), "LOW", len(legs), 3.0, 0.1, 1.0,
              json.dumps(legs), kw.get("status", "ungradeable")))
     return cur.lastrowid
@@ -263,3 +263,159 @@ def test_a_retired_entry_is_not_in_the_return():
     paperstore.retire_unresolvable(today="2026-10-07")
 
     assert paperstore.pnl()["entries"] == 0, "it was priced as a result"
+
+
+# ----------------------------------- a fresh ROI is biased, not merely noisy
+
+def _settled(status, payout, slate, section="shortlist"):
+    # placed_ts must be RECENT: pnl's own `days` window is 365 days from now,
+    # so an epoch-0 row is filtered out before the maturity clause is reached
+    # and every assertion here reads 0 entries.
+    import time as _time
+
+    from shared import db
+
+    con = db.connect()
+    with con:
+        con.execute(
+            "INSERT INTO paper_entries (placed_ts, slate_date, source, section, "
+            "confidence, n_legs, breakeven, ev_claimed, stake, legs_json, "
+            "status, payout) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (_time.time(), slate, "elixir", section, "MED", 3, 6.0, 0.1, 1.0,
+             json.dumps([_leg(f"P {slate} {status} {payout}")]), status, payout))
+
+
+def test_todays_slates_are_excluded_from_the_return(monkeypatch):
+    """AN UNSETTLED ENTRY IS NOT A RANDOM ONE. An all-must-hit entry is lost on
+    the first known miss and won only when every leg has an outcome, so while
+    coverage arrives the graded set fills with losses and the winners wait.
+
+    Measured 2026-10-11: win rate 6.9% on 0-1 day old slates against 16.1% at
+    8+ days, monotonic through the middle.
+    """
+    import datetime
+
+    today = datetime.date.today()
+    old = (today - datetime.timedelta(days=9)).isoformat()
+    # Mature: one win, one loss. Fresh: a loss, as a young slate tends to be.
+    _settled("won", 6.0, old)
+    _settled("lost", 0.0, old)
+    _settled("lost", 0.0, today.isoformat())
+
+    mature = paperstore.pnl()
+    everything = paperstore.pnl(maturity_d=0)
+
+    assert mature["entries"] == 2, "a slate too young to settle reached the ROI"
+    assert everything["entries"] == 3
+    assert mature["roi"] > everything["roi"], (
+        "excluding unsettled slates must RAISE the figure -- if it does not, "
+        "the bias this filter exists for has gone the other way")
+
+
+def test_the_window_used_is_reported_so_a_reader_can_tell(monkeypatch):
+    assert paperstore.pnl(maturity_d=0)["maturity_d"] == 0
+    assert paperstore.pnl()["maturity_d"] == paperstore.SETTLE_MATURITY_D
+
+
+def test_live_unknowns_are_counted_but_never_priced(monkeypatch):
+    """The honest bound on the number: still ungradeable, not lost, and each
+    one still able to win."""
+    import datetime
+
+    old = (datetime.date.today() - datetime.timedelta(days=9)).isoformat()
+    _settled("won", 6.0, old)
+    _settled("lost", 0.0, old)
+    _record([_leg("Still Waiting")], slate=old)      # ungradeable
+
+    d = paperstore.pnl()
+
+    assert d["entries"] == 2, "an ungradeable entry entered the denominator"
+    assert d["unresolved"] == 1, "the bound on the number is not reported"
+
+
+def test_the_unresolved_count_respects_the_same_filters(monkeypatch):
+    """Otherwise a section's ROI arrives beside another section's caveat."""
+    import datetime
+
+    old = (datetime.date.today() - datetime.timedelta(days=9)).isoformat()
+    _settled("won", 6.0, old, section="edge")
+    _settled("lost", 0.0, old, section="edge")
+    _record([_leg("Elsewhere")], slate=old, section="shortlist")
+
+    assert paperstore.pnl(section="edge")["unresolved"] == 0
+    assert paperstore.pnl(section="shortlist")["entries"] == 0
+
+
+# -------------------------------------- the oracle, and what it may not claim
+
+def test_calibration_pairs_the_claim_with_the_return(monkeypatch):
+    """The two numbers must describe the SAME entries. A claim averaged over
+    everything recorded, against a return over only what settled, would compare
+    two different populations."""
+    import datetime
+
+    old = (datetime.date.today() - datetime.timedelta(days=9)).isoformat()
+    _settled("won", 6.0, old)
+    _settled("lost", 0.0, old)
+
+    rows = paperstore.calibration(min_entries=1)
+    row = next(r for r in rows if r["source"] == "elixir")
+
+    assert row["entries"] == 2
+    assert row["claimed"] == pytest.approx(0.1, abs=1e-6)
+    assert row["gap"] == pytest.approx(row["realized"] - row["claimed"], abs=1e-6)
+
+
+def test_calibration_carries_the_bound_that_makes_it_readable(monkeypatch):
+    """A gap without the unresolved count invites acting on a number biased by
+    the grading order -- see the win-rate-by-age measurement."""
+    import datetime
+
+    old = (datetime.date.today() - datetime.timedelta(days=9)).isoformat()
+    _settled("won", 6.0, old)
+    _settled("lost", 0.0, old)
+    _record([_leg("Still Live")], slate=old)
+
+    row = next(r for r in paperstore.calibration(min_entries=1)
+               if r["source"] == "elixir")
+
+    assert row["unresolved"] == 1
+    assert row["maturity_d"] == paperstore.SETTLE_MATURITY_D
+
+
+def test_a_thin_sample_is_omitted_rather_than_reported(monkeypatch):
+    """min_entries is the whole guard against reading a coin flip as a gap."""
+    import datetime
+
+    old = (datetime.date.today() - datetime.timedelta(days=9)).isoformat()
+    _settled("lost", 0.0, old)
+
+    assert paperstore.calibration(min_entries=10) == []
+
+
+def test_the_two_triggers_are_never_merged(monkeypatch):
+    """One report a human was sent is a push; repeated readings of a moving
+    board are a bettor. Summing them reports the maximum of several draws as
+    though it were one recommendation -- this repo's oldest mistake."""
+    import datetime
+    import time as _time
+
+    from shared import db
+
+    old = (datetime.date.today() - datetime.timedelta(days=9)).isoformat()
+    con = db.connect()
+    with con:
+        for trig, payout in (("push", 6.0), ("auto", 0.0)):
+            con.execute(
+                "INSERT INTO paper_entries (placed_ts, slate_date, source, "
+                "section, confidence, n_legs, breakeven, ev_claimed, stake, "
+                "legs_json, status, payout, trigger) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (_time.time(), old, "batch", "edge", "MED", 2, 3.0, 0.2, 1.0,
+                 json.dumps([_leg(f"P {trig}")]),
+                 "won" if payout else "lost", payout, trig))
+
+    rows = {r["trigger"]: r for r in paperstore.calibration(min_entries=1)}
+
+    assert set(rows) >= {"push", "auto"}, "the triggers were collapsed"
+    assert rows["push"]["realized"] != rows["auto"]["realized"]

@@ -110,6 +110,42 @@ defmodule BoardLiveWeb.PaperTabTest do
            "the panel lost the words that distinguish unknown from never"
   end
 
+  # ---------------------------------------------------------------------
+  # A FRESH SLATE'S ROI IS BIASED DOWN, NOT MERELY NOISY.
+  #
+  # An all-must-hit entry is LOST on the first leg known to have missed and WON
+  # only once every leg has an outcome, so while coverage is still arriving the
+  # settled set fills with losses and the winners wait in `ungradeable`.
+  # Measured 2026-10-11 over 256 entries, win rate by slate age: 6.9% (0-1d),
+  # 10.5% (2-3d), 11.9% (4-7d), 16.1% (8d+). Monotonic.
+  #
+  # Same window as shared/paperstore.SETTLE_MATURITY_D, because this tab and
+  # `python -m run.paper` answer the same question about one archive.
+  # ---------------------------------------------------------------------
+  test "today's slate is left out of the ROI" do
+    today = Date.utc_today() |> Date.to_iso8601()
+    old = Date.utc_today() |> Date.add(-9) |> Date.to_iso8601()
+
+    rows = [row("won", 3.0, slate: old), row("lost", 0.0, id: 2, slate: old),
+            row("lost", 0.0, id: 3, slate: today)]
+
+    s = BoardLive.Paper.summary(rows)
+
+    assert s.settled == 2, "a slate too young to settle reached the ROI"
+    assert s.recorded == 3, "it also vanished from what was recorded"
+    assert s.roi == 0.5
+  end
+
+  test "the window matches the Python side so one archive has one ROI" do
+    assert BoardLive.Paper.maturity_d() == 2
+  end
+
+  test "an unreadable slate_date counts as mature rather than being dropped" do
+    rows = [row("won", 3.0, slate: "not-a-date")]
+
+    assert BoardLive.Paper.summary(rows).settled == 1
+  end
+
   test "a pending entry is not an ungradeable one" do
     """
     Pending means the answer is coming; ungradeable means it never will. A reader

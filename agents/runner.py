@@ -159,9 +159,65 @@ def _context(agent: Agent, consume: bool = True) -> str:
         for s in runlog.summary(days=14.0):
             parts.append(f"{s['job']:<18} runs={s['runs']} "
                          f"failures={s['failures']} age_h={s['age_h']}")
+    if "paper" in agent.context:
+        parts.append(_paper_text())
     if "inbox" in agent.context:
         parts.append(_inbox_text(agent, consume=consume))
     return "\n".join(p for p in parts if p)
+
+
+def _paper_text() -> str:
+    """The forward record: what each recommender claimed against what it paid.
+
+    THE ONLY ORACLE FOR A PRICING DECISION this project has. agents/fence.py
+    keeps agents out of pricing, devigging, payouts, tiers and correlation on
+    the stated grounds that those have no oracle -- "a wrong change looks
+    exactly like an improvement". A forward paper record is the thing that could
+    eventually change that, because every entry was fixed before its games.
+
+    IT ARRIVES WITH ITS LIMITS ATTACHED, which is the point of pasting the
+    unresolved count and the maturity window beside every row. The headline gap
+    looks damning and is NOT yet conclusive: the still-ungradeable entries are
+    disproportionately winners, because an all-must-hit entry is lost on its
+    first known miss and won only when every leg has an outcome. An agent handed
+    the gap without the caveat would "fix" a model against a number biased by
+    its own grading order.
+    """
+    from shared import paperstore
+
+    try:
+        rows = paperstore.calibration()
+    except Exception as e:                      # noqa: BLE001
+        return f"\n=== paper record === unavailable: {type(e).__name__}: {e}"
+    if not rows:
+        return ("\n=== paper record === not enough settled entries yet to "
+                "compare what was claimed against what was returned")
+
+    out = ["\n=== the forward paper record: claimed EV vs what it returned ===",
+           "Every entry was fixed BEFORE its games, so this is not a backtest. "
+           "Read the two caveats under the table before acting on it.",
+           f"{'source':8} {'trigger':8} {'n':>4} {'claimed':>9} "
+           f"{'returned':>9} {'gap':>9} {'unresolved':>11}"]
+    for r in rows:
+        claimed = f"{r['claimed']*100:+.1f}%" if r["claimed"] is not None else "-"
+        real = f"{r['realized']*100:+.1f}%" if r["realized"] is not None else "-"
+        gap = f"{r['gap']*100:+.1f}pp" if r["gap"] is not None else "-"
+        out.append(f"{r['source']:8} {r['trigger']:8} {r['entries']:4} "
+                   f"{claimed:>9} {real:>9} {gap:>9} {r['unresolved']:>11}")
+    out.append(
+        "\nTWO THINGS THIS TABLE CANNOT TELL YOU YET.\n"
+        "  1. `unresolved` is not noise, it is a BIAS. Those entries are still "
+        "ungradeable and every known leg in them hit, so each can still win. "
+        "Because a loss resolves on one known miss and a win needs every leg, "
+        "the settled set fills with losses first -- measured win rate rose "
+        "6.9% -> 10.5% -> 11.9% -> 16.1% by slate age on 2026-10-11. These "
+        f"rows already exclude slates younger than {rows[0]['maturity_d']} "
+        "days for that reason, and a residual remains.\n"
+        "  2. A gap is EVIDENCE only when the interval excludes the claim. On "
+        "2026-10-11 shortlist's bound was [-43.2%, +58.7%] against a claim of "
+        "+16.5% -- an interval that CONTAINS it. So this is a reason to collect "
+        "more, not yet a licence to change how anything is priced.")
+    return "\n".join(out)
 
 
 def inbox_path(agent: Agent) -> Path:

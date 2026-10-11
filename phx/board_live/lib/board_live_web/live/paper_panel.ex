@@ -77,6 +77,20 @@ defmodule BoardLiveWeb.PaperPanel do
           <span class="text-gray-500">{@summary.void}V</span>
           · staked {units(@summary.staked)}, returned {units(@summary.returned)}
         </p>
+        <%!-- WHY THE LAST DAY OR TWO IS MISSING FROM THE FIGURE. An entry is
+              lost on its first leg known to have missed and won only once every
+              leg has an outcome, so a slate still being graded contributes its
+              losses before its wins. Measured 2026-10-11: win rate 6.9% on
+              slates 0-1 days old against 16.1% at 8+ days, monotonic through
+              the middle. Leaving them in does not add noise, it subtracts
+              return. Stated on the page because a reader comparing this with
+              `python -m run.paper` would otherwise find two different ROIs and
+              no explanation; both exclude the same window. --%>
+        <p class="text-xs text-gray-400 mt-1">
+          Slates newer than {BoardLive.Paper.maturity_d()} days are excluded: a
+          part-graded slate reports its losses first, so a fresh ROI reads worse
+          than it is.
+        </p>
         <%!-- THE SAMPLE SIZE, IN THE SAME BREATH AS THE NUMBER. Two coin flips
               produced +50% on 2026-09-30; a reader who sees the percentage
               without the count has been told something false. --%>

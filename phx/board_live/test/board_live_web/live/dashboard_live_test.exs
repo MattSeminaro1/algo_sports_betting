@@ -797,6 +797,15 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     assert html =~ "retried on every settle pass",
            "the paragraph lost what makes ungradeable different from never"
 
+    # THE MATURITY WINDOW, which is a THIRD thing the ROI excludes and the only
+    # one that is not about coverage. A reader comparing this tab with
+    # `python -m run.paper` and finding two different returns is the drift this
+    # file exists to catch, so the shared constant is named in the prose.
+    assert html =~ "slates newer than two days are left out",
+           "the Docs paragraph does not say why the last two days are missing"
+    assert html =~ "SETTLE_MATURITY_D",
+           "the prose does not name the constant the two surfaces share"
+
     assert html =~ "reject_moved_rows/2", "the Universe paragraph lost the fix"
     assert html =~ "MOVED TO ANOTHER TIER", "what ages out is listed incompletely"
     assert html =~ "It is enforced TWICE", "the tier-filter paragraph is stale"

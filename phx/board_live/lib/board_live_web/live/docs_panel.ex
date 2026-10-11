@@ -1226,7 +1226,16 @@ defmodule BoardLiveWeb.DocsPanel do
         while <strong>unresolvable</strong> is the one that means never: a leg
         recorded before <code>game_date</code> existed, whose date only a pruned
         <code>board</code> row could supply. Both stay in grade%; neither is
-        priced. And
+        priced. Separately, and for a different reason,
+        <strong>slates newer than two days are left out of the ROI</strong>:
+        an entry is lost on its first leg known to have missed and won only once
+        every leg has an outcome, so a slate still being graded contributes its
+        losses before its wins -- measured win rate 6.9% at 0&ndash;1 days old
+        against 16.1% at 8+, monotonic through the middle. That window is
+        <code>SETTLE_MATURITY_D</code> in <code>shared/paperstore.py</code> and
+        <code>BoardLive.Paper.maturity_d/0</code> here, deliberately the same
+        number so this tab and <code>python -m run.paper</code> cannot quote two
+        different returns for one archive. And
         <code>over_hit</code> is recorded from the over's point of view always, so
         an under read directly off it yields exactly its own complement.
       </p>

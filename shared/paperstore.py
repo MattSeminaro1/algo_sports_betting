@@ -761,19 +761,61 @@ def reopen_unresolvable() -> int:
     return cur.rowcount
 
 
+# A SLATE NEEDS THIS LONG BEFORE ITS ROI MEANS ANYTHING.
+#
+# AN UNSETTLED ENTRY IS NOT A RANDOM ONE, and that is what makes a fresh ROI
+# misleading rather than merely noisy. An all-must-hit entry is LOST the moment
+# one leg is known to have missed; it is WON only when EVERY leg has an outcome.
+# So while coverage is still arriving, the graded set fills up with losses first
+# and the winners sit in `ungradeable` waiting for their last leg.
+#
+# Measured 2026-10-11 over 256 entries, win rate by how long the slate had had:
+#
+#     slate age    graded   win rate
+#     0-1 days         29       6.9%
+#     2-3 days         19      10.5%
+#     4-7 days         59      11.9%
+#     8+ days          87      16.1%
+#
+# Monotonic, which is the signature. Cutting at two days moves the whole-sample
+# figure from -30.4% on 194 entries to -25.5% on 165, and the win rate stops
+# climbing after it (14.0%, 14.4%, 14.5% at 3, 4 and 5 days), so two days buys
+# most of the correction while keeping most of the sample.
+#
+# THIS MATTERS MOST FOR EXACTLY THE QUESTION AN AGENT WOULD ASK. "Did the change
+# I made yesterday help?" reads today's slates, where the bias is at its worst --
+# a 6.9% win rate against a mature 14%. A loop that judged pricing changes on
+# same-day paper results would reject every one of them.
+SETTLE_MATURITY_D = 2.0
+
+
 def pnl(source: str | None = None, section: str | None = None,
         days: float = 365.0, min_entries: int = 1,
-        trigger: str | None = None) -> dict:
+        trigger: str | None = None,
+        maturity_d: float = SETTLE_MATURITY_D) -> dict:
     """Return per unit staked, over SETTLED entries only.
 
     UNGRADEABLE ENTRIES ARE EXCLUDED FROM BOTH SIDES, not counted as losses.
     They are a coverage fact, and folding them in would make the record look
     worse the less of the board the archive can grade -- rewarding narrow
     coverage with a flattering number.
+
+    ENTRIES TOO YOUNG TO HAVE SETTLED ARE EXCLUDED TOO, for the opposite
+    reason: including them does not flatter the record, it libels it. See
+    SETTLE_MATURITY_D. `maturity_d=0` restores the old behaviour for a caller
+    that genuinely wants today.
+
+    `unresolved_live` is the honest health warning on the number: entries still
+    ungradeable in the same window whose every KNOWN leg hit, so each one is
+    still capable of winning. They are not in `roi` and they are not lost; a
+    reader who wants a bound needs to know how many there are.
     """
     since = time.time() - days * 86400
     where = ["placed_ts >= ?", "status IN ('won','lost','void')"]
     args: list = [since]
+    if maturity_d:
+        where.append("julianday('now') - julianday(slate_date) >= ?")
+        args.append(maturity_d)
     if source:
         where.append("source = ?")
         args.append(source)
@@ -788,12 +830,25 @@ def pnl(source: str | None = None, section: str | None = None,
         f"SELECT stake, payout, status, slate_date FROM paper_entries "
         f"WHERE {' AND '.join(where)}", args)]
     if len(rows) < min_entries:
-        return {"entries": len(rows), "ready": False,
+        return {"entries": len(rows), "ready": False, "maturity_d": maturity_d,
                 "why": f"{len(rows)} settled entries; {min_entries} needed"}
 
     staked = sum(r["stake"] for r in rows)
     returned = sum((r["payout"] or 0.0) * r["stake"] for r in rows)
     slates = len({r["slate_date"] for r in rows})
+    # STILL LIVE, NOT STILL LOSING. Same filters, same window, but the
+    # ungradeable ones -- and only those whose every graded leg hit, because an
+    # entry already carrying a miss is a loss the archive has not finished
+    # writing down rather than an open question.
+    # `args` is reused UNCHANGED, which is safe for one specific reason worth
+    # stating: the status clause is the only one carrying no placeholder, so
+    # replacing it leaves every remaining `?` in its original position.
+    live_where = [w for w in where if "status IN" not in w]
+    live_where.append("status = 'ungradeable'")
+    live = db.connect().execute(
+        f"SELECT COUNT(*) FROM paper_entries WHERE {' AND '.join(live_where)}",
+        args).fetchone()[0]
+
     return {
         "entries": len(rows),
         "slates": slates,
@@ -803,6 +858,8 @@ def pnl(source: str | None = None, section: str | None = None,
         "staked": round(staked, 2),
         "returned": round(returned, 2),
         "roi": round(returned / staked - 1.0, 4) if staked else None,
+        "maturity_d": maturity_d,
+        "unresolved": live,
         "ready": True,
     }
 
@@ -901,3 +958,52 @@ def by_section(days: float = 365.0) -> list[dict]:
 
 def today() -> str:
     return datetime.date.today().isoformat()
+
+
+def calibration(days: float = 60.0, min_entries: int = 10) -> list[dict]:
+    """What each recommender CLAIMED against what it returned.
+
+    THE ONLY ORACLE THIS PROJECT HAS for a pricing decision. fence.py keeps
+    agents out of pricing, devigging, payouts, tiers and correlation on the
+    stated grounds that those have no oracle -- "a wrong change looks exactly
+    like an improvement". A forward paper record is the thing that could change
+    that: every entry was fixed before its games, so claimed EV against
+    realised return is a check no backtest can fake.
+
+    IT IS NOT STRONG ENOUGH TO ADJUDICATE ONE YET, and the number says so
+    rather than the prose. Measured 2026-10-11, `shortlist` claimed +16.5% and
+    returned -31.6% over 171 entries, which reads damning until the 35 still
+    ungradeable entries are bounded: every KNOWN leg in all 35 hit, so the true
+    figure lies in [-43.2%, +58.7%] -- an interval that CONTAINS the claim.
+    That is why `unresolved` travels with every row here. A gap is evidence
+    when the interval excludes the claim, and until then it is a prompt to
+    collect more, which is what the intraday scans are for.
+
+    `claimed` is the mean of ev_claimed over the same settled rows, so the two
+    numbers describe the same entries rather than two different populations.
+    """
+    out = []
+    for source, trigger in db.connect().execute(
+            "SELECT DISTINCT source, COALESCE(trigger,'push') t "
+            "FROM paper_entries ORDER BY source, t"):
+        d = pnl(source=source, trigger=trigger, days=days,
+                min_entries=min_entries)
+        if not d.get("ready"):
+            continue
+        row = db.connect().execute(
+            "SELECT AVG(ev_claimed) ev FROM paper_entries WHERE source=? "
+            "AND COALESCE(trigger,'push')=? AND status IN ('won','lost','void') "
+            "AND julianday('now') - julianday(slate_date) >= ?",
+            (source, trigger, SETTLE_MATURITY_D)).fetchone()
+        claimed = row["ev"] if row and row["ev"] is not None else None
+        out.append({
+            "source": source, "trigger": trigger,
+            "entries": d["entries"], "won": d["won"], "lost": d["lost"],
+            "claimed": round(claimed, 4) if claimed is not None else None,
+            "realized": d["roi"],
+            "gap": (round(d["roi"] - claimed, 4)
+                    if claimed is not None and d["roi"] is not None else None),
+            "unresolved": d["unresolved"],
+            "maturity_d": d["maturity_d"],
+        })
+    return out

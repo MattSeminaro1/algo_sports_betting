@@ -77,7 +77,8 @@ def suppressed_sections(days: float = 60.0) -> list[dict]:
     return out
 
 
-def record_today(report_path=None) -> dict:
+def record_today(report_path=None, trigger: str = "push",
+                 min_ev: float | None = None) -> dict:
     """Read the latest batch report and record what it recommended.
 
     Parsed from the report rather than hooked into daily.py's `_PLAYS`, for the
@@ -100,9 +101,30 @@ def record_today(report_path=None) -> dict:
     slate = Path(report_path).stem.replace("daily_", "")
 
     plays = _parse_top_plays(body, parse_legs)
-    n = paperstore.record(slate, "batch", plays)
+    # THE INTRADAY RUNS ARE A BETTOR, NOT A SECOND PUSH, and conflating them
+    # would recreate this repo's oldest mistake. The batch is scheduled several
+    # times a day as of 2026-10-11, so that the batch recommender is sampled
+    # more than once against a moving board -- it had 36 paper entries to the
+    # Elixir bettor's 185, which is far too few to compare the two.
+    #
+    # But "the daily push" is ONE report a human was sent, and recording four
+    # readings of a moving board under that name would report the maximum of
+    # several draws as though it were one recommendation. That is exactly what
+    # `max_by(line_edge)` did when it maximised reported edge by selecting the
+    # worst-quality book. So the extra runs are tagged `auto`, the same word and
+    # the same meaning as the Elixir simulated bettor: "a bot acting on every
+    # +EV call", a different question from "would following the push have paid",
+    # and paperstore.by_trigger keeps them apart.
+    #
+    # +EV ONLY, for the same reason record_elixir filters: the report ranks and
+    # prints its best available entries even when it leads with "NOTHING IS +EV
+    # TODAY" (2026-10-11 did), and a bettor that knowingly places a -6% entry is
+    # not the bettor being measured.
+    if min_ev is not None:
+        plays = [p for p in plays if (p.get("ev") or 0.0) > min_ev]
+    n = paperstore.record(slate, "batch", plays, trigger=trigger)
     return {"recorded": n, "found": len(plays), "slate": slate,
-            "report": Path(report_path).name}
+            "trigger": trigger, "report": Path(report_path).name}
 
 
 def record_elixir(body: str | None = None, slate: str | None = None,
@@ -308,6 +330,14 @@ def main() -> int:
                     help="let the simulated bettor place any +EV entry the "
                          "board offers right now (Elixir only; tagged 'auto' "
                          "and never merged into the push's ROI)")
+    ap.add_argument("--batch-auto", action="store_true",
+                    help="record the batch report's +EV entries as the batch "
+                         "simulated bettor (tagged 'auto'). Run right after an "
+                         "intraday scan; the 17:25 --record keeps the one "
+                         "report a human was sent under trigger 'push'")
+    ap.add_argument("--calibration", action="store_true",
+                    help="what each recommender claimed against what it "
+                         "returned, with the sample and the unresolved bound")
     ap.add_argument("--triggers", action="store_true",
                     help="the daily push against the simulated bettor")
     ap.add_argument("--settle", action="store_true",
@@ -342,6 +372,50 @@ def main() -> int:
             # input that was supposed to be there and was not.
             if r.get("why"):
                 rec.update(refused=r["why"])
+        return 0
+
+    if a.batch_auto:
+        # Its own run row and its own job name: the intraday scans are a
+        # different cadence from the 17:25 record, and one freshness rule
+        # cannot judge both -- the same argument shared/runlog.py's JOB_KIND
+        # makes for paper_auto against paper_record.
+        with runlog.track("paper_batch_auto") as rec:
+            r = record_today(trigger="auto", min_ev=AUTO_MIN_EV)
+            rec.update(found=r.get("found", 0), recorded=r.get("recorded", 0))
+            print(f"batch bettor {r.get('report', '?')}: "
+                  f"{r.get('found', 0)} +EV play(s), "
+                  f"{r.get('recorded', 0)} newly placed"
+                  + (f"  [{r['why']}]" if r.get("why") else ""))
+            # A SCAN THAT OFFERED NOTHING +EV IS NOT A FAULT. 2026-10-11's
+            # 11:03 report led with "NOTHING IS +EV TODAY", which is the
+            # correct answer on a thin slate and must not read as a broken job.
+            if not r.get("found"):
+                rec.update(refused="nothing +EV on the board")
+        return 0
+
+    if a.calibration:
+        rows = paperstore.calibration(days=a.days)
+        if not rows:
+            print("not enough settled entries yet to compare a claim against "
+                  "a return")
+            return 0
+        print(f"{'source':8} {'trigger':8} {'n':>4} {'won':>4} {'lost':>5} "
+              f"{'claimed':>9} {'returned':>9} {'gap':>9} {'unresolved':>11}")
+        print("-" * 76)
+        for r in rows:
+            c = f"{r['claimed']*100:+.1f}%" if r["claimed"] is not None else "-"
+            rl = f"{r['realized']*100:+.1f}%" if r["realized"] is not None else "-"
+            g = f"{r['gap']*100:+.1f}pp" if r["gap"] is not None else "-"
+            print(f"{r['source']:8} {r['trigger']:8} {r['entries']:4} "
+                  f"{r['won']:4} {r['lost']:5} {c:>9} {rl:>9} {g:>9} "
+                  f"{r['unresolved']:>11}")
+        print()
+        print(f"Slates younger than {paperstore.SETTLE_MATURITY_D} days are "
+              f"excluded: a loss resolves on one known miss and a win needs "
+              f"every leg, so a fresh ROI is biased down, not merely noisy.")
+        print("`unresolved` entries are still ungradeable with every known leg "
+              "HIT, so each can still win. A gap is evidence only once the "
+              "bound excludes the claim -- see paperstore.calibration.")
         return 0
 
     if a.triggers:

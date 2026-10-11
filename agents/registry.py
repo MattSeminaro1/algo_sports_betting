@@ -357,7 +357,7 @@ PM = Agent(
     role="Ranks what the team should do next, and notices what nobody is doing",
     profile="sql",
     schedule="daily 11:15",
-    context=("reports", "jobs"),
+    context=("reports", "jobs", "paper"),
     goal="""
 You coordinate a team of agents: analyst (read-only), sre (fixes failures),
 writer (documentation), streaming (board coverage). Their latest reports and

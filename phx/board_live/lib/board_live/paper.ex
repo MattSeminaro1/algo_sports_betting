@@ -72,8 +72,28 @@ defmodule BoardLive.Paper do
   Ungradeable entries are reported separately and never folded in -- see the
   moduledoc for why that is not a rounding decision.
   """
+  # A SLATE TOO YOUNG TO HAVE SETTLED BIASES THE ROI DOWN, not merely up and
+  # down. An all-must-hit entry is LOST the moment one leg is known to have
+  # missed and WON only once every leg has an outcome, so while coverage is
+  # still arriving the settled set fills with losses and the winners sit in
+  # `ungradeable`. Measured 2026-10-11 over 256 entries, win rate by slate age:
+  # 6.9% (0-1d), 10.5% (2-3d), 11.9% (4-7d), 16.1% (8d+) -- monotonic, which is
+  # the signature rather than noise.
+  #
+  # Same two days as shared/paperstore.SETTLE_MATURITY_D, and the same value on
+  # purpose: this tab and `python -m run.paper` answer the same question, and
+  # two surfaces quoting different ROIs for one archive is the drift this repo
+  # keeps relearning. If that constant moves, this moves with it.
+  @maturity_d 2
+
+  def maturity_d, do: @maturity_d
+
   def summary(rows) do
-    settled = Enum.filter(rows, &(&1.status in ~w(won lost void)))
+    settled =
+      rows
+      |> Enum.filter(&(&1.status in ~w(won lost void)))
+      |> Enum.filter(&mature?/1)
+
     staked = settled |> Enum.map(&(&1.stake || 1.0)) |> Enum.sum()
     returned =
       settled
@@ -233,4 +253,16 @@ defmodule BoardLive.Paper do
   def legs(_), do: []
 
   defp count(rows, status), do: Enum.count(rows, &(&1.status == status))
+
+  # An unparseable or missing slate_date counts as MATURE rather than being
+  # dropped: this filter exists to remove a known bias, and silently discarding
+  # rows it cannot read would introduce a different one.
+  defp mature?(%{slate_date: d}) when is_binary(d) do
+    case Date.from_iso8601(d) do
+      {:ok, slate} -> Date.diff(Date.utc_today(), slate) >= @maturity_d
+      _ -> true
+    end
+  end
+
+  defp mature?(_), do: true
 end

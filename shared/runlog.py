@@ -134,6 +134,9 @@ JOB_KIND = {
     # rule cannot judge both: --auto is hourly, --record and --settle are once a
     # day. Same reason settle_outcomes and settle_espn are separate.
     "paper_auto": "batch", "paper_record": "batch", "paper_settle": "batch",
+    # The intraday batch scans' bettor -- see run/paper.py --batch-auto. Its own
+    # name because its cadence is the scan schedule, not paper_record's daily one.
+    "paper_batch_auto": "batch",
     "analyst": "agent", "agent_daemon": "agent",
     "sre": "agent", "writer": "agent", "streaming": "agent", "pm": "agent",
     "stream": "stream", "collect": "stream",
