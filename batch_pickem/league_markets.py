@@ -3284,6 +3284,55 @@ LEAGUES: dict[str, dict] = {
 # EPL, LA LIGA, UFC, KBO, NPB, LOL, VAL, FIBA, DARTS, MLBLIVE, TT, PGA,
 # EUROGOLF, RL, DOTA2, AFL, R6, BANANA BALL, HANDBALL, NHLP, NASCAR, PRES and
 # BOXING had no board rows today and are NOT restamped.
+#
+# 2026-10-12 coverage audit. Board 58,580 rows, 14,903 mapped. One league new
+# to the packet, NBAP (220 rows: Points 73, Pts+Rebs+Asts 57, 3-PT Made 36,
+# Assists 27, Rebounds 27), added at the bottom of this dict. The other seven
+# -- SOCCER, LA LIGA, EPL, TENNIS, CS2, LOL, UFC -- were re-read off the packet
+# and are unchanged: no normalising player market on any consensus book. Their
+# reasons are not restamped this time; nothing about them moved.
+#
+# NBAP IS NBA PRESEASON, and it is the NHLP case one sport over: the feed has
+# no preseason key, basketball_nba is the only candidate, and that key DOES
+# carry these games -- its /scores listed Mavericks@Rockets, Magic@Cavaliers,
+# Bucks@Hornets and Bulls@Nuggets completed on 2026-10-11, the exact NBAP
+# slate. So the event exists, and the stats are already canonical in
+# WNBA_MAP. Configuring NBAP against it would have taken one line.
+#
+# THE 2026-09-23 OPERATOR CHECK WAS RUN TODAY, because configuring NBAP would
+# have taken these keys live a week before its 2026-10-20 deadline: /props
+# (3 credits per book) narrowed to player_points, player_rebounds and
+# player_assists on basketball_nba's two consensus books. Result:
+#   * fanduel, 18 rows: EVERY ONE one-sided -- line 0.0, an over price, no
+#     under ("Cade Cunningham player_points -10000"). These are the "To
+#     Record N+" milestones flagged above WNBA_MAP. Rule 2; quotes.py already
+#     returns no probability for them.
+#   * bovada, 212 rows, all player_points: 107 range/odd-even rows with no
+#     line, and 97 two-sided rows whose `player` is the MATCHUP STRING
+#     ("Boston Celtics @ Detroit Pistons", line 21.5) -- game-level markets
+#     wearing the canonical player key. Zero rows name a player.
+#   * every row from both books is dated 2026-10-20 to -22. NOT ONE IS A
+#     PRESEASON GAME.
+# So basketball_nba has no two-sided player line on any consensus book
+# today. That settles NBAP. It does not unmap NBA: its rows are dated
+# 2026-10-20, and the NHL precedent (2026-09-23 -> -29) is that the prop menu
+# arrives with the season, and unmapping now would cost every NBA row then.
+# But the check is NOT closed for opening night, because what it found
+# today is only the preseason menu.
+#
+# TWO OPERATOR ITEMS, both in shared/feeds/parlayapi.py:
+#   1. _usable() lets the bovada matchup rows through -- " @ " is not in
+#      _JUNK_NAME_MARKERS -- and index_props() files them under player keys
+#      like ("boston pistons", "player_points"). They match no real player
+#      today, but they are game totals sitting in a player index next to
+#      best_match()'s fuzzy fallback.
+#   2. basketball_nba's /events listed twelve "games" at four-minute spacing
+#      on the morning of 2026-10-12 (Knicks@Celtics 12:35Z, Nuggets@Mavericks
+#      12:39Z, ... Thunder in three of them inside 32 minutes). Those are not
+#      real fixtures. Probably a simulated league filed under the NBA key.
+#      Neither book returned props for them today. If one ever does,
+#      match_board() joins on (player, market) with no event check, so a
+#      simulated LeBron line would price the real one.
 NO_BOOK_REFERENCE: dict[str, str] = {
     # Re-probed 2026-09-04 across all six tennis keys; verdict unchanged and
     # the evidence is now sharper on two points the old reason glossed.
@@ -4833,6 +4882,27 @@ NO_BOOK_REFERENCE: dict[str, str] = {
                 "the top match), which is the candidate-scorer hole FIBA's "
                 "and R6's entries describe; 0 of 11 consensus books, and no "
                 "book count could matter for a one-sided composite",
+    # Added 2026-10-12, the NHLP shape in basketball. Full evidence in the
+    # dated block above this dict. Unlike NHLP, the market question here was
+    # answered row by row rather than from a listing.
+    "NBAP": "first probed 2026-10-12, 220 board rows (Points 73, "
+            "Pts+Rebs+Asts 57, 3-PT Made 36, Assists 27, Rebounds 27) across "
+            "the 2026-10-10/11 preseason slates; the league is NBA PRESEASON, "
+            "full-game props and not a period slice, so rule 7 does not "
+            "decide it; the only possible sport key is basketball_nba, whose "
+            "/scores carries the same four 2026-10-11 games, so the event "
+            "exists in the feed; the MARKET does not: per-row /props on the "
+            "two consensus books listed for these stats returned fanduel's 18 "
+            "rows all one-sided (line 0.0, no under price -- 'to record N+' "
+            "milestones, rule 2) and bovada's 212 player_points rows all "
+            "game-level (point ranges, odd/even, and two-sided totals whose "
+            "player field is the matchup string), and every row from both "
+            "books is for 2026-10-20 or later, so 0 of 11 consensus books "
+            "quote a two-sided player line on any preseason game; "
+            "Pts+Rebs+Asts and 3-PT Made are worse still, novig, pinnacle and "
+            "prizepicks only, 0 of 11 consensus even in the listing; the "
+            "preseason ends before 2026-10-20, so this is a closed verdict "
+            "for the year rather than a wait",
 }
 
 

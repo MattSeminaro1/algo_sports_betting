@@ -4335,7 +4335,8 @@ class TestTheTwentyNinthOfSeptemberAudit:
         # 2026-10-03" stays true forever and stops punishing tomorrow's work.
         # The exact arrivals per day are pinned where they belong, by cohort, in
         # test_la_liga_is_the_only_new_key and each day-class's own tests.
-        assert len(set(NO_BOOK_REFERENCE) - {"CFL", "F1", "SPECIALS"}) >= 26
+        assert len(set(NO_BOOK_REFERENCE)
+                   - {"CFL", "F1", "SPECIALS", "NBAP"}) >= 26
 
     @pytest.mark.parametrize("league,stat", [
         # Every stat board_gaps() reported unmapped today for a configured
@@ -4783,7 +4784,8 @@ class TestTheThirtiethOfSeptemberAudit:
         # 2026-10-03" stays true forever and stops punishing tomorrow's work.
         # The exact arrivals per day are pinned where they belong, by cohort, in
         # test_la_liga_is_the_only_new_key and each day-class's own tests.
-        assert len(set(NO_BOOK_REFERENCE) - {"CFL", "F1", "SPECIALS"}) >= 26
+        assert len(set(NO_BOOK_REFERENCE)
+                   - {"CFL", "F1", "SPECIALS", "NBAP"}) >= 26
 
     def test_the_two_unreached_nhl_keys_are_argued_rather_than_ignored(self):
         """NHL is 5 of 7 on reachable, consensus-quoted canonical keys today
@@ -5269,3 +5271,63 @@ class TestCFBPassTdsIsMappedAndReachesOnlyPickemBooks:
     def test_the_books_that_do_reach_it_are_all_excluded_from_consensus(self):
         for book in ("sleeper", "prizepicks", "underdog"):
             assert book not in CONSENSUS_BOOKS
+
+
+class TestNBAPreseasonHasTheEventAndNotTheMarket:
+    """2026-10-12: NBAP (NBA preseason, 220 rows) recorded, not configured.
+
+    basketball_nba carries the preseason games, but per-row /props on its two
+    consensus books returned no two-sided player line for any of them:
+    fanduel's rows were all one-sided milestones, and bovada's were game-level
+    rows wearing player_points. So NBAP goes in NO_BOOK_REFERENCE, and NBA's
+    own mapping is deliberately left alone for opening night.
+    """
+
+    NBAP_STATS = ("Points", "Pts+Rebs+Asts", "3-PT Made", "Assists",
+                  "Rebounds")
+
+    def test_nbap_is_recorded_and_not_configured(self):
+        assert "NBAP" in NO_BOOK_REFERENCE
+        assert "NBAP" not in LEAGUES
+        assert not (set(LEAGUES) & set(NO_BOOK_REFERENCE))
+
+    @pytest.mark.parametrize("stat", NBAP_STATS)
+    def test_no_nbap_stat_maps(self, stat):
+        assert map_stat_for("NBAP", stat) is None
+
+    def test_nbap_is_not_a_period_league_so_rule_seven_did_not_decide_it(self):
+        from shared.leagues import is_period_league
+        assert not is_period_league("NBAP")
+
+    @pytest.mark.parametrize("stat,market", [
+        ("Points", "player_points"),
+        ("Pts+Rebs+Asts", "player_points_rebounds_assists"),
+        ("3-PT Made", "player_threes"),
+        ("Assists", "player_assists"),
+        ("Rebounds", "player_rebounds"),
+    ])
+    def test_nba_keeps_its_mapping_for_opening_night(self, stat, market):
+        assert map_stat_for("NBA", stat) == market
+
+    def test_an_nbap_row_does_not_price_even_against_a_two_sided_line(self):
+        from batch_pickem.match import match_board
+        from shared.quotes import BookLine
+        index = {("keaton wagler", "player_points"): [
+            BookLine(book="draftkings", player="Keaton Wagler",
+                     market="player_points", point=14.5,
+                     over_american=-110, under_american=-110)]}
+        row = {"stat_type": "Points", "line_score": 14.5,
+               "player_display_name": "Keaton Wagler"}
+        assert match_board([{**row, "league": "NBAP"}], index) == []
+        assert len(match_board([{**row, "league": "NBA"}], index)) == 1
+
+    def test_fanduels_milestone_shape_yields_no_probability(self):
+        # The shape fanduel returned for all 18 rows: line 0.0, no under.
+        from shared.feeds.parlayapi import index_props
+        idx = index_props([{
+            "player": "Cade Cunningham", "market_key": "player_points",
+            "line": 0.0, "over_price": -10000, "under_price": None,
+            "bookmaker": "fanduel", "commence_time": "2026-10-20T19:00:00Z",
+        }], skip_started=False)
+        (lines,) = idx.values()
+        assert all(bl.devigged_over() is None for bl in lines)
