@@ -4903,6 +4903,23 @@ NO_BOOK_REFERENCE: dict[str, str] = {
             "prizepicks only, 0 of 11 consensus even in the listing; the "
             "preseason ends before 2026-10-20, so this is a closed verdict "
             "for the year rather than a wait",
+    # Added 2026-10-13. The packet's only candidate for UCL was mma_ufc, a
+    # name-scorer miss; the real key was found by listing every sport.
+    "UCL": "first probed 2026-10-13, 5,661 board rows (Shots 1,820, Shots "
+           "On Target 1,347, Goals 754, Fouls 503, Assists 484, Goal + Assist "
+           "375, Tackles 348, Goalie Saves 30); the packet's candidate scorer "
+           "offered only mma_ufc, so the full /sports list was re-fetched and "
+           "the league is soccer_uefa_champs_league (247 markets); its only "
+           "normalising player markets are player_shots (395 snapshots) and "
+           "player_shots_on_target (175), both sleeper alone; every other "
+           "player market is tenbet's one-sided specials (to score anytime, "
+           "2+ goals, hat-trick, to win/commit X+ fouls, cards) or sleeper's "
+           "goals_against and goalie fantasy points, and pinnacle's one "
+           "player_player_props entry is a single 'to score' yes/no; 0 of 11 "
+           "consensus books on any player market, the same picture as "
+           "SOCCER, EPL and LA LIGA; the _bookings and _corners sibling keys "
+           "carry 3 and 2 team-level markets; soccer_uefa_europa_league and "
+           "soccer_uefa_conference_league are tenbet one-sided only",
 }
 
 

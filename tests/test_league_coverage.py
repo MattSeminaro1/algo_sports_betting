@@ -4336,7 +4336,7 @@ class TestTheTwentyNinthOfSeptemberAudit:
         # The exact arrivals per day are pinned where they belong, by cohort, in
         # test_la_liga_is_the_only_new_key and each day-class's own tests.
         assert len(set(NO_BOOK_REFERENCE)
-                   - {"CFL", "F1", "SPECIALS", "NBAP"}) >= 26
+                   - {"CFL", "F1", "SPECIALS", "NBAP", "UCL"}) >= 26
 
     @pytest.mark.parametrize("league,stat", [
         # Every stat board_gaps() reported unmapped today for a configured
@@ -4785,7 +4785,7 @@ class TestTheThirtiethOfSeptemberAudit:
         # The exact arrivals per day are pinned where they belong, by cohort, in
         # test_la_liga_is_the_only_new_key and each day-class's own tests.
         assert len(set(NO_BOOK_REFERENCE)
-                   - {"CFL", "F1", "SPECIALS", "NBAP"}) >= 26
+                   - {"CFL", "F1", "SPECIALS", "NBAP", "UCL"}) >= 26
 
     def test_the_two_unreached_nhl_keys_are_argued_rather_than_ignored(self):
         """NHL is 5 of 7 on reachable, consensus-quoted canonical keys today
@@ -5331,3 +5331,43 @@ class TestNBAPreseasonHasTheEventAndNotTheMarket:
         }], skip_started=False)
         (lines,) = idx.values()
         assert all(bl.devigged_over() is None for bl in lines)
+
+
+class TestUCLHasTheSportKeyAndNoConsensusBook:
+    """2026-10-13: UCL (Champions League, 5,661 rows) recorded, not configured.
+
+    soccer_uefa_champs_league exists, but its normalising player markets are
+    sleeper-only and the rest are tenbet's one-sided specials, so no stat has
+    a consensus-book over/under to devig against.
+    """
+
+    UCL_STATS = ("Shots", "Shots On Target", "Goals", "Fouls", "Assists",
+                 "Goal + Assist", "Tackles", "Goalie Saves")
+
+    def test_ucl_is_recorded_and_not_configured(self):
+        assert "UCL" in NO_BOOK_REFERENCE
+        assert "UCL" not in LEAGUES
+        assert not (set(LEAGUES) & set(NO_BOOK_REFERENCE))
+
+    @pytest.mark.parametrize("stat", UCL_STATS)
+    def test_no_ucl_stat_maps(self, stat):
+        assert map_stat_for("UCL", stat) is None
+
+    def test_the_only_books_on_its_normalising_markets_are_not_consensus(self):
+        assert normalize_market("player_shots", None) == "player_shots"
+        assert normalize_market("player_shots_on_target", None) == (
+            "player_shots_on_target")
+        for book in ("sleeper", "tenbet", "pinnacle"):
+            assert book not in CONSENSUS_BOOKS
+
+    def test_a_ucl_row_does_not_price_even_against_a_two_sided_line(self):
+        from batch_pickem.match import match_board
+        from shared.quotes import BookLine
+        index = {("bukayo saka", "player_shots"): [
+            BookLine(book="draftkings", player="Bukayo Saka",
+                     market="player_shots", point=2.5,
+                     over_american=-110, under_american=-110)]}
+        row = {"stat_type": "Shots", "line_score": 2.5,
+               "player_display_name": "Bukayo Saka", "league": "UCL"}
+        assert match_board([row], index) == []
+        assert len(match_board([{**row, "league": "WORLD CUP"}], index)) == 1
