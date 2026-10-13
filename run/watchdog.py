@@ -823,7 +823,12 @@ def check_jobs_declined() -> dict | None:
     if not stuck:
         return None
     worst = max(stuck, key=lambda s: s["declined"])
-    last = runlog.last(worst["job"]) or {}
+    # The most recent DECLINE, not the most recent run. runlog.last() returned
+    # whichever row was newest, and on 2026-10-12 that was coverage_audit's ok
+    # run after two declines -- so the push read "Most recent reason: ?" for
+    # the one finding whose whole job is to say what to clear.
+    last = next((r for r in runlog.recent(limit=50, job=worst["job"])
+                 if r.get("status") == "declined"), {})
     return {"issue": "jobs_declined", "action": "none",
             "title": (f"{worst['job']} declined to run "
                       f"{worst['declined']}x in 3 days"),

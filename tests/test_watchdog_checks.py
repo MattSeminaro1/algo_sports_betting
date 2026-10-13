@@ -168,6 +168,18 @@ class TestDeclinedJobs:
         # The reason, so the push says what to clear.
         assert "dirty" in f["body"]
 
+    def test_the_reason_survives_a_later_ok_run(self):
+        """2026-10-12: two declines, then the tree was cleaned and the audit
+        ran ok. The finding still (correctly) fired, but quoted the newest
+        run's error -- None -- and the push said "Most recent reason: ?"."""
+        from shared import runlog
+
+        self._declines("coverage_audit", 2)
+        with runlog.track("coverage_audit"):
+            pass
+        f = watchdog.check_jobs_declined()
+        assert f and "dirty" in f["body"]
+
     def test_a_decline_does_not_reach_the_failure_check(self):
         """The whole point: two correct refusals used to read as
         "coverage_audit failed 2x in 3 days"."""
