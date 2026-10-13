@@ -12,7 +12,7 @@ defmodule BoardLive.Recommendations.Filters do
 
     * `:to_game`     -- an hour cap on how far out a leg's game may be.
                         Narrows BoardLive.Recommendations.Shortlist's
-                        @max_days_ahead (2 days); it can never widen it.
+                        @max_hours_ahead (24h); it can never widen it.
     * `:legs`        -- entry size, 2 or 3. Narrows Shortlist's @sizes.
     * `:correlation` -- whether an entry must contain a measured correlated
                         pair, must contain none, or either.
@@ -31,7 +31,12 @@ defmodule BoardLive.Recommendations.Filters do
   or no filter.
   """
 
-  @hours [3, 6, 12, 24, 48]
+  # 48 WAS HERE AND IS GONE (2026-10-12). Shortlist's @max_hours_ahead caps
+  # the recommender at 24 hours, so "within 48h" could only ever return what
+  # "within 24h" already does -- a dropdown entry that promises a wider view
+  # than the recommender will produce. 24 is kept because it is the cap, and a
+  # user asking for the whole horizon should have a name for it.
+  @hours [3, 6, 12, 24]
   def hour_choices, do: @hours
 
   @sizes [2, 3]

@@ -137,7 +137,40 @@ ANALYST = Agent(
    table or feed that does not exist and say what question it would answer.
    A gap you can name is worth more than another rate computed on what is
    already here.
-6. Anything that looks WRONG rather than merely unprofitable -- an impossible
+6. WHEN IS THE BEST TIME, IN ADVANCE, TO PLACE A BET? Both recommenders now
+   refuse games more than 24 hours out (batch_pickem.daily.BET_HORIZON_H,
+   BoardLive.Recommendations.Shortlist @max_hours_ahead), so the live question
+   is where INSIDE that day the board is best priced -- and whether the cap
+   should be tighter than 24h.
+
+   `graded_legs` has everything needed and you can reach it: `commence_time` is
+   when the game started and `board_seen_ts` is when that row was on the board,
+   so their difference is how far in advance the bet could have been placed.
+   Bucket by whole hours, keep `tier='standard'` and `is_push=0`, and report
+   legs AND DISTINCT GAMES per bucket.
+
+   THERE IS AN APPARENT SIGNAL HERE AND IT IS PROBABLY FALSE. Measured
+   2026-10-12: the 18-hours-ahead bucket hit 56.2% against roughly 47% in the
+   0-4 hour buckets -- on 641 legs and FORTY-FOUR distinct games. That is a
+   sample of 44, and the house rules above record that a "best time to bet"
+   analysis already found a clear signal in this archive that vanished under a
+   split-half test. So:
+
+     * split the games in half (odd/even game_id hash, or first half of the
+       date range against the second) and report the bucket's rate in BOTH
+       halves. A finding that does not survive that is not a finding, and
+       saying so is the useful answer.
+     * a bucket under ~30 distinct games cannot support a conclusion. Say the
+       number and stop.
+     * the baseline matters: an over rate near 0.50 is the market being honest.
+       What would pay is a bucket where the side this app TAKES clears what a
+       3-pick needs, which is 0.550, with its interval clear of it.
+
+   `run/timing_edge.py` answers a wider version of this over the event archive
+   and you cannot run it -- you have SQL only. If your SQL disagrees with what
+   a human reports from that tool, say so rather than assuming you are wrong:
+   the two read different sources and a disagreement is itself a finding.
+7. Anything that looks WRONG rather than merely unprofitable -- an impossible
    rate, a collapsed count, a column of nulls.
 """.strip(),
     briefing="""
@@ -148,6 +181,8 @@ wherever you like.
 Your job is to find what is wrong or surprising and say so plainly with the
 sample size attached. Finding nothing is an acceptable answer and a useful one.
 Inventing a finding to justify the run is the one unacceptable outcome.
+
+Your tools are read-only by construction. Do not ask for more.
 """.strip(),
 )
 

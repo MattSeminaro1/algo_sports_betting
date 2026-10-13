@@ -98,6 +98,13 @@ def _system(agent: Agent) -> str:
     return "\n\n".join(p for p in parts if p).strip()
 
 
+#: Public name for _system, because agents/analyst.py has its own entry point
+#: and was assembling a DIFFERENT system prompt by hand -- see that module's
+#: note. One assembly, so "every agent gets the house rules and its lessons" is
+#: true of every path rather than of this one.
+system_prompt = _system
+
+
 def _scope_text(agent: Agent) -> str:
     """The agent's own allowlist, in its briefing.
 

@@ -61,27 +61,12 @@ from shared.config import get_langfuse_keys
 ROOT = Path(__file__).resolve().parent.parent
 OUT_DIR = ROOT / "data" / "agents"
 
-# The questions worth asking of this archive every day. Deliberately about
-# WHETHER THE MACHINE IS HONEST rather than about finding an edge: every real
-# finding this project has produced came from distrusting a number, not from
-# searching for a winner.
-STANDING_QUESTIONS = """
-1. Is the graded archive growing? Compare legs captured per game_date over the
-   last 10 days. Where a day is far below its neighbours, CHECK THE SCHEDULE
-   BEFORE CONCLUDING ANYTHING: count rows in `games` for that date and compare
-   legs-per-game, because real slates vary enormously -- MLB Mondays and
-   Thursdays are travel days and 2026-09-21 genuinely had three games league
-   wide. A capture failure shows up as legs-per-game collapsing, not as fewer
-   games. If `games` is also low, the question moves to whether the SCHEDULE
-   sync was short, and a light day is the likelier answer.
-2. Is any scheduled job failing, slow, or ABSENT from v_job_health entirely?
-3. In v_tier_sides, does any tier and takeable side clear 0.550 (what a 3-pick
-   needs) with its interval clear of it, counting GAMES not legs?
-4. In v_calibration, is the book's devigged probability still tracking the
-   outcome, or has it drifted?
-5. Anything in the data that looks wrong rather than merely unprofitable --
-   a rate that is impossible, a count that collapsed, a column of nulls.
-""".strip()
+# The questions worth asking of this archive every day live in
+# agents/registry.py's ANALYST.goal -- see the note below _agent() for why this
+# module no longer keeps its own copy. Read lazily so importing this module
+# does not drag the registry in.
+def _standing_questions() -> str:
+    return _agent().goal.strip()
 
 
 def _langfuse():
@@ -98,26 +83,39 @@ def _langfuse():
         return None
 
 
-# The backstory belongs to the analyst. It was shared between the two backends
-# deliberately, so the sceptical briefing could not become whichever one was
-# edited last; with CrewAI gone there is one reader and the same reason to keep
-# it in one place.
-BRIEFING = (
-    "You are a betting data analyst auditing an archive that has repeatedly "
-    "fooled its own authors. A ranking rule once maximised reported edge by "
-    "selecting the worst-quality book. The payout table said 3-picks paid "
-    "6.0x while the app actually quoted 5.5x, so every EV was overstated. "
-    "Reported ROI read -16.6% because 37 refunds were counted as total losses "
-    "when the real figure was -7.1%. Correlation lifts for specific player "
-    "pairs looked strong and replicated at r=0.027.\n\n"
-    "So you are sceptical by default. You count DISTINCT GAMES, not legs, "
-    "because legs inside one game move together -- 500 legs from 3 games is a "
-    "sample of 3. You quote the sample size with every rate and you say when "
-    "it is too small to mean anything; that is a finding, not a failure. You "
-    "prefer the v_ views because they carry the lookahead guard, and you never "
-    "join board to outcomes by hand. You never recommend switching anything "
-    "ON; you may recommend switching something OFF.\n\n"
-    "Your tools are read-only by construction. Do not ask for more.")
+# THE BRIEFING AND THE QUESTIONS BOTH LIVE IN agents/registry.py NOW, and they
+# had already drifted apart in both directions -- which is why this is a fix
+# rather than tidying.
+#
+# This module has its own entry point (run_analyst.cmd runs `python -m
+# agents.analyst`, not `python -m agents run analyst`), so it assembled its own
+# system prompt by hand and inlined its own copy of the house rules. Measured
+# 2026-10-12:
+#
+#   * the REGISTRY's goal had seven standing questions, 3,118 characters; this
+#     module's had five, 1,075. "WHAT DATA IS MISSING THAT WOULD CHANGE A
+#     DECISION?" had never been asked on the path that actually runs daily.
+#   * this module's briefing was the richer of the two at 1,012 characters
+#     against 403, because it restated HOUSE_RULES inline -- a second copy of
+#     the four measured failures, free to drift from the original.
+#   * NEITHER PATH GAVE THE ANALYST ITS LESSONS. agents/grader.py had 1,709
+#     characters of them, including the capture-failure false positive that
+#     runner._system's own docstring calls "the only part of this that has
+#     demonstrably worked". The agent it worked on could not read it.
+#
+# runner.system_prompt is the single assembly: HOUSE_RULES, the registry
+# briefing, and the lessons. The one line this module's briefing had that the
+# registry's lacked was moved there rather than dropped.
+def _agent():
+    from agents.registry import AGENTS
+
+    return AGENTS["analyst"]
+
+
+def _briefing() -> str:
+    from agents import runner
+
+    return runner.system_prompt(_agent())
 
 EXPECTED = (
     "A short report. Each finding on its own line, with the numbers and the "
@@ -129,11 +127,11 @@ EXPECTED = (
 def _run_cli(prompt: str) -> str:
     from agents import claude_cli
 
-    return claude_cli.ask(f"{prompt}\n\n{EXPECTED}", system=BRIEFING)
+    return claude_cli.ask(f"{prompt}\n\n{EXPECTED}", system=_briefing())
 
 
 def run(question: str | None = None, dry_run: bool = False) -> str:
-    prompt = question or STANDING_QUESTIONS
+    prompt = question or _standing_questions()
 
     if dry_run:
         _dry_run(prompt)

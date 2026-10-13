@@ -123,7 +123,25 @@ defmodule BoardLive.Recommendations.Shortlist do
   # That last clause matters more since correlation landed: the lift in
   # `correlations_by_tier` was measured on SAME-GAME pairs. It is not a
   # statement about two legs six weeks apart.
-  @max_days_ahead 2
+  # TIGHTENED FROM TWO DAYS TO 24 HOURS, 2026-10-12, and the reason is the one
+  # above taken one step further: the lift in `correlations_by_tier` was
+  # measured on SAME-GAME pairs, and a pair 40 hours apart is no more the thing
+  # that was measured than a pair six weeks apart. Measured on the live board
+  # at 19:05 that day: 452 standard rows inside 24 hours, 60 in the 24-48 hour
+  # band, 508 beyond 48. So the cap gives up about an eighth of the near pool
+  # and shuts out a next-week tail bigger than the band between.
+  #
+  # Same number as batch_pickem.daily.BET_HORIZON_H, which is the batch
+  # recommender's copy of this policy. Two definitions because two languages;
+  # if one moves the other moves, and a test in each pins the value.
+  #
+  # NOT THE SAME THING AS Filters.to_game, which is the user narrowing the view
+  # and may be any value up to this. This is the bound the recommender itself
+  # will not cross, filter or no filter.
+  @max_hours_ahead 24
+
+  @doc false
+  def max_hours_ahead, do: @max_hours_ahead
 
   @doc """
   `%{plays: [play], positive_count: n, single: leg | nil, generated_at: DateTime}`.
@@ -214,7 +232,7 @@ defmodule BoardLive.Recommendations.Shortlist do
       |> reject_moved_rows()
       |> Enum.reject(&(leg_locked?(&1) or too_far_ahead?(&1)))
       # The user's own hour cap, applied in the same place and for the same
-      # reason as @max_days_ahead above: before the builder truncates.
+      # reason as @max_hours_ahead above: before the builder truncates.
       |> Filters.legs(filters),
       n,
       [],
@@ -324,12 +342,12 @@ defmodule BoardLive.Recommendations.Shortlist do
   # A nil countdown is NOT locked: a board row with no start time is a gap in
   # the data, and silently dropping those would shrink the pool for a reason
   # unrelated to whether the game has started.
-  # Beyond the slate window -- see @max_days_ahead. nil is NOT too far: a
+  # Beyond the betting horizon -- see @max_hours_ahead. nil is NOT too far: a
   # missing start time is a gap in the data, and dropping legs for it would
   # shrink the pool for a reason unrelated to when the game is.
   defp too_far_ahead?(leg) do
     case Map.get(leg, :secs_to_game) do
-      s when is_number(s) -> s > @max_days_ahead * 86_400
+      s when is_number(s) -> s > @max_hours_ahead * 3_600
       _ -> false
     end
   end

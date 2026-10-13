@@ -239,11 +239,40 @@ defmodule BoardLive.Recommendations.ShortlistTest do
     end
 
     # ...but the hour cap DOES apply to it: a single leg has a game time.
+    #
+    # 12 HOURS, NOT 40. 40 was inside the old two-day bound and outside the 3h
+    # filter, which made it a clean test of the filter alone. Since 2026-10-12
+    # the recommender's own @max_hours_ahead is 24, so a 40-hour leg is now
+    # rejected whatever the filter says and the second assertion was testing
+    # the cap rather than the filter.
     test "the hour cap does reach the single" do
-      far = [soon(m("Zed", "ZZZ", 0.80), 40 * 3600)]
+      far = [soon(m("Zed", "ZZZ", 0.80), 12 * 3600)]
 
       assert %{single: nil} = Shortlist.build(far, 5, %{Filters.default() | to_game: 3})
       assert %{single: %{player: "Zed"}} = Shortlist.build(far)
+    end
+
+    # THE RECOMMENDER'S OWN HORIZON, which no filter can widen. Before
+    # 2026-10-12 this was two days, and the reason for tightening it is the one
+    # @max_days_ahead was added for, taken further: the lift in
+    # `correlations_by_tier` was measured on SAME-GAME pairs, and a pair 40
+    # hours apart is no more the measured thing than one six weeks apart.
+    test "a game past the horizon is refused with no filter at all" do
+      past = [soon(m("Zed", "ZZZ", 0.95), 40 * 3600)]
+
+      assert %{single: nil, plays: []} = Shortlist.build(past)
+    end
+
+    test "a game inside the horizon is still offered" do
+      inside = [soon(m("Zed", "ZZZ", 0.95), 20 * 3600)]
+
+      assert %{single: %{player: "Zed"}} = Shortlist.build(inside)
+    end
+
+    # Pinned so the two languages cannot drift: batch_pickem.daily.BET_HORIZON_H
+    # is the same policy for the batch recommender.
+    test "the horizon is 24 hours" do
+      assert Shortlist.max_hours_ahead() == 24
     end
   end
 end

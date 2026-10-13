@@ -14,7 +14,8 @@ import datetime
 
 import pytest
 
-from batch_pickem.daily import _in_slate, _local_midnight, _slate_cutoff
+from batch_pickem.daily import (BET_HORIZON_H, _in_slate, _local_midnight,
+                                _slate_cutoff)
 
 
 class _Leg:
@@ -28,27 +29,55 @@ class _Leg:
 
 
 class TestSlateCutoff:
-    def test_is_two_local_midnights_out(self):
-        assert _slate_cutoff() == _local_midnight(2)
+    """ROLLING 24 HOURS SINCE 2026-10-12, previously local midnight two days out.
+
+    The calendar version answered "tonight and tomorrow" no matter when it ran,
+    so the 09:15 scan reached 39 hours ahead and the 17:00 one 31. With four
+    scans a day a rolling cap answers the question actually being asked -- what
+    can be bet on in the next day -- and each scan sees a different 24 hours, so
+    a game the morning run drops is offered by the evening one, closer to its
+    start.
+    """
+
+    def test_is_a_rolling_horizon_not_a_calendar_one(self):
+        now = datetime.datetime.now(datetime.timezone.utc)
+        hours = (_slate_cutoff() - now).total_seconds() / 3600
+
+        assert hours == pytest.approx(BET_HORIZON_H, abs=0.01)
 
     def test_is_in_the_future(self):
         assert _slate_cutoff() > datetime.datetime.now(datetime.timezone.utc)
 
     def test_tonight_is_inside_the_window(self):
-        """The window must never exclude the slate it exists to protect."""
+        """The window must never exclude the slate it exists to protect.
+
+        Still guaranteed under a rolling cap: the next local midnight is at most
+        24 hours away by definition, so tonight's games cannot fall outside it.
+        """
         assert _local_midnight(1) < _slate_cutoff()
 
-    def test_the_window_is_between_one_and_three_days(self):
+    def test_the_horizon_is_24_hours(self):
         """Pins the size, not just the ordering.
 
-        Two days is a value the agent chose with no review. Widening it to a
-        week would re-admit the NFL postings this exists to exclude; narrowing
-        it below one day would drop tomorrow's games. Either is a decision, and
-        this test makes it a deliberate one.
+        Two days was a value an agent chose with no review; 24 hours is a
+        deliberate narrowing, and the number is load-bearing in two languages --
+        BoardLive.Recommendations.Shortlist's @max_hours_ahead is the same
+        policy for the Elixir recommender. Widening this back to a week would
+        re-admit the NFL postings the bound exists to exclude.
         """
-        hours = (_slate_cutoff()
-                 - datetime.datetime.now(datetime.timezone.utc)).total_seconds() / 3600
-        assert 24 <= hours <= 72
+        assert BET_HORIZON_H == 24
+
+    def test_a_game_just_past_the_horizon_is_outside(self):
+        now = datetime.datetime.now(datetime.timezone.utc)
+        just_past = now + datetime.timedelta(hours=BET_HORIZON_H, minutes=5)
+
+        assert just_past >= _slate_cutoff()
+
+    def test_a_game_just_inside_the_horizon_is_not(self):
+        now = datetime.datetime.now(datetime.timezone.utc)
+        just_inside = now + datetime.timedelta(hours=BET_HORIZON_H - 1)
+
+        assert just_inside < _slate_cutoff()
 
 
 class TestInSlate:

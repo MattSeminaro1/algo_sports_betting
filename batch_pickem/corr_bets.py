@@ -439,8 +439,8 @@ def recommend(date: str | None = None, top: int = 5,
         n_all = len(legs)
         legs = in_slate(legs)
         if len(legs) < n_all:
-            print(f"Dropped {n_all - len(legs)} leg(s) whose games fall outside "
-                  f"the current slate (future-week board postings)")
+            print(f"Dropped {n_all - len(legs)} leg(s) whose games start past "
+                  f"the betting horizon (see batch_pickem.daily.BET_HORIZON_H)")
     print(f"Usable legs (standard, line-matched, book>={MIN_LEG_PROB}): {len(legs)}")
     by_league: dict[str, list[Leg]] = {}
     for l in legs:

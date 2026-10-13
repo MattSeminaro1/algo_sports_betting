@@ -259,23 +259,46 @@ def _tonight_cutoff():
     return _local_midnight(1)
 
 
-def _slate_cutoff():
-    """Games starting at/after this belong to a FUTURE slate, not this one.
+# How far ahead a recommendation may reach, in hours from the moment it is made.
+#
+# WAS LOCAL MIDNIGHT TWO DAYS OUT, NOW A ROLLING 24 HOURS (2026-10-12). The
+# calendar version answered "tonight and tomorrow" no matter when it ran, so the
+# 09:15 scan offered games 39 hours away and the 17:00 one 31. A rolling cap
+# answers the question actually being asked -- what can be bet on in the next
+# day -- and it tightens as the day goes on rather than widening.
+#
+# WHAT IT COSTS, measured on the live board at 2026-10-12 19:05: 452 standard
+# rows inside 24 hours, 60 in the 24-48 hour band and 508 beyond 48 hours. So
+# the cap gives up about an eighth of the near-term pool and excludes a
+# next-week tail larger than the band between. The scans at 09:15, 12:45, 17:00
+# and 20:45 each see a different 24 hours, so a game dropped by the morning run
+# is offered by the evening one -- closer to its start, which is where the
+# board is best priced.
+#
+# THE ORIGINAL REASON FOR BOUNDING THIS AT ALL still holds and is why the
+# number may tighten but must never be removed: on 2026-09-01, with only "has
+# it started yet" as a guard, UNDER Tre' Harris and UNDER Carnell Tate -- both
+# Sept-14 games -- were the highest-probability legs on the board and became
+# the partner for all three flashes at once. Such an entry ties the money up
+# for two weeks, and a same-slate pair's measured lift says nothing about it.
+#
+# BoardLive.Recommendations.Shortlist's `@max_hours_ahead` is the same number
+# for the Elixir recommender. Two definitions rather than one because they are
+# two languages; if this moves, that moves, and a test in each pins it.
+BET_HORIZON_H = 24
 
-    The board carries props for games weeks out -- NFL Week 1 lines sit on it
-    from August -- and until this existed nothing bounded how far AHEAD a leg
-    could be. Only flashes were checked (_flash_reject_reason); everything else
-    was gated solely on 'has it started yet'. On 2026-09-01 that put UNDER Tre'
-    Harris and UNDER Carnell Tate, both Sept-14 games, into every top play: they
-    were the highest-probability legs on the board, so they became the partner
-    for all three flashes at once. Such an entry ties the money up for two
-    weeks, and a same-slate pair's measured lift says nothing about it.
+
+def _slate_cutoff():
+    """Games starting at/after this are outside the betting horizon.
+
+    See BET_HORIZON_H for the measurement and for why the bound exists at all.
     """
-    return _local_midnight(2)
+    return (datetime.datetime.now(datetime.timezone.utc)
+            + datetime.timedelta(hours=BET_HORIZON_H))
 
 
 def _in_slate(legs: list) -> list:
-    """Legs whose game falls inside the current slate (see _slate_cutoff).
+    """Legs whose game starts inside the betting horizon (see BET_HORIZON_H).
 
     A leg with no start time on the board is KEPT here -- _apply_locks already
     drops it, with a reason that names the player, and duplicating that rule
@@ -392,8 +415,8 @@ def _apply_locks(tonight_only: bool = False) -> None:
             latest = max(starts)
             if latest >= slate:                 # a future slate -> not today's
                 _bump(reasons, f"leg starts "
-                      f"{latest.astimezone().strftime('%b %d')}, outside the "
-                      f"current slate")
+                      f"{latest.astimezone().strftime('%b %d %H:%M')}, past "
+                      f"the {BET_HORIZON_H}h horizon")
                 continue
             # THE LATEST LEG, NOT THE EARLIEST, and the difference is the
             # whole flag. `earliest >= cutoff` only drops an entry whose FIRST
@@ -1077,8 +1100,8 @@ def _flash_reject_reason(r: dict) -> str:
     if (t - now).total_seconds() <= 60:
         return f"{who}: already locked"
     if t >= _slate_cutoff():
-        return (f"{who}: starts {t.astimezone().strftime('%b %d')}, "
-                f"outside the current slate")
+        return (f"{who}: starts {t.astimezone().strftime('%b %d %H:%M')}, "
+                f"past the {BET_HORIZON_H}h horizon")
     return ""
 
 

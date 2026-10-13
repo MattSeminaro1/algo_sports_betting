@@ -164,7 +164,7 @@ defmodule BoardLive.Recommendations.FiltersTest do
 
     # A MISSING TIMESTAMP IS NOT A DISTANT GAME. Dropping these would shrink
     # the pool for a reason that has nothing to do with the filter -- the
-    # same rule Shortlist's own @max_days_ahead follows.
+    # same rule Shortlist's own @max_hours_ahead follows.
     test "a leg with no start time is kept" do
       assert Filters.legs([leg(nil), %{player: "Q"}], %{to_game: 3}) ==
                [leg(nil), %{player: "Q"}]
