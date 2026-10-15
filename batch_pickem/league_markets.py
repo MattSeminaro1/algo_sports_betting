@@ -3623,7 +3623,14 @@ NO_BOOK_REFERENCE: dict[str, str] = {
               "10 stats and 1,516 rows, 1st Set Total Games (156) and 1st "
               "Set Total Games Won (65) are set-level and fail rule 7 before "
               "books are reached; 0 of 11 consensus books on any tennis "
-              "player market",
+              "player market; re-probed 2026-10-15 from complete listings "
+              "and unchanged -- tennis/tennis_other's 17 player markets are "
+              "sleeper, underdog and prizepicks only, none normalises except "
+              "underdog's player_points 'Breakpoints Won' (250 snapshots, "
+              "circular); tennis_atp, tennis_wta and tennis_utr are "
+              "match-level only; table_tennis is still bovada alone with the "
+              "player_points Odd/Even parity trap (637); 0 of 11 consensus "
+              "books on any tennis player market",
     # Re-probed 2026-09-02: the old reason ("soccer_epl returns nothing") is out
     # of date -- soccer_epl now lists 256 markets including two-sided goals,
     # assists and shots on target. It is still unusable, for a different reason:
@@ -4311,7 +4318,15 @@ NO_BOOK_REFERENCE: dict[str, str] = {
            "112, MAPS 1-2 Headshots 94, MAPS 1-2 Kills 94, MAP 2 Headshots "
            "29) from three stats and 286 rows, and every one of the six still "
            "names its own map, so rule 7 settles this league before the book "
-           "question is reached; 0 of 11 consensus books",
+           "question is reached; 0 of 11 consensus books"
+           "; re-probed 2026-10-15 from complete listings and unchanged -- "
+           "esports_cs2's 14 markets are sleeper, underdog and prizepicks "
+           "only, the player_shots_on_goal collision is underdog's "
+           "'Headshots on Maps 1+2' at 525 snapshots, and the tournament "
+           "keys are 0-3 pinnacle game lines; all five board stats (MAPS 1-2 "
+           "Kills, MAPS 1-2 Headshots, Map 3 Kills, Map 3 Headshots, Map 1 "
+           "Kills) name their map, so rule 7 decides it; 0 of 11 consensus "
+           "books",
     # RENAMED from "LoL" 2026-09-10. base_league() upper-cases the board name
     # before any lookup reaches this file (run/stream.py hit the identical bug
     # on 2026-09-07 and fixed it the same way -- see its comment on
@@ -4362,7 +4377,16 @@ NO_BOOK_REFERENCE: dict[str, str] = {
            "player markets are underdog and prizepicks only; and all four "
            "board stats -- MAPS 1-3 Kills (88 rows), MAP 1 Kills (84), MAP 4 "
            "Kills (36), MAP 5 Kills (36) -- name their own map, so rule 7 "
-           "decides this league before the 0 of 11 consensus books does",
+           "decides this league before the 0 of 11 consensus books does"
+           "; re-probed 2026-10-15 and the 2026-09-28 'GONE' finding has "
+           "REVERSED: esports_lol lists 7 markets again and underdog's "
+           "player_assists and player_points (Maps 1+2+3 composites, 300 "
+           "snapshots each) are back, alongside underdog's non-normalising "
+           "player_kills_on_maps_1_2_3 and prizepicks' own board spellings; "
+           "the verdict is unchanged -- every player market is underdog or "
+           "prizepicks, 0 of 11 consensus books, and the one board stat "
+           "(MAPS 1-3 Kills, 80 rows) names its maps, so rule 7 still "
+           "decides it first",
     # Re-derived 2026-09-16, the first dated probe this entry has had. The
     # original text is kept at the front because it is still true.
     "VAL": "esports props are not carried two-sided"
@@ -4383,11 +4407,21 @@ NO_BOOK_REFERENCE: dict[str, str] = {
     # Total Rounds 28) therefore have no candidate market of any shape, and
     # Total Rounds would be a fight-level total with no player to join to even
     # if one appeared.
+    #
+    # 2026-10-15: no longer empty -- mma_ufc lists pinnacle's fight moneyline
+    # and total. Still no player market and no consensus book; verdict holds.
     "UFC": "re-probed 2026-09-06: mma_ufc returns 0 markets of any kind from "
            "any of the 14 books -- not one-sided player props, none at all -- "
            "so 0 of 11 consensus books quote anything for the board's "
            "Significant Strikes / Takedowns / Total Rounds rows; Total Rounds "
-           "is a fight-level total with no player to join to in any case",
+           "is a fight-level total with no player to join to in any case"
+           "; re-probed 2026-10-15 and the '0 markets' half is no longer "
+           "true: mma_ufc now lists 2, pinnacle's fight moneyline (71 "
+           "snapshots) and fight total (17) -- both fight-level, both "
+           "pinnacle only, so still no player market and 0 of 11 consensus "
+           "books for Significant Strikes (26 rows); Total Rounds (26) is "
+           "the fight total's own event, but pinnacle alone is not a "
+           "consensus and it has no player to join the board row to",
     # NEW 2026-09-08. First appearance in a packet, and it is the cleanest
     # illustration of rule 4 since KBO.
     #
