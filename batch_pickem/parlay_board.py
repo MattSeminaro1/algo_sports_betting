@@ -384,6 +384,13 @@ def store(rows: list[dict], sports: list[str]) -> dict:
                              "stat_key": sk, "tier": tier, "start_time": st}
             seen_at[pid] = upd or 0
 
+    # Rows already marked pulled, so one seen again logs as a 'return' rather
+    # than a fresh 'open' -- most are the feed, not PrizePicks (pplinestore).
+    removed = {pid: line for pid, line, lg in con.execute(
+                   "SELECT projection_id, line, league FROM board "
+                   "WHERE source = 'parlayapi' AND status = 'removed'")
+               if _base_league(lg or "") in polled}
+
     stragglers = 0
     current = {}
     for r in rows:
@@ -401,7 +408,7 @@ def store(rows: list[dict], sports: list[str]) -> dict:
                if pid not in current and now - seen_at[pid] >= PULL_AFTER_S}
     changes = [c for c in pplinestore.diff(
                    {**{p: v for p, v in previous.items() if p in current},
-                    **expired}, current)
+                    **expired}, current, removed)
                # Leaving the feed AT kickoff is the game starting, not a pull.
                if not (c["event"] == "pulled"
                        and (_ts(c.get("start_time") or "") or now + 1) <= now)]
@@ -447,7 +454,8 @@ def store(rows: list[dict], sports: list[str]) -> dict:
     return {"written": written, "removed": len(expired), "linked": len(links),
             "stragglers": stragglers, "pruned": pruned,
             "opened": moves.get("open", 0), "moved": moves.get("move", 0),
-            "pulled": moves.get("pulled", 0)}
+            "pulled": moves.get("pulled", 0),
+            "returned": moves.get("return", 0)}
 
 
 def live_rows() -> list[dict]:

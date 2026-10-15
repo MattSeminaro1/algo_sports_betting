@@ -14,7 +14,7 @@ ONE POLL, IN ORDER:
   1. board    batch_pickem.parlay_board.fetch -> board_latest.jsonl/.csv, and
               store() into board.db as source 'parlayapi': BoardLive.Board
               reloads it every 5 minutes, so the live app and its shortlist run
-              on it; pp_line_history gets one row per line opened, moved or
+              on it; pp_line_history gets one row per line opened, moved, returned or
               pulled; materialize_graded grades it after the games like any
               other board row.
   2. match    batch_pickem.match.run_all_parlay(fallback=True) ->

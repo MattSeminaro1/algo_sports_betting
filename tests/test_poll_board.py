@@ -54,6 +54,11 @@ class TestDiff:
                pplinestore.diff(prev, cur)}
         assert got == {("a", "move"), ("c", "open"), ("b", "pulled")}
 
+    def test_a_removed_line_reappearing_is_a_return(self):
+        got = pplinestore.diff({}, {"a": {"line_score": 24.5}}, {"a": 24.5})
+        assert [(c["event"], c["line"], c["prev_line"]) for c in got] == [
+            ("return", 24.5, 24.5)]
+
     def test_an_unchanged_line_writes_nothing(self):
         assert pplinestore.diff({"a": {"line": 24.5}},
                                 {"a": {"line_score": 24.5}}) == []
@@ -93,6 +98,25 @@ class TestStore:
         # Removed, not deleted -- it must still be there to grade.
         assert _board(r["projection_id"])[1] == "removed"
         assert _history(r["projection_id"])[-1][0] == "pulled"
+
+    def test_a_pulled_line_seen_again_is_a_return_not_an_open(self):
+        """2026-10-15: 907 of 3,383 overnight pulls came back at the same
+        line 200-250 minutes later -- the feed, not PrizePicks."""
+        r, other = _row(), _row(player="Bo Melton")
+        parlay_board.store([r, other], SPORTS)
+        con = db.connect()
+        with db.write_lock:
+            con.execute("UPDATE board SET updated = ? WHERE projection_id = ?",
+                        (time.time() - parlay_board.PULL_AFTER_S - 5,
+                         r["projection_id"]))
+            con.commit()
+        parlay_board.store([other], SPORTS)
+        out = parlay_board.store([r, other], SPORTS)
+        assert out["returned"] == 1 and out["opened"] == 0
+        assert _board(r["projection_id"])[1] == "pre_game"
+        assert [e for e, *_ in _history(r["projection_id"])] == [
+            "open", "pulled", "return"]
+        assert _history(r["projection_id"])[-1] == ("return", 24.5, 24.5)
 
     def test_a_straggler_cannot_move_the_line_back(self):
         parlay_board.store([_row(line=26.5,

@@ -180,12 +180,15 @@ def run_sql(query: str) -> str:
       v_coverage_by_date, v_stream_health, v_runs, v_players, v_games
 
     NEW SINCE 2026-10-14, and the open questions are here:
-      pp_line_history  every PrizePicks line opened / moved / pulled, every
+      pp_line_history  every PrizePicks line opened / moved / pulled / returned, every
                        10 min (run.poll_board). One projection_id = one
                        standard line's whole life. The feed rotates 15-25% of
                        lines a minute, so a move that reverses within ~10
                        minutes is suspect, and pull/open rows before
-                       pplinestore.RELIABLE_FROM_TS are mostly fake.
+                       pplinestore.RELIABLE_FROM_TS are mostly fake. Even
+                       after it, most pulls are the feed: event 'return' is a
+                       pulled line seen again -- drop pulled+return pairs at
+                       the same line before counting pulls.
       closing_lines.shift_prob_over / shift_guard  P(over) AT the PrizePicks
                        line when the books quoted another one -- graded by
                        `python -m batch_pickem.line_shift --calibration`.

@@ -285,7 +285,14 @@ Each is now guarded by a test, because each happened more than once.
   parts of the feed on a roughly hourly cycle. Pull and open rows before
   2026-10-15 02:00 CDT (`pplinestore.RELIABLE_FROM_TS`) are unreliable for that
   reason. Any analysis of `pp_line_history` should treat a move that
-  reverses within ~10 minutes as suspect.
+  reverses within ~10 minutes as suspect. **Two hours is still too short
+  overnight:** 02:00-04:40 on 2026-10-15, 907 of 3,383 pulls came back --
+  847 of them CFB, all 907 at the line they left with -- after 200-250
+  minutes away (the window capped what could be seen, so the real maximum is
+  longer). The window is NOT widened, because the 17:00 report reads the live
+  union and a longer one keeps genuinely pulled lines in it; instead a pulled
+  line seen again is logged as event `return`, not `open`, so pull analysis
+  can drop those pairs.
 - **The live app priced PrizePicks against other pick'em apps until
   2026-10-15.** ParlayAPI's REST rows flag DFS books (`is_dfs_flat_payout`,
   true on every underdog and sleeper row) and the Python matcher drops them;

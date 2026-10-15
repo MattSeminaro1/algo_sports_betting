@@ -63,7 +63,7 @@ Three layers. Almost every question is answered by one of them.
     board          every PrizePicks line seen (the menu)
     quotes         every sportsbook price seen (EMPTY -- see below)
     line_moves     every time a line or price CHANGED (-> v_edge)
-    pp_line_history every PrizePicks line opened, moved, pulled (poll_board)
+    pp_line_history every PrizePicks line opened, moved, pulled, returned (poll_board)
     closing_lines  the book consensus, frozen before first pitch
     outcomes       what the player actually did (the VALUE, never a verdict)
     graded_legs    a board line joined to its outcome (the scoreboard)
@@ -171,10 +171,12 @@ Key columns:
 
 Use **`v_board_open`** rather than `board` unless you specifically want history.
 
-### `pp_line_history` — every PrizePicks line opened, moved, pulled
+### `pp_line_history` — every PrizePicks line opened, moved, pulled, returned
 
 Written by `run.poll_board` (`shared/pplinestore.py`), insert-only: `event` is
-`open`, `move` (with `prev_line`) or `pulled`; a state lasts until the next row
+`open`, `move` (with `prev_line`), `pulled`, or `return` (a pulled line seen
+again, `prev_line` the line it left at; logged as `open` before 2026-10-15
+05:00); a state lasts until the next row
 for the same `projection_id`. Because standard-line ids survive a move, one
 `projection_id` is one line's whole life on the board. A pull is only logged
 after 2 hours unseen -- ParlayAPI's feed rotates 15-25% of lines minute to
@@ -188,6 +190,12 @@ feed's hourly cycle into fake pull + re-open pairs: 5,849 of the first 9,557
 pulls re-opened, and the wrongly removed lines kept re-opening for ~90
 minutes after the fix. Filter `observed_ts >= RELIABLE_FROM_TS` for any pull
 or open analysis; `move` rows from that period are fine.
+
+**Most pulls are still the feed, after the fix.** 02:00-04:40 on 2026-10-15:
+907 of 3,383 pulls came back, every one at the line it left with, after
+200-250 minutes away (CFB; the window capped what could be seen). Drop a
+`pulled` followed by a `return` at the same line before reading anything
+into pulls.
 
 ```sql
 -- the standard lines that moved most before their games

@@ -82,7 +82,7 @@ shared/            <- USED BY EVERYTHING PYTHON. Never imports its siblings.
   notify.py          ntfy push, with signed one-tap command buttons
   alertstate.py      alert dedup: cooldown, escalation, "it's over" messages
   runlog.py          every job run, so a job that stops is visible
-  pplinestore.py     pp_line_history: every PrizePicks line opened, moved, pulled
+  pplinestore.py     pp_line_history: every PrizePicks line opened, moved, pulled, returned
   accountstore.py    balances, entries, transactions (the Performance data)
 
 run/               <- the jobs. See docs/PIPELINE.md for the ORDER.
