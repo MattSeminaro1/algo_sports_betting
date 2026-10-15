@@ -65,6 +65,42 @@ def test_no_espn_identity_anywhere_stays_unlinked():
     assert identity.game_for_team("CFB", "cfb:bruins", "2026-10-17") is None
 
 
+class TestMovedKickoff:
+    """Oregon-Nebraska moved from 16:00Z to 03:00Z on 2026-10-12; ParlayAPI
+    issued a new event id, so the old games row stayed beside the new one and
+    374 poller rows sat unlinked. The row's own start time picks."""
+
+    def _two(self):
+        _setup()
+        _game("stale", "cfb:bruins", "cfb:badgers", "2026-10-17T16:00:00Z")
+        _game("moved", "cfb:bruins", "cfb:badgers", "2026-10-18T03:00:00Z")
+
+    def test_the_start_time_picks_the_moved_row(self):
+        self._two()
+        assert identity.game_for_team(
+            "CFB", "cfb:bruins", "2026-10-17",
+            start="2026-10-17T23:00:00.000-04:00") == "moved"
+
+    def test_without_a_start_time_it_still_refuses(self):
+        self._two()
+        assert identity.game_for_team("CFB", "cfb:bruins", "2026-10-17") is None
+
+    def test_a_start_near_neither_row_refuses(self):
+        self._two()
+        assert identity.game_for_team(
+            "CFB", "cfb:bruins", "2026-10-17",
+            start="2026-10-17T20:00:00Z") is None
+
+    def test_same_kickoff_duplicates_still_defer_to_espn(self):
+        """Both rows at the start time: the time cannot choose, ESPN can."""
+        _setup()
+        _game("canon", "cfb:bruins", "cfb:badgers")
+        _game("dupe", "cfb:bruins", "cfb:wisconsin")
+        assert identity.game_for_team(
+            "CFB", "cfb:bruins", "2026-10-17",
+            start="2026-10-17T23:30:00Z") == "canon"
+
+
 class TestCollegeWelds:
     """45 CFB ids held several schools on 2026-10-15 (cfb:tigers was Auburn,
     Clemson, LSU, Memphis and Missouri): a mascot-only name suffix-matched

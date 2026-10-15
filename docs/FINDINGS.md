@@ -316,9 +316,14 @@ Each is now guarded by a test, because each happened more than once.
   got two `games` rows and `identity.game_for_team` read it as a
   doubleheader and linked nothing: 2,337 of 9,293 CFB rows unlinked, 1,801
   of them for that reason. It now defers to the row whose both sides carry an
-  ESPN team alias, which is the one settlement resolves to; two such rows
-  (a real doubleheader, or one matchup at two kickoff times -- 593 rows)
-  still link nothing. **Worse, and only half fixed:** word-suffix team
+  ESPN team alias, which is the one settlement resolves to. One matchup at
+  two kickoff times was the next case: Oregon-Nebraska moved from 16:00Z to
+  03:00Z, ParlayAPI issued a new event id, the 11-hour gap is outside
+  `GAME_MATCH_WINDOW_H`, and the old row never went away. Since 2026-10-15
+  the poller passes each row's start time and `game_for_team` first keeps the
+  games row within `START_MATCH_S` (30 min) of it -- the same one
+  settlement's nearest-kickoff match picks; a dry run on the live board
+  linked 492 of 1,970 unlinked poller rows (Oregon 228, Nebraska 146). **Worse, and only half fixed:** word-suffix team
   matching, right for "Cubs" -> "Chicago Cubs", welded different schools in
   college. 45 CFB team ids held more than one school's abbreviation --
   `cfb:tigers` is Auburn, Clemson, LSU, Memphis and Missouri, `cfb:wildcats`

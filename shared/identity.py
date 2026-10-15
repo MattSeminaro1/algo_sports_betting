@@ -197,6 +197,9 @@ db.register(_SCHEMA)  # then recreates them in the current shape
 # A game postponed by more than this mints a second id, which is the safe
 # failure -- a gap you can see rather than a merge you cannot.
 GAME_MATCH_WINDOW_H = 3.0
+# game_for_team: how close a row's own start time must be to a games
+# row's kickoff to pick it out of several on the same date.
+START_MATCH_S = 30 * 60
 
 # A BRACKET SLOT, NOT A TEAM. A postseason schedule is published before anyone
 # knows who is in it, so the MLB Stats API lists "AL Wild Card #2 at New York
@@ -760,10 +763,11 @@ def link_game(source: str, source_id: str, league: str, commence_time,
     return best
 
 
-def game_for_team(league: str, team_id: str, date: str) -> str | None:
+def game_for_team(league: str, team_id: str, date: str,
+                  start=None) -> str | None:
     """The game this team played on this LOCAL date, or None if not exactly one
-    (a duplicate games row for the same kickoff defers to the ESPN-identified
-    one -- see below).
+    (a moved kickoff defers to the row at `start`, and a duplicate games row
+    for the same kickoff defers to the ESPN-identified one -- see below).
 
     For sources that identify a player's game only by his team and the day --
     matched book quotes carry `player_team` and nothing else. Returns None on a
@@ -791,6 +795,21 @@ def game_for_team(league: str, team_id: str, date: str) -> str | None:
             hits.append(r)
     if len(hits) == 1:
         return hits[0]["game_id"]
+    # A MOVED KICKOFF LEAVES ITS OLD ROW BEHIND. Oregon-Nebraska was listed at
+    # 16:00Z on 10-17, then moved to 03:00Z; ParlayAPI issued a new event id,
+    # the 11-hour gap is outside GAME_MATCH_WINDOW_H, so a second games row was
+    # made and the first never went away -- 374 Oregon and Nebraska poller rows
+    # sat unlinked on 2026-10-15. The caller's own start time says which row
+    # it means, and settlement (`_match_game`, nearest kickoff) lands on the
+    # same one. Also separates a doubleheader when the row knows its start.
+    want = _epoch(start) if start is not None else None
+    if len(hits) > 1 and want is not None:
+        near = [r for r in hits
+                if abs(_epoch(r["commence_time"]) - want) <= START_MATCH_S]
+        if len(near) == 1:
+            return near[0]["game_id"]
+        if near:
+            hits = near
     # TWO ROWS, ONE GAME. A duplicate opponent identity -- the odds feed's
     # "Wisconsin" beside the schedule's "Wisconsin Badgers" -- makes a second
     # games row for the same kickoff, and 1,801 of 9,293 CFB poller rows sat

@@ -359,8 +359,10 @@ def store(rows: list[dict], sports: list[str]) -> dict:
         still finds it after the game -- deleting it would make every line
         pulled at kickoff ungradeable;
       * a straggler older than what we already saw is dropped (STALE_SLACK_S);
-      * games are linked by (team, local date) -- with a duplicate games row
-        for one kickoff resolved to the ESPN-identified one, see
+      * games are linked by (team, local date) -- with several games rows
+        that day narrowed to the one at the row's own start time (a moved
+        kickoff leaves its old row behind), then a duplicate row for one
+        kickoff resolved to the ESPN-identified one, see
         identity.game_for_team -- because the feed names no
         opponent on most rows and that is all boardstore's own linker uses;
       * outcomestore skips a parlayapi row when a scrape or extension row
@@ -433,10 +435,11 @@ def store(rows: list[dict], sports: list[str]) -> dict:
             continue
         base = leagues.base_league(lg)
         day = dt.datetime.fromtimestamp(ts).date().isoformat()
-        key = (base, team, day)
+        key = (base, team, day, st)
         if key not in cache:
             tid = identity.find_team(base, abbr=team)
-            cache[key] = identity.game_for_team(base, tid, day) if tid else None
+            cache[key] = (identity.game_for_team(base, tid, day, start=st)
+                          if tid else None)
         if cache[key]:
             links.append((cache[key], pid))
     with db.write_lock:
