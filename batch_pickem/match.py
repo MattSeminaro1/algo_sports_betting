@@ -26,6 +26,7 @@ from batch_pickem import line_shift
 from batch_pickem.league_markets import CHEAP_MARKETS, LEAGUES, map_stat_for, markets_for
 from batch_pickem.mlb_markets import ALL_MLB_MARKETS, map_stat
 from shared.names import best_match, name_key
+from shared.leagues import base_league
 
 ROOT = Path(__file__).resolve().parent.parent
 BOARD_JSONL = ROOT / "data" / "board_latest.jsonl"
@@ -72,7 +73,7 @@ class MatchedProp:
     # why the shifted price should not be trusted (None = it passed).
     # corr_bets ignores all four unless config `line_shift_legs` is true.
     shift_prob_over: float | None = None
-    shift_method: str | None = None      # bracket | normal | poisson
+    shift_method: str | None = None      # bracket | normal | negbin | poisson
     shift_sd: float | None = None
     shift_guard: str | None = None
 
@@ -210,6 +211,7 @@ def match_board(
     index: dict[tuple[str, str], list[BookLine]],
     method: str = "multiplicative",
     spreads: dict | None = None,
+    dispersion: dict | None = None,
 ) -> list[MatchedProp]:
     """Join PrizePicks rows to book props, devigging at the matched line.
 
@@ -263,11 +265,15 @@ def match_board(
         if chosen_point != pp_line:
             if spreads is None:
                 spreads = line_shift.fit_spreads()
+            if dispersion is None:
+                dispersion = line_shift.fit_dispersion()
             ages = [bl.age_s for bl in chosen if bl.age_s is not None]
             shift = line_shift.price(
                 row.get("stat_type", ""), pp_line, chosen_point, p_over,
                 _points_consensus(by_point, method), len(set(books)), spreads,
-                one_sided=one_sided, max_age_s=max(ages) if ages else None)
+                one_sided=one_sided, max_age_s=max(ages) if ages else None,
+                league=base_league(row.get("league", "")),
+                dispersion=dispersion)
 
         matched.append(
             MatchedProp(

@@ -328,7 +328,8 @@ def section_line_shift_watchlist(top: int = 10) -> str:
     """Line-shifted standard legs, LISTED AND NOT PLAYED.
 
     batch_pickem/line_shift.py prices a PrizePicks line the books did not
-    quote. Its backtest is directionally right and overconfident, so these are
+    quote. Its backtest is close to calibrated since 2026-10-15 but mostly on
+    goblin/demon rungs, not these standard lines, so these are
     shown to be watched and graded (run.snapshot_lines records them,
     `python -m batch_pickem.line_shift --calibration` grades them) -- never
     folded into TOP PLAYS, unless a person sets `line_shift_legs`.

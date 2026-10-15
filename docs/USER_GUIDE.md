@@ -159,8 +159,10 @@ only standard legs where PrizePicks can disagree with the market at all.
 `batch_pickem/line_shift.py` estimates P(over) at the PrizePicks line; the
 watchlist shows the ones at 55%+ that passed every guard.
 
-**They are not plays.** The backtest says the method points the right way but
-is 4-5 points overconfident. Every one is frozen into `closing_lines` before
+**They are not plays.** The backtest ran 4-5 points overconfident at first;
+since counts switched to a negative binomial (2026-10-15) it is close to
+calibrated, but mostly on goblin/demon lines rather than the standard ones
+listed here. Every one is frozen into `closing_lines` before
 its game and graded afterwards:
 
 ```powershell

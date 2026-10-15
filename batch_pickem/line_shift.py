@@ -22,9 +22,14 @@ THREE WAYS TO GET P(over) AT THE PRIZEPICKS LINE, best first:
            shift along it. sd = c * sqrt(line), c fitted per stat family on
            EXACT-line closing lines only (fit_spreads), so the backtest -- run
            on mismatched lines -- never sees the rows its spread came from.
-  poisson  One book point, small count (receptions, hits, TDs, rebounds).
-           Solve the Poisson mean that reproduces the book's price at its
-           line, then read the PrizePicks line off it. No fitted parameter.
+  negbin   One book point, small count (receptions, hits, TDs, rebounds).
+           Solve the negative-binomial mean that reproduces the book's price at
+           its line, then read the PrizePicks line off it. The dispersion r is
+           fitted per league on EXACT-line rows by likelihood of the realised
+           value (fit_dispersion) -- counts are overdispersed, and the Poisson
+           this replaced ran 4-5 points overconfident because of it.
+  poisson  The same with r = infinity: used where the fit says the league's
+           counts are not overdispersed (NHL, 2026-10-15) or nothing is fitted.
 
 GUARDS (guard()). A big gap is more often news than a mistake -- PrizePicks
 moves on injuries and minutes faster than a book's prop board -- so every
@@ -46,6 +51,7 @@ import argparse
 import math
 import sqlite3
 import statistics
+import time
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -154,7 +160,74 @@ def fit_spreads(db_path: Path | None = None) -> dict[str, dict]:
     return out
 
 
-# ---------- the three methods ----------
+# Dispersion candidates for the negative binomial. 1e6 is "Poisson": at that
+# r the variance mu + mu^2/r is indistinguishable from mu.
+R_GRID = (0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 20.0, 40.0, 1e6)
+POISSON_R = 1e5          # at or above this, price() uses the Poisson path
+SEED_R = 3.0             # pooled fit, 2026-10-15: 7,162 exact-line count rows
+_FIT_CACHE: dict = {}
+FIT_CACHE_S = 3600       # run.poll_board matches 5 leagues every 10 minutes
+
+
+def fit_dispersion(db_path: Path | None = None) -> dict:
+    """{"pooled": r, "by_league": {league: r}, "rows": n, "games": n, "source"}.
+
+    EXACT-LINE ROWS ONLY, like fit_spreads, so backtest() grades on rows the
+    fit never saw. Each row contributes log P(X = value) under the negative
+    binomial whose mean reproduces the book's price at its own line -- the
+    realised VALUE carries the dispersion; the binary over/under at the same
+    line would not (any r reproduces p there by construction).
+
+    Measured 2026-10-15: pooled r = 3 (MLB 3; NHL effectively Poisson). On the
+    2,195 mismatched count lines this moved Brier 0.1955 -> 0.1935 and the
+    0.75+ bucket from predicted 0.81 / hit 0.76 to 0.79 / 0.81.
+
+    Cached for FIT_CACHE_S: the grid costs ~a minute and the matcher calls
+    price() for every mismatched leg of every league every poll.
+    """
+    db_path = db_path or db.DB_PATH
+    key = str(db_path)
+    hit = _FIT_CACHE.get(key)
+    if hit and time.time() - hit[0] < FIT_CACHE_S:
+        return hit[1]
+    out = {"pooled": SEED_R, "by_league": {}, "rows": 0, "games": 0,
+           "source": "seed"}
+    try:
+        rows = _graded_rows(db_path, line_match=1) if db_path.exists() else []
+    except sqlite3.Error:
+        rows = []
+    data = [(lg, bl, p, v, gid) for lg, stat, bl, p, _pp, _t, v, gid, _nb in rows
+            if family(stat, bl) == "count" and v is not None and v >= 0]
+    if data:
+        games = len({d[4] for d in data})
+        out.update(rows=len(data), games=games)
+        if games >= MIN_FIT_GAMES:
+            out["pooled"] = _best_r(data)
+            out["source"] = "fit"
+        by = defaultdict(list)
+        for d in data:
+            by[d[0]].append(d)
+        for lg, ds in by.items():
+            if len({d[4] for d in ds}) >= MIN_FIT_GAMES:
+                out["by_league"][lg] = _best_r(ds)
+    _FIT_CACHE[key] = (time.time(), out)
+    return out
+
+
+def _best_r(data) -> float:
+    def ll(r):
+        tot = 0.0
+        for _lg, bl, p, v, _g in data:
+            mu = _nb_solve_mu(bl, p, r)
+            if mu is None:
+                continue
+            k = int(v)
+            tot += math.log(max(_nb_pmf(mu, r, k)[k], 1e-12))
+        return tot
+    return max(R_GRID, key=ll)
+
+
+# ---------- the methods ----------
 
 def _clip(p: float) -> float:
     return min(max(p, 1e-4), 1 - 1e-4)
@@ -184,6 +257,40 @@ def normal_shift(book_line: float, p_over: float, pp_line: float,
     sd = c * math.sqrt(max(book_line, 1.0))
     mu = book_line + sd * _N.inv_cdf(_clip(p_over))
     return 1 - _N.cdf((pp_line - mu) / sd), sd
+
+
+def _nb_pmf(mu: float, r: float, kmax: int) -> list[float]:
+    """[P(X=0) .. P(X=kmax)] for a negative binomial with mean mu, size r."""
+    q = mu / (r + mu)
+    out = [math.exp(r * math.log(r / (r + mu)))]
+    for k in range(kmax):
+        out.append(out[-1] * (k + r) / (k + 1) * q)
+    return out
+
+
+def _nb_over(mu: float, r: float, line: float) -> float:
+    return 1 - sum(_nb_pmf(mu, r, math.floor(line)))
+
+
+def _nb_solve_mu(book_line: float, p_over: float, r: float) -> float | None:
+    p = _clip(p_over)
+    lo, hi = 1e-6, max(60.0, book_line * 8)
+    if not (_nb_over(lo, r, book_line) <= p <= _nb_over(hi, r, book_line)):
+        return None
+    for _ in range(70):
+        mid = (lo + hi) / 2
+        if _nb_over(mid, r, book_line) < p:
+            lo = mid
+        else:
+            hi = mid
+    return (lo + hi) / 2
+
+
+def negbin_shift(book_line: float, p_over: float, pp_line: float,
+                 r: float) -> float | None:
+    """Solve mu so P(X > book_line) = p_over at dispersion r; P(X > pp_line)."""
+    mu = _nb_solve_mu(book_line, p_over, r)
+    return None if mu is None else _nb_over(mu, r, pp_line)
 
 
 def _poisson_over(lam: float, line: float) -> float:
@@ -252,7 +359,9 @@ class Shift:
 
 def price(stat: str, pp_line: float, nearest_line: float, nearest_p: float,
           points: dict[float, float], n_books: int, spreads: dict,
-          one_sided: bool = False, max_age_s: float | None = None) -> Shift | None:
+          one_sided: bool = False, max_age_s: float | None = None,
+          league: str | None = None,
+          dispersion: dict | None = None) -> Shift | None:
     """P(over pp_line) for a leg the books quoted only at other lines.
 
     `points` is {book point: devigged consensus P(over)} across every point
@@ -265,7 +374,13 @@ def price(stat: str, pp_line: float, nearest_line: float, nearest_p: float,
     if p is None:
         fam = family(stat, nearest_line)
         if fam == "count":
-            p, method = poisson_shift(nearest_line, nearest_p, pp_line), "poisson"
+            disp = dispersion or {}
+            r = (disp.get("by_league") or {}).get(
+                league or "", disp.get("pooled", SEED_R))
+            if r >= POISSON_R:
+                p, method = poisson_shift(nearest_line, nearest_p, pp_line), "poisson"
+            else:
+                p, method = negbin_shift(nearest_line, nearest_p, pp_line, r), "negbin"
         else:
             p, sd = normal_shift(nearest_line, nearest_p, pp_line,
                                  spreads[fam]["c"])
@@ -339,12 +454,14 @@ def backtest(db_path: Path | None = None) -> str:
     """
     db_path = db_path or db.DB_PATH
     spreads = fit_spreads(db_path)
+    disp = fit_dispersion(db_path)
     graded = []
     for league, stat, bl, p, pp, tier, value, gid, nb in _graded_rows(
             db_path, line_match=0):
         if pp is None or pp == bl:
             continue
-        s = price(stat, pp, bl, p, {bl: p}, nb or 1, spreads)
+        s = price(stat, pp, bl, p, {bl: p}, nb or 1, spreads, league=league,
+                  dispersion=disp)
         if s is None:
             continue
         g = _grade(s.prob_over, p, value, pp, gid, s.guard, s.method)
@@ -354,7 +471,9 @@ def backtest(db_path: Path | None = None) -> str:
                      for f, v in spreads.items())
     out = [_report(graded, "LINE-SHIFT BACKTEST (mismatched closing lines, "
                            "all tiers)"), f"\n  spreads: {fams}"]
-    for m in ("normal", "poisson"):
+    out.append(f"  dispersion: pooled r={disp['pooled']} ({disp['source']}, "
+               f"{disp['games']} games), by league {disp['by_league']}")
+    for m in ("normal", "negbin", "poisson"):
         sub = [r for r in graded if r["method"] == m]
         if sub:
             out.append(_report(sub, f"\n--- method: {m} ---"))

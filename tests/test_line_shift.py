@@ -10,6 +10,7 @@ turns it on.
 from __future__ import annotations
 
 import json
+import math
 
 import pytest
 
@@ -171,3 +172,78 @@ class TestForwardRecord:
             "SELECT shift_prob_over, shift_method FROM closing_lines "
             "WHERE game_id = 'g1'").fetchone()
         assert tuple(row) == (0.58, "normal")
+
+
+class TestNegativeBinomial:
+    """2026-10-15: counts are overdispersed, so the Poisson ran 4-5 points
+    overconfident (predicted 0.81 / hit 0.76). A negative binomial with r fitted
+    on exact-line rows moved that to 0.80 / 0.81 on the mismatched backtest."""
+
+    def test_round_trips_at_the_book_line(self):
+        assert line_shift.negbin_shift(3.5, 0.45, 3.5, 3.0) == pytest.approx(
+            0.45, abs=1e-4)
+
+    def test_moves_the_right_way(self):
+        assert line_shift.negbin_shift(4.5, 0.5, 3.5, 3.0) > 0.5
+        assert line_shift.negbin_shift(4.5, 0.5, 5.5, 3.0) < 0.5
+
+    def test_less_confident_than_poisson_away_from_the_line(self):
+        """The point of the change: the same book price says less about a
+        line two rungs away when the count is overdispersed."""
+        nb = line_shift.negbin_shift(2.5, 0.5, 0.5, 3.0)
+        po = line_shift.poisson_shift(2.5, 0.5, 0.5)
+        assert 0.5 < nb < po
+
+    def test_huge_r_is_poisson(self):
+        assert line_shift.negbin_shift(2.5, 0.5, 0.5, 1e6) == pytest.approx(
+            line_shift.poisson_shift(2.5, 0.5, 0.5), abs=1e-3)
+
+    def test_price_routes_by_the_league_fit(self):
+        disp = {"pooled": 3.0, "by_league": {"NHL": 1e6}}
+        mlb = line_shift.price("Hits", 1.5, 0.5, 0.6, {0.5: 0.6}, 2, SPREADS,
+                               league="MLB", dispersion=disp)
+        nhl = line_shift.price("Goals", 1.5, 0.5, 0.3, {0.5: 0.3}, 2, SPREADS,
+                               league="NHL", dispersion=disp)
+        assert mlb.method == "negbin" and nhl.method == "poisson"
+
+    def test_the_fit_finds_overdispersion_and_its_absence(self):
+        import random
+        rng = random.Random(7)
+
+        def rows(sample):
+            out = []
+            for i in range(400):
+                v = sample()
+                # book line 1.5 priced at the true P(X > 1.5) of the generator
+                out.append(("L", 1.5, true_p, v, f"g{i % 40}"))
+            return out
+
+        lam = 1.8
+        true_p = 1 - sum(math.exp(-lam) * lam ** k / math.factorial(k)
+                         for k in range(2))
+
+        def poisson():
+            k, p, u = 0, math.exp(-lam), rng.random()
+            c = p
+            while u > c:
+                k += 1; p *= lam / k; c += p
+            return k
+        assert line_shift._best_r(rows(poisson)) >= 12
+
+        r_true = 1.0  # strongly overdispersed: gamma-Poisson mixture
+        def mixed():
+            g = rng.gammavariate(r_true, lam / r_true)
+            k, p, u = 0, math.exp(-g), rng.random()
+            c = p
+            while u > c and k < 200:
+                k += 1; p *= g / k; c += p
+            return k
+        pm = line_shift._nb_pmf(lam, r_true, 1)
+        true_p = 1 - sum(pm)
+        assert line_shift._best_r(rows(mixed)) <= 3
+
+    def test_the_fit_is_cached(self, tmp_path):
+        line_shift._FIT_CACHE.clear()
+        a = line_shift.fit_dispersion(tmp_path / "none.db")
+        b = line_shift.fit_dispersion(tmp_path / "none.db")
+        assert a is b and a["source"] == "seed"

@@ -217,7 +217,7 @@ row carries both `book_line` and `pp_line` plus `line_match`, because the two
 frequently differ and a probability computed at one line does not describe the
 other.
 
-`shift_prob_over`, `shift_method` (`bracket` / `normal` / `poisson`),
+`shift_prob_over`, `shift_method` (`bracket` / `normal` / `negbin` / `poisson`; `negbin` since 2026-10-15),
 `shift_sd` and `shift_guard` (added 2026-10-14) are the estimate *at
 `pp_line`* for rows where `line_match = 0` — `batch_pickem/line_shift.py`.
 NULL on every earlier row and on every exact-line row. `shift_guard` names why

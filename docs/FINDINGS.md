@@ -236,9 +236,14 @@ Each is now guarded by a test, because each happened more than once.
   closing lines over 118 games (all tiers). Brier 0.195 against 0.267 for the
   unshifted book price, so the shift carries real information; but
   predictions ran 4-5 points high (0.81 -> 0.77, 0.71 -> 0.68) and the
-  0.60-0.65 bucket hit 0.51 over 43 games. Poisson is the worse half, as
-  overdispersed counts predict. The forward record (`--calibration`) decides
-  whether `line_shift_legs` is ever set.
+  0.60-0.65 bucket hit 0.51 over 43 games. Poisson was the worse half, as
+  overdispersed counts predict -- and on 2026-10-15 counts moved to a
+  negative binomial whose dispersion is fitted on EXACT-line rows by
+  likelihood of the realised value (`fit_dispersion`: pooled r = 3, MLB 3,
+  NHL effectively Poisson). Re-run on 2,765 lines over 120 games: predicted
+  0.63 / 0.71 / 0.80 hit 0.63 / 0.69 / 0.81, Brier 0.1951 -> 0.1936. Close to
+  calibrated, but on a sample that is mostly goblin/demon rungs; the forward
+  record (`--calibration`) still decides whether `line_shift_legs` is set.
 - **ParlayAPI's PrizePicks feed is a rolling, partial view.** Measured
   2026-10-14 on NFL, four pulls a minute apart: each response is rebuilt from
   5-8 collector batches, standard keys swung 740 -> 825 -> 796, and 15-25% of

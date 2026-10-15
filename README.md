@@ -116,7 +116,7 @@ batch_pickem/      <- CAPABILITY 1: PrizePicks pick'em batches
                      board_latest; no wager_sides or flash lines
   match.py           joins PrizePicks board <-> book props, devigs
   line_shift.py      P(over) at a PrizePicks line the books did not quote:
-                     bracket / normal / Poisson, guards, backtest, calibration
+                     bracket / normal / negative binomial, guards, backtest, calibration
   payouts.py         multiplier tables, measured off real placed entries
   settle_board.py    grades placed legs against Kalshi settlement
 
@@ -365,9 +365,13 @@ four-section report saved to `data/reports/daily_<date>.txt`:
    not quote, priced by `batch_pickem/line_shift.py` and shown at ≥55%. **Not
    plays**: they are being graded (`python -m batch_pickem.line_shift
    --calibration`) and enter section 1 only if `line_shift_legs: true` is set
-   by hand. The 2026-10-14 backtest (2,755 mismatched lines, 118 games) beat
-   the unshifted book price (Brier 0.195 vs 0.267) but ran 4-5 points
-   overconfident, and its 60-65% bucket hit 51%.
+   by hand. The first backtest (2026-10-14) ran 4-5 points overconfident;
+   since counts moved from a Poisson to a negative binomial with fitted
+   dispersion (2026-10-15) it is close to calibrated on 2,765 mismatched lines
+   over 120 games: predicted 0.63 / 0.71 / 0.80 hit 0.63 / 0.69 / 0.81, Brier
+   0.1936 vs 0.2670 for the unshifted book price. Most of those lines are
+   goblin/demon rungs, and the normal (yardage) method's guarded sample is
+   still thin, so the forward record decides.
 
 ## Remote access over Tailscale — **working, over HTTPS**
 
