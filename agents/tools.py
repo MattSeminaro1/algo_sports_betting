@@ -191,6 +191,9 @@ def run_sql(query: str) -> str:
                        `python -m batch_pickem.line_shift --calibration`.
       board.source = 'parlayapi'  the board's main source now ('pa:' ids,
                        wager_sides always NULL).
+      football stacks  `python -m shared.correlations --football`: QB x own
+                       receiver lifts ~1.15 (replicates), QB x own RB ~0.93.
+                       Measured on graded_legs, not priced yet.
 
     Joining `board` to `outcomes` by hand skips the lookahead guard and will
     include lines read after first pitch, inflating every rate you compute.

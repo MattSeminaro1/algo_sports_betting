@@ -146,6 +146,30 @@ Stat-pair *detail* is licensed per tier by its own split-half test
 uses the coarse relationship lift and cannot reach for `Home Runs × RBIs = 3.57`
 — a demon result.
 
+### Football is the exception: role pairs replicate where stat pairs do not
+
+`shared/correlations.py :: football_stacks()` · `python -m shared.correlations --football`
+
+The pooled `same_team` lift averages football pairs that behave in opposite
+directions. Split by ROLE (QB / receiving / rushing) instead of by stat, on
+standard legs, same team, halves by game date (2026-10-15):
+
+| role pair | league | games | both over | both under |
+|---|---|---|---|---|
+| QB × receiving | NFL | 75 | **1.127** (1.170 / 1.096) | **1.148** (1.163 / 1.130) |
+| QB × receiving | CFB | 150 | **1.153** (1.157 / 1.149) | **1.170** (1.188 / 1.148) |
+| QB × rushing | NFL | 75 | **0.929** (0.883 / 0.958) | **0.935** (0.910 / 0.956) |
+| QB × rushing | CFB | 148 | **0.930** (0.970 / 0.867) | **0.941** (0.972 / 0.901) |
+| receiving × rushing | NFL | 75 | 0.970 (0.977 / 0.964) | 0.971 (0.977 / 0.966) |
+
+A QB's yards ARE his receivers' yards, so that stack is mechanical, which is
+why it replicates where pair-specific lifts (r = 0.027) never did. A QB and
+his running back split one game script, so they move AGAINST each other --
+the correlated play there is QB over with RB under, not both over. Receivers
+are a wash. **Measured, not priced**: nothing in the entry builder reads these
+yet, and BoardLive's pooled same_team lift (1.189) still applies to a
+QB × RB pair whose measured lift is below 1.
+
 ---
 
 ## 5. The record so far means less than it looks
@@ -231,6 +255,10 @@ Each is now guarded by a test, because each happened more than once.
 - **Establish which side of a both-sides demon is payable.** If the under of a
   demon pays anything near the standard rate, §1's 72.3% becomes interesting.
   Currently unanswerable from captured data.
+- **Price football stacks by role, not by the pooled same-team lift** -- see
+  §4's football table. The next step is the forward record: grade QB ×
+  receiver pairs on the poller's boards for a few weeks before anything
+  recommends them.
 - **Line-shifted legs: measured, not yet trusted.** `batch_pickem/line_shift.py
   :: backtest()`, 2026-10-14, after the NHL fix below: 2,755 mismatched
   closing lines over 118 games (all tiers). Brier 0.195 against 0.267 for the

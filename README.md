@@ -349,6 +349,11 @@ soft; adding a sport = one class implementing `top_pairs()`.
 sport found ABOVE the 1.33x threshold where correlation alone beats standard
 multipliers on fairly-priced lines.
 
+**Football stacks, by role** (`python -m shared.correlations --football`,
+FINDINGS §4): a QB with his own receiver lifts 1.12–1.17 in NFL and CFB, both
+directions, replicating across halves; a QB with his own running back is
+*below* independence (~0.93). Measured, not yet priced into any entry.
+
 ## Daily job
 
 `python -m batch_pickem.daily` (add `--no-scrape` to reuse existing data) produces a

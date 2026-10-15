@@ -1342,7 +1342,10 @@ defmodule BoardLiveWeb.DocsPanel do
         <code>P(both hit) / (P(a) x P(b))</code>
         over ~1.5M pairs, pooled by RELATIONSHIP rather than by pair, because
         pair-specific lifts do not replicate (split-half r = 0.027).
-        same_player 1.33, same_team 1.189, and every entry now carries
+        same_player 1.33, same_team 1.189 (pooled across sports -- in
+        football it hides two opposite effects: a QB with his own receiver
+        measures ~1.15 and a QB with his own running back ~0.93, both
+        replicating; see FINDINGS.md §4), and every entry now carries
         <code>joint_prob_independent</code>
         beside <code>joint_prob</code>
         so both numbers travel together. What remains true is the

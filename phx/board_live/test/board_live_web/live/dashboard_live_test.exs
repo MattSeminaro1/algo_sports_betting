@@ -777,6 +777,8 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     assert html =~ "unseen for 2 hours"
     # DFS apps were admitted as books until 2026-10-15 (websocket rows have no flag).
     assert html =~ "underdog was never a book at all"
+    # Football role-pair lifts (2026-10-15) qualify the pooled same_team number.
+    assert html =~ "a QB with his own running back ~0.93"
     refute html =~ "unseen for 30 minutes"
     # THE SPORT COUNT, IN BOTH REPRESENTATIONS. The diagram label said
     # "x4 sports" and three prose paragraphs said "4 sports" for ten days

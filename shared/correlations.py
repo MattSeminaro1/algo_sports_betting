@@ -688,3 +688,128 @@ def stats(tier: str = "standard") -> dict:
                      "tier reaches values a high one cannot -- these are not "
                      "comparable across tiers"),
             }
+
+
+# ---------------------------------------------------------------------------
+# FOOTBALL STACKS: role pairs, per league
+# ---------------------------------------------------------------------------
+#
+# The relationship lifts above pool every league, and "same_team 1.06" is an
+# average of pairs that behave nothing alike in football. Measured 2026-10-15
+# on standard legs, same team, split by game date:
+#
+#   QB x receiver, NFL (75 games)   over-over 1.12 (1.16 / 1.09)
+#                                    under-under 1.15 (1.15 / 1.13)
+#   QB x receiver, CFB (150 games)  over-over 1.15 (1.15 / 1.14)
+#                                    under-under 1.17 (1.19 / 1.14)
+#   receiving x rushing, NFL         over-over 0.94 (0.93 / 0.95)
+#
+# A quarterback's yards are his receivers' yards, so the stack is mechanical,
+# not a sampled coincidence -- which is why it replicates where pair-SPECIFIC
+# lifts (split-half r = 0.027) do not. Teammates who are not on the same
+# completion compete for touches, and come out slightly negative.
+#
+# MEASURED, NOT PRICED. Nothing in the entry builder reads this yet; changing
+# what the 17:00 report recommends is a person's decision.
+
+FOOTBALL_LEAGUES = ("NFL", "CFB")
+FOOTBALL_ROLES = {
+    "qb": ("pass yards", "pass attempts", "pass completions", "pass tds",
+           "pass+rush yds"),
+    "receiving": ("receiving yards", "receptions", "longest reception",
+                  "rec targets", "rec tds"),
+    "rushing": ("rush yards", "rush attempts", "longest rush", "rush tds"),
+}
+STACK_MIN_GAMES = 30
+
+
+def football_role(stat: str | None) -> str | None:
+    s = (stat or "").strip().lower()
+    for role, stats_ in FOOTBALL_ROLES.items():
+        if s in stats_:
+            return role
+    return None
+
+
+def football_stacks(league: str, tier: str = "standard",
+                    min_games: int = STACK_MIN_GAMES) -> list[dict]:
+    """Same-team lift by role pair (qb x receiving, receiving x rushing, ...).
+
+    Both directions, because a stack is bet as two overs OR two unders and the
+    two lifts are separate measurements. Split by game date into halves; a
+    row `replicates` only when both halves sit on the same side of 1 by more
+    than FLAT. Samples are counted in GAMES, the unit legs share an outcome in.
+    """
+    con = db.connect()
+    rows = con.execute(
+        """SELECT a.game_id, a.game_date, a.stat, b.stat, a.over_hit, b.over_hit
+           FROM graded_legs a
+           JOIN graded_legs b
+             ON b.game_id = a.game_id AND b.projection_id > a.projection_id
+           WHERE a.league = ? AND b.league = ?
+             AND a.tier = ? AND b.tier = ?
+             AND a.is_push = 0 AND b.is_push = 0
+             AND a.player_id IS NOT NULL AND a.player_id != b.player_id
+             AND a.team IS NOT NULL AND a.team = b.team""",
+        (league, league, tier, tier)).fetchall()
+    by: dict[tuple, list] = {}
+    for gid, gdate, sa, sb, ha, hb in rows:
+        ra, rb = football_role(sa), football_role(sb)
+        if not ra or not rb:
+            continue
+        by.setdefault(tuple(sorted((ra, rb))), []).append((gid, gdate, ha, hb))
+
+    def lifts(xs):
+        n = len(xs)
+        pa = sum(x[2] for x in xs) / n
+        pb = sum(x[3] for x in xs) / n
+        over = sum(x[2] * x[3] for x in xs) / n
+        under = sum((1 - x[2]) * (1 - x[3]) for x in xs) / n
+        lo = over / (pa * pb) if pa * pb else None
+        lu = under / ((1 - pa) * (1 - pb)) if (1 - pa) * (1 - pb) else None
+        return lo, lu
+
+    out = []
+    for pair, xs in by.items():
+        games = len({x[0] for x in xs})
+        if games < min_games:
+            continue
+        dates = sorted({x[1] for x in xs})
+        mid = dates[len(dates) // 2]
+        h1 = [x for x in xs if x[1] < mid]
+        h2 = [x for x in xs if x[1] >= mid]
+        if not h1 or not h2:
+            continue
+        lo, lu = lifts(xs)
+        (o1, u1), (o2, u2) = lifts(h1), lifts(h2)
+
+        def same_side(a, b):
+            return (a is not None and b is not None
+                    and ((a - 1 > FLAT and b - 1 > FLAT)
+                         or (1 - a > FLAT and 1 - b > FLAT)))
+        out.append({"league": league, "tier": tier, "pair": pair,
+                    "pairs": len(xs), "games": games,
+                    "lift_over": lo, "lift_under": lu,
+                    "halves_over": (o1, o2), "halves_under": (u1, u2),
+                    "replicates_over": same_side(o1, o2),
+                    "replicates_under": same_side(u1, u2)})
+    return sorted(out, key=lambda r: -r["games"])
+
+
+def _print_football_stacks() -> None:
+    for lg in FOOTBALL_LEAGUES:
+        print(f"\n{lg} standard, same team, by role pair:")
+        for r in football_stacks(lg):
+            fmt = lambda v: "-" if v is None else f"{v:.3f}"
+            print(f"  {' x '.join(r['pair']):22} games {r['games']:4} "
+                  f"over {fmt(r['lift_over'])} ({fmt(r['halves_over'][0])}/"
+                  f"{fmt(r['halves_over'][1])}){' *' if r['replicates_over'] else ''}  "
+                  f"under {fmt(r['lift_under'])} ({fmt(r['halves_under'][0])}/"
+                  f"{fmt(r['halves_under'][1])}){' *' if r['replicates_under'] else ''}")
+    print("\n* = both halves on the same side of 1 by more than FLAT")
+
+
+if __name__ == "__main__":
+    import sys as _sys
+    if "--football" in _sys.argv:
+        _print_football_stacks()
