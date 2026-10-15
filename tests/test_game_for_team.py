@@ -63,3 +63,32 @@ def test_no_espn_identity_anywhere_stays_unlinked():
     _game("a", "cfb:bruins", "cfb:wisconsin")
     _game("b", "cfb:bruins", "cfb:oregon", "2026-10-17T20:00:00Z")
     assert identity.game_for_team("CFB", "cfb:bruins", "2026-10-17") is None
+
+
+class TestCollegeWelds:
+    """45 CFB ids held several schools on 2026-10-15 (cfb:tigers was Auburn,
+    Clemson, LSU, Memphis and Missouri): a mascot-only name suffix-matched
+    whichever Tigers school came first. College matching refuses two cases."""
+
+    def test_a_conflicting_abbreviation_is_a_different_school(self):
+        clem = identity.resolve_team("prizepicks", "CFB", "Clemson Tigers", "CLEM")
+        mizz = identity.resolve_team("prizepicks", "CFB", "Tigers", "MIZZ")
+        assert mizz and mizz != clem
+
+    def test_a_leading_directional_is_a_different_school(self):
+        uk = identity.resolve_team("espn", "CFB", "Kentucky")
+        eku = identity.resolve_team("espn", "CFB", "Eastern Kentucky")
+        assert eku and eku != uk
+
+    def test_split_leagues_follow_the_college_rule(self):
+        a = identity.resolve_team("prizepicks", "CFB1H", "Clemson Tigers", "CLEM")
+        b = identity.resolve_team("prizepicks", "CFB1H", "Tigers", "MIZZ")
+        assert a != b
+
+    def test_a_ranked_name_still_matches(self):
+        ore = identity.resolve_team("espn", "CFB", "Oregon Ducks", "ORE")
+        assert identity.resolve_team("parlayapi", "CFB", "(20) Oregon Ducks") == ore
+
+    def test_the_pros_keep_the_city_drop(self):
+        cubs = identity.resolve_team("odds", "MLB", "Chicago Cubs")
+        assert identity.resolve_team("prizepicks", "MLB", "Cubs", "CHC") == cubs

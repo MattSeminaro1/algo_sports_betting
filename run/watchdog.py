@@ -336,10 +336,17 @@ def check_identity_conflicts() -> dict | None:
     # does on its next scrape -- suggesting the wrong function sends you to
     # pick among candidates that, for these two, were all wrong.
     kinds = {r["kind"] for r in rows}
-    how = ("Resolve with identity.split_player"
-           if kinds == {"player"} else
-           "A team resolves itself once any source supplies its abbreviation; "
-           "a player needs identity.split_player")
+    # Teams-only names no player tool at all: the AUB/LSU "Tigers" test never
+    # reached this branch until 2026-10-15, because the two used to weld into
+    # one team and raise no conflict, so the mixed wording passed unread.
+    if kinds == {"player"}:
+        how = "Resolve with identity.split_player"
+    elif kinds == {"team"}:
+        how = ("A team resolves itself once any source supplies its "
+               "abbreviation")
+    else:
+        how = ("A team resolves itself once any source supplies its "
+               "abbreviation; a player needs identity.split_player")
     return {"issue": "identity_conflicts", "action": "none",
             "title": f"{n} unresolved identit{'y' if n == 1 else 'ies'}",
             "body": (f"Ambiguous without guessing: {who}. Those rows are "

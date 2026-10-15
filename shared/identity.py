@@ -277,6 +277,38 @@ def suffix_compatible(a: list[str], b: list[str]) -> bool:
     return n > 0 and a[-n:] == b[-n:]
 
 
+# COLLEGE NAMES BREAK THE SUFFIX RULE, measured 2026-10-15: 45 CFB team ids
+# held more than one school's abbreviation -- `cfb:tigers` was Auburn, Clemson,
+# LSU, Memphis and Missouri; `cfb:wildcats` six schools -- because a feed's
+# mascot-only "Tigers" suffix-matches whichever Tigers school arrived first,
+# and "Kentucky" matches "Eastern Kentucky". A city prefix is droppable in the
+# pros; in college the leading word IS the school. Two rules, forward only
+# (existing welds need a reviewed repair, see FINDINGS §9):
+#   * an abbreviation that disagrees with the candidate's own is a different
+#     school, not a new spelling -- "MIZZ" never joins a team keyed "clem";
+#   * the longer name may not differ by a leading directional word.
+_COLLEGE = {"CFB", "CBB", "WCBB", "NCAAB", "NCAAF", "NCAAW"}
+_DIRECTIONS = {"east", "eastern", "west", "western", "north", "northern",
+               "south", "southern", "central", "middle", "northeast",
+               "northwest", "southeast", "southwest", "northeastern",
+               "southeastern", "northwestern", "southwestern"}
+
+
+def _is_college(league: str) -> bool:
+    lg = (league or "").upper()
+    return any(lg == c or (lg.startswith(c) and lg[len(c):len(c) + 1].isdigit())
+               for c in _COLLEGE)
+
+
+def _college_compatible(a: list[str], b: list[str], ak: str,
+                        cand_ak: str | None) -> bool:
+    if ak and cand_ak and ak != cand_ak:
+        return False
+    n = min(len(a), len(b))
+    longer = a if len(a) > len(b) else b
+    return not (len(longer) > n and longer[-n - 1] in _DIRECTIONS)
+
+
 def _iso(ts) -> str:
     """Accept a datetime, epoch float, or ISO string; return ISO8601 UTC."""
     if isinstance(ts, datetime.datetime):
@@ -421,9 +453,14 @@ def _match_team(con, league: str, ak: str, words: list[str],
         # Word-suffix rather than an indexed equality: "White Sox" has to find
         # "Chicago White Sox" without also finding "Boston Red Sox". A league
         # is tens of teams, so the scan is free.
+        college = _is_college(league)
         hits = [r["team_id"] for r in con.execute(
-            "SELECT team_id, name_norm FROM teams WHERE league=?", (league,))
-            if suffix_compatible(words, norm_words(r["name_norm"]))]
+            "SELECT team_id, name_norm, abbr_key FROM teams WHERE league=?",
+            (league,))
+            if suffix_compatible(words, norm_words(r["name_norm"]))
+            and (not college
+                 or _college_compatible(words, norm_words(r["name_norm"]),
+                                        ak, r["abbr_key"]))]
         hits = [t for t in hits if keep(t)]
         if len(hits) > 1:
             return None, hits

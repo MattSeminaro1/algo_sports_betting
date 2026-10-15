@@ -303,11 +303,21 @@ Each is now guarded by a test, because each happened more than once.
   of them for that reason. It now defers to the row whose both sides carry an
   ESPN team alias, which is the one settlement resolves to; two such rows
   (a real doubleheader, or one matchup at two kickoff times -- 593 rows)
-  still link nothing. **Still open, and worse:** word-suffix team matching,
-  right for "Cubs" -> "Chicago Cubs", welds different schools in college --
-  `cfb:kentucky` is named "Eastern Kentucky", `cfb:connecticut` "Central
-  Connecticut", `cfb:texas_a_m` "East Texas A&M". Needs a college rule
-  (school prefix, never a dropped leading word) and a reviewed merge.
+  still link nothing. **Worse, and only half fixed:** word-suffix team
+  matching, right for "Cubs" -> "Chicago Cubs", welded different schools in
+  college. 45 CFB team ids held more than one school's abbreviation --
+  `cfb:tigers` is Auburn, Clemson, LSU, Memphis and Missouri, `cfb:wildcats`
+  six schools, and ESPN's own `bc` and `usm` both map to `cfb:eagles` -- and
+  `cfb:kentucky` is named "Eastern Kentucky". A mascot-only "Tigers" matched
+  whichever Tigers school arrived first. Since 2026-10-15 college leagues
+  refuse a name match whose abbreviation disagrees with the candidate's
+  (`identity._college_compatible`) or that differs by a leading directional,
+  so no NEW welds form; the cost is a duplicate id where two sources use
+  different abbreviations for one school (`ou`/`okla`), which the duplicate
+  -games tie-break above absorbs. The existing 45 are still welded: poller
+  rows on those teams link to nothing (most of the 1,106 CFB rows still
+  unlinked) and need a reviewed split of the `teams`/`games` rows, which
+  `run/merge_teams.py` cannot do -- it merges, never splits.
 - **NHL shots on goal were all 0.0 until 2026-10-14** -- `shared/feeds/espn.py`
   read ESPN's `SOG` column, which is empty; `S` is the real one (it sums to
   each team's `shotsTotal`). Fixed and re-settled for 2026-09-18 -> 10-13:
