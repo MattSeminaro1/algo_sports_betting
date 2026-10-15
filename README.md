@@ -96,8 +96,9 @@ run/               <- the jobs. See docs/PIPELINE.md for the ORDER.
   backfill.py        replays data/raw so yesterday's props can still be
                      graded -- the live board is pruned before settlement
   watchdog.py        daily: notices when any of the above goes quiet
-  pulse.py           every 5 min: is the live feed producing, and is the board
-                     poller still finishing (poller_stale after 45 min)?
+  pulse.py           every 5 min: is the live feed producing, is the board
+                     poller still finishing (poller_stale after 45 min), and
+                     did the daily watchdog run (watchdog_missed after 30 h)?
   digest.py          the morning push: what the archive learned
   doctor.py          is this install capable of running at all?
   sample_metrics.py  hourly sampler feeding Grafana
@@ -171,7 +172,11 @@ Nothing here is started by hand. Two mechanisms, and the difference matters:
    that -- but runs on this box, so it dies with it. Since 2026-10-15 it also
    raises `poller_stale` when `run.poll_board` -- the board's only source while
    DataDome blocks the scrape -- has not finished OK in 45 minutes; the daily
-   board check waits 26 hours, which was sized for a once-a-day scrape.
+   board check waits 26 hours, which was sized for a once-a-day scrape. And it
+   raises `watchdog_missed` when the daily watchdog has not started in 30
+   hours: on 2026-10-14 a reboot made every daily task skip (they run only
+   while the user is logged in, and are not caught up at logon) and nothing
+   alerted, because the one job that checks for missed jobs was one of them.
 4. `BoardLive.Health` pings an external dead man's switch every 60s, which
    alerts when the pings **stop**. The only signal that survives losing power.
 

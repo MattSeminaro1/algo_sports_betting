@@ -125,7 +125,10 @@ defmodule BoardLiveWeb.DocsPanel do
         2026-10-15 it also watches the board poller this app now reads
         (<code>poller_stale</code> after 45 minutes without a finished
         <code>run/poll_board.py</code>), since the daily board check waits a
-        full 26 hours.
+        full 26 hours, and the daily watchdog itself
+        (<code>watchdog_missed</code> after 30 hours) -- a once-a-day job
+        cannot report its own missed day, and after the 2026-10-14 reboot
+        every daily task skipped without a word.
       </p>
       <p>
         <strong>The dead man's switch is pinged from HERE, not from Python,

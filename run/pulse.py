@@ -22,6 +22,11 @@ hours. watchdog.check_poller raises `poller_stale` after 45 minutes without a
 finished poll, from the run log; it is in FEED_ISSUES so only this job raises
 and clears it.
 
+AND THE DAILY WATCHDOG, since 2026-10-15. A once-a-day job cannot report its
+own missed day, and on 2026-10-14 a reboot made every daily task skip with no
+alert. watchdog.check_watchdog_ran raises `watchdog_missed` when run.watchdog
+has not started in 30 hours.
+
 WHAT THIS DOES AND DOES NOT OWN, since 2026-09-15.
 
 The judgement about whether the FEED is healthy lives in Elixir now
@@ -52,7 +57,8 @@ def main() -> None:
     args = ap.parse_args()
 
     # Every fast check, each owning its own issue in watchdog.FEED_ISSUES.
-    findings = [f for f in (watchdog.check_live_feeds(), watchdog.check_poller())
+    findings = [f for f in (watchdog.check_live_feeds(), watchdog.check_poller(),
+                            watchdog.check_watchdog_ran())
                 if f]
     print("feed: " + ("ok" if not findings
                       else "; ".join(f["title"] for f in findings)))

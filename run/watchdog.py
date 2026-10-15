@@ -407,7 +407,7 @@ def check_closing_lines() -> dict | None:
 # board_latest.jsonl on a daily cadence; this path reads board.db through the
 # app. Two owners for one condition, on two cadences, from two sources, is a
 # flap waiting to happen -- the fast job raising what the slow job clears.
-FEED_ISSUES = {"live_feed_stalled", "poller_stale"}
+FEED_ISSUES = {"live_feed_stalled", "poller_stale", "watchdog_missed"}
 
 # THE POLLER IS THE BOARD NOW, and the board check above cannot see it stop.
 # run.poll_board refreshes board.db every 10 minutes (DataDome blocked the
@@ -443,6 +443,42 @@ def check_poller(now: float | None = None) -> dict | None:
                      f"the 17:00 report are aging. Check Task Scheduler "
                      f"'algo - poll board' and the runs table for its error; "
                      f"it only runs while this user is logged in.")}
+
+# WHO WATCHES THE WATCHDOG. It runs once a day at 18:30, so it cannot notice
+# its own missing run -- and on 2026-10-14 it did miss, with every other daily
+# task: the box rebooted at 02:34, the tasks only run while this user is logged
+# in, and Task Scheduler did not catch them up at logon (NumberOfMissedRuns 1
+# on 16 tasks). Nothing alerted; settlement, sync and the watchdog itself all
+# skipped a day silently. check_missing_jobs would have caught the rest, but
+# only from inside the run that did not happen. pulse runs every five minutes,
+# so it checks the one daily job whose absence nothing else can see.
+WATCHDOG_MAX_H = 30.0       # daily at 18:30; a day and a quarter of slack
+
+
+def check_watchdog_ran(now: float | None = None) -> dict | None:
+    """Has the daily watchdog started in the last 30 hours? None if never."""
+    import time as _time
+    try:
+        from shared import db as _db
+        row = _db.connect().execute(
+            "SELECT MAX(started_ts) FROM runs WHERE job = 'watchdog'").fetchone()
+    except Exception:  # noqa: BLE001 -- an unreadable run log is not a finding
+        return None
+    last = row[0] if row else None
+    if last is None:
+        return None
+    age_h = ((now if now is not None else _time.time()) - float(last)) / 3600.0
+    if age_h <= WATCHDOG_MAX_H:
+        return None
+    return {"issue": "watchdog_missed", "action": "none",
+            "title": f"Daily watchdog has not run in {age_h:.0f}h",
+            "body": (f"run.watchdog last started {age_h:.0f} hours ago "
+                     f"(daily at 18:30), so nothing has checked settlement, "
+                     f"sync or the other daily jobs since. The usual cause is "
+                     f"a reboot: these tasks run only while this user is "
+                     f"logged in, and missed runs are not caught up at logon. "
+                     f"Run `python -m run.watchdog`, then Start-ScheduledTask "
+                     f"any daily task whose LastRunTime is a day old.")}
 
 # board_live's own health endpoint. Loopback, because that is where it binds.
 HEALTH_URL = "http://127.0.0.1:4000/api/health"
@@ -608,6 +644,9 @@ EXPECTED_JOBS = {
     "sync_games": 36.0,       # daily, 10:00
     "settle_outcomes": 36.0,  # daily, 10:20
     "backfill": 36.0,         # daily, 10:50
+    # settle_espn grades NFL/CFB/NBA/WNBA/NHL and was in no check until it
+    # skipped 2026-10-14 with everything else (see check_watchdog_ran).
+    "settle_espn": 36.0,      # daily, 10:35
 }
 
 

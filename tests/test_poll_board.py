@@ -251,3 +251,50 @@ class TestPollerWatch:
         from run import watchdog
         assert "poller_stale" in watchdog.FEED_ISSUES
         assert watchdog.check_poller not in watchdog.CHECKS
+
+
+class TestWatchdogWatch:
+    """A daily job cannot report its own missed day. On 2026-10-14 a reboot
+    skipped every daily task, the watchdog included, and nothing alerted."""
+
+    def _run(self, started, job="watchdog"):
+        from shared import runlog  # noqa: F401 -- registers the runs table
+        con = db.connect()
+        with db.write_lock:
+            con.execute("INSERT INTO runs(job, host, started_ts, ended_ts, "
+                        "duration_s, status) VALUES (?,'h',?,?,1,'ok')",
+                        (job, started, started + 1))
+            con.commit()
+
+    def test_never_ran_is_not_a_finding(self):
+        from run import watchdog
+        assert watchdog.check_watchdog_ran() is None
+
+    def test_yesterdays_run_is_quiet(self):
+        from run import watchdog
+        self._run(time.time() - 24 * 3600)
+        assert watchdog.check_watchdog_ran() is None
+
+    def test_a_skipped_day_is_raised(self):
+        from run import watchdog
+        self._run(time.time() - (watchdog.WATCHDOG_MAX_H + 1) * 3600)
+        f = watchdog.check_watchdog_ran()
+        assert f and f["issue"] == "watchdog_missed"
+        assert "logged in" in f["body"]
+
+    def test_other_jobs_do_not_count(self):
+        from run import watchdog
+        self._run(time.time() - (watchdog.WATCHDOG_MAX_H + 1) * 3600)
+        self._run(time.time() - 60, job="poll_board")
+        assert watchdog.check_watchdog_ran()["issue"] == "watchdog_missed"
+
+    def test_pulse_owns_it(self):
+        import inspect
+        from run import pulse, watchdog
+        assert "watchdog_missed" in watchdog.FEED_ISSUES
+        assert watchdog.check_watchdog_ran not in watchdog.CHECKS
+        assert "check_watchdog_ran()" in inspect.getsource(pulse)
+
+    def test_settlement_is_expected_daily(self):
+        from run import watchdog
+        assert watchdog.EXPECTED_JOBS.get("settle_espn") == 36.0
