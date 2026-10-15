@@ -22,6 +22,11 @@ class BookLine:
     point: float
     over_american: float | None
     under_american: float | None
+    # Seconds since the book last updated this quote, when the feed says
+    # (ParlayAPI's age_seconds). batch_pickem/line_shift.guard() refuses to
+    # trust a shifted price built on an old quote: the gap may be news the
+    # book has not caught up with yet.
+    age_s: float | None = None
 
     def devigged_over(self, method: str = "multiplicative") -> float | None:
         """No-vig P(over), or None when the book quoted only one side.

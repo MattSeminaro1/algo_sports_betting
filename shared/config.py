@@ -42,6 +42,26 @@ def get_parlay_api_key() -> str | None:
     return _load_local().get("parlay_api_key")
 
 
+def get_board_source() -> str:
+    """Where batch_pickem.daily gets the PrizePicks board: "scrape" or "parlayapi".
+
+    `board_source` in config.local.json; absent means "scrape". "parlayapi" is
+    for when DataDome has blocked this network -- see batch_pickem/parlay_board.py.
+    """
+    v = str(_load_local().get("board_source") or "scrape").strip().lower()
+    return v if v in ("scrape", "parlayapi") else "scrape"
+
+
+def get_line_shift_legs() -> bool:
+    """Whether corr_bets may use line-shifted legs (batch_pickem/line_shift.py).
+
+    `line_shift_legs` in config.local.json; absent means False. Only a person
+    sets this, after reading `python -m batch_pickem.line_shift --calibration`
+    -- nothing in this repo turns a simulation's result into a bet on its own.
+    """
+    return _load_local().get("line_shift_legs") is True
+
+
 def require_odds_api_key() -> str:
     key = get_odds_api_key()
     if not key:

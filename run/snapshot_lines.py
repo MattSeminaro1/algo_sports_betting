@@ -111,6 +111,10 @@ def rows_from_matched(path: Path, date: str) -> tuple[list[dict], dict]:
                 "pp_line": m.get("pp_line"), "pp_tier": m.get("pp_tier"),
                 "line_match": m.get("line_match"),
                 "commence_time": _commence(gid),
+                "shift_prob_over": m.get("shift_prob_over"),
+                "shift_method": m.get("shift_method"),
+                "shift_sd": m.get("shift_sd"),
+                "shift_guard": m.get("shift_guard"),
             })
     return out, diag
 

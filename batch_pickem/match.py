@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from shared.quotes import BookLine
+from batch_pickem import line_shift
 from batch_pickem.league_markets import CHEAP_MARKETS, LEAGUES, map_stat_for, markets_for
 from batch_pickem.mlb_markets import ALL_MLB_MARKETS, map_stat
 from shared.names import best_match, name_key
@@ -65,6 +66,15 @@ class MatchedProp:
     # missing value as unknown and apply no penalty.
     dispersion: float | None = None
     books: list[str] = field(default_factory=list)
+    # P(over) AT THE PRIZEPICKS LINE when the books quoted only other lines
+    # (line_match False) -- batch_pickem/line_shift.py. fair_prob_over above
+    # keeps meaning "at book_line"; these never replace it. shift_guard names
+    # why the shifted price should not be trusted (None = it passed).
+    # corr_bets ignores all four unless config `line_shift_legs` is true.
+    shift_prob_over: float | None = None
+    shift_method: str | None = None      # bracket | normal | poisson
+    shift_sd: float | None = None
+    shift_guard: str | None = None
 
 
 # One-sided markets can't be devigged; we shave an assumed half-margin off the
@@ -156,10 +166,24 @@ def _dispersion(probs: list[float]) -> float | None:
     return (max(probs) - min(probs)) if len(probs) > 1 else None
 
 
+def _points_consensus(by_point: dict[float, list[BookLine]],
+                      method: str) -> dict[float, float]:
+    """{book point: median two-sided devigged P(over)} -- the ladder
+    line_shift.bracket() reads. One-sided points are left out: a haircut
+    estimate is not a price to interpolate between."""
+    out = {}
+    for pt, bls in by_point.items():
+        ps = [p for p in (bl.devigged_over(method) for bl in bls) if p is not None]
+        if ps:
+            out[pt] = statistics.median(ps)
+    return out
+
+
 def match_board(
     pp_rows: list[dict[str, Any]],
     index: dict[tuple[str, str], list[BookLine]],
     method: str = "multiplicative",
+    spreads: dict | None = None,
 ) -> list[MatchedProp]:
     """Join PrizePicks rows to book props, devigging at the matched line.
 
@@ -209,6 +233,16 @@ def match_board(
         if p_over is None:
             continue
 
+        shift = None
+        if chosen_point != pp_line:
+            if spreads is None:
+                spreads = line_shift.fit_spreads()
+            ages = [bl.age_s for bl in chosen if bl.age_s is not None]
+            shift = line_shift.price(
+                row.get("stat_type", ""), pp_line, chosen_point, p_over,
+                _points_consensus(by_point, method), len(set(books)), spreads,
+                one_sided=one_sided, max_age_s=max(ages) if ages else None)
+
         matched.append(
             MatchedProp(
                 league=row.get("league", ""),
@@ -233,6 +267,10 @@ def match_board(
                 one_sided=one_sided,
                 dispersion=disp,
                 books=sorted(set(books)),
+                shift_prob_over=shift.prob_over if shift else None,
+                shift_method=shift.method if shift else None,
+                shift_sd=shift.sd if shift else None,
+                shift_guard=shift.guard if shift else None,
             )
         )
     return matched

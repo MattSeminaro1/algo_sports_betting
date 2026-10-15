@@ -191,7 +191,7 @@ defmodule BoardLiveWeb.DocsPanel do
           </text>
           <rect x="590" y="106" width="190" height="52" rx="6" fill="#fefce8" stroke="#fde047" />
           <text x="685" y="127" text-anchor="middle">Python: scheduled</text>
-          <text x="685" y="143" text-anchor="middle">headed-Chrome scrape</text>
+          <text x="685" y="143" text-anchor="middle">scrape, or ParlayAPI board</text>
 
           <%!-- board file + replay/board --%>
           <rect x="590" y="190" width="190" height="56" rx="6" fill="#fefce8" stroke="#fde047" />
@@ -446,7 +446,11 @@ defmodule BoardLiveWeb.DocsPanel do
             <td class="py-1 pr-3 font-mono text-xs whitespace-nowrap">Python: scheduled scrape</td>
             <td class="py-1 pr-3">
               batch_pickem/scrape.py's once-daily headed-Chrome scrape of
-              the PrizePicks board.
+              the PrizePicks board -- or, while <code>board_source</code> is
+              "parlayapi" in config.local.json (set 2026-10-14, when DataDome
+              blocked this network's IP), batch_pickem/parlay_board.py reading
+              the same board off ParlayAPI's prizepicks book, which writes
+              board_latest.jsonl ONLY, never board.db.
             </td>
           </tr>
           <tr class="border-b border-gray-100">
@@ -723,6 +727,15 @@ defmodule BoardLiveWeb.DocsPanel do
         board.db's own <code>source</code>
         column tells a live row from a
         scraped one, live naturally winning since it's written later.
+        <strong>Except while <code>board_source</code> is "parlayapi"</strong>
+        (from 2026-10-14, while DataDome blocks the scrape):
+        <code>batch_pickem/parlay_board.py</code> then writes
+        board_latest.jsonl and deliberately NOT board.db, because its rows
+        carry no wager_sides and synthetic ids and board.db feeds the graded
+        archive. board.db stops being a superset, and since it still has rows
+        BoardLive.Board keeps preferring it -- so the live app and its
+        shortlist work from the last scrape or extension capture, not the
+        ParlayAPI board the 5PM report used.
         Verified on this box, not assumed: switching to board.db took the
         indexed player count from ~1,846 (jsonl only) to 2,487 the moment
         it was preferred.

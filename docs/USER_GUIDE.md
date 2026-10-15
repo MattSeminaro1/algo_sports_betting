@@ -151,6 +151,28 @@ python -m run.dashboards --setup-tailscale
 
 ---
 
+## The line-shift watchlist (report section 4)
+
+Standard legs where PrizePicks posted a line the books did not quote — the
+only standard legs where PrizePicks can disagree with the market at all.
+`batch_pickem/line_shift.py` estimates P(over) at the PrizePicks line; the
+watchlist shows the ones at 55%+ that passed every guard.
+
+**They are not plays.** The backtest says the method points the right way but
+is 4-5 points overconfident. Every one is frozen into `closing_lines` before
+its game and graded afterwards:
+
+```powershell
+python -m batch_pickem.line_shift --calibration   # forward record: did 58% hit 58%?
+python -m batch_pickem.line_shift --backtest      # the same question on history
+```
+
+When the forward record holds up over enough **games** (not legs), you can let
+them into section 1 by adding `"line_shift_legs": true` to `config.local.json`.
+Nothing turns that on automatically, and nothing should.
+
+---
+
 ## The tabs
 
 One page, phx/board_live. `/?tab=<name>` opens a tab directly.
@@ -195,6 +217,24 @@ python -m batch_pickem.scrape --league MLB     # watch the Chrome window
 
 If you see a login page, the browser profile lost its session — sign in by hand
 in that window, close it, re-run.
+
+**If the window says "Access is temporarily restricted"** ("unusual activity
+from your device or network", naming your IP), that is a DataDome block on
+the network, not a captcha, and every retry extends it. Stop scraping and
+switch the board to ParlayAPI's copy of it, which sends nothing to PrizePicks:
+
+```json
+"board_source": "parlayapi"
+```
+
+(a key in `config.local.json`).
+
+The 5PM job then runs `python -m batch_pickem.parlay_board` instead of the
+scrape (about 40 seconds, ~70 credits). It covers the standard tier fully but
+has **no over-only/both-sides flag and no flash lines**, and it writes only
+`board_latest.jsonl`, not `board.db` — so the live app keeps showing the last
+real scrape. Remove the key once app.prizepicks.com loads normally in a
+regular browser on this network. Set 2026-10-14.
 
 ### A job stopped running
 

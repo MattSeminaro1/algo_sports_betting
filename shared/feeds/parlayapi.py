@@ -511,6 +511,7 @@ def index_props(rows: list[dict], skip_started: bool = True) -> dict[tuple[str, 
                 point=line,
                 over_american=r.get("over_price"),
                 under_american=r.get("under_price"),
+                age_s=r.get("age_seconds"),
             )
         )
     if dropped_started:

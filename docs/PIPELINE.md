@@ -217,6 +217,14 @@ matters:
   is undefined for one source.
 - **lines the book did not price** (`line_match = 0`) — a devig is a probability
   *at its own line*. Against a different rung it is not a probability at all.
+  Since 2026-10-14 `batch_pickem/line_shift.py` *estimates* one at the
+  PrizePicks line (bracket between two book points, else a normal or Poisson
+  shift) into `shift_prob_over`, and `snapshot_lines` freezes it into
+  `closing_lines` so it can be graded. Those legs are still excluded from
+  plays: the backtest is directionally right but overconfident, and they enter
+  only if a person sets `line_shift_legs: true` after reading
+  `python -m batch_pickem.line_shift --calibration`. Until then they appear in
+  the report's section 4 watchlist and nowhere else.
 - **one-sided quotes** — cannot be devigged.
 
 The per-leg bar is **55.03%**, not 50%: three coin flips at 6x return 0.75.

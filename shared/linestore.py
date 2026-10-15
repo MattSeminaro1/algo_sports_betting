@@ -61,6 +61,10 @@ CREATE TABLE IF NOT EXISTS closing_lines(
     commence_time  TEXT,
     observed_ts    REAL NOT NULL,   -- when this quote was taken; always
                                     -- pre-game, by construction
+    shift_prob_over REAL,           -- P(over) AT pp_line when the books quoted
+    shift_method   TEXT,            -- only other lines: batch_pickem/line_shift
+    shift_sd       REAL,
+    shift_guard    TEXT,            -- why not to trust it; NULL = passed
     PRIMARY KEY(game_id, player_id, stat_key)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS ix_closing_player ON closing_lines(player_id, stat_key);
@@ -69,9 +73,18 @@ CREATE INDEX IF NOT EXISTS ix_closing_game ON closing_lines(game_id);
 
 db.register(_SCHEMA)
 
+# P(over) AT pp_line when the books quoted only other lines -- the forward
+# record batch_pickem/line_shift.calibration() grades. Added 2026-10-14; NULL
+# on every row before that, and on every line_match row. In _SCHEMA for a fresh
+# database; ensure_column for the live one, which predates them.
+for _col, _decl in (("shift_prob_over", "REAL"), ("shift_method", "TEXT"),
+                    ("shift_sd", "REAL"), ("shift_guard", "TEXT")):
+    db.ensure_column("closing_lines", _col, _decl)
+
 _COLS = ("game_id", "player_id", "stat_key", "market", "book_line",
          "fair_prob_over", "n_books", "dispersion", "pp_line", "pp_tier",
-         "line_match", "commence_time", "observed_ts")
+         "line_match", "commence_time", "observed_ts", "shift_prob_over",
+         "shift_method", "shift_sd", "shift_guard")
 
 
 def record_many(rows, observed_ts: float | None = None) -> dict:
@@ -106,7 +119,9 @@ def record_many(rows, observed_ts: float | None = None) -> dict:
                      r.get("fair_prob_over"), r.get("n_books"),
                      r.get("dispersion"), r.get("pp_line"), r.get("pp_tier"),
                      1 if r.get("line_match") else 0, r.get("commence_time"),
-                     observed_ts))
+                     observed_ts, r.get("shift_prob_over"),
+                     r.get("shift_method"), r.get("shift_sd"),
+                     r.get("shift_guard")))
     if vals:
         con = db.connect()
         with db.write_lock:
@@ -120,7 +135,11 @@ def record_many(rows, observed_ts: float | None = None) -> dict:
                       pp_line=excluded.pp_line, pp_tier=excluded.pp_tier,
                       line_match=excluded.line_match,
                       commence_time=excluded.commence_time,
-                      observed_ts=excluded.observed_ts""",
+                      observed_ts=excluded.observed_ts,
+                      shift_prob_over=excluded.shift_prob_over,
+                      shift_method=excluded.shift_method,
+                      shift_sd=excluded.shift_sd,
+                      shift_guard=excluded.shift_guard""",
                 vals)
             con.commit()
     return {"written": len(vals), "frozen": frozen}

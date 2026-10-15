@@ -44,6 +44,7 @@ from shared.names import name_key
 from batch_pickem.payouts import (IMPLIED_GOBLIN_PROB_2PICK, IMPLIED_GOBLIN_PROB_3PICK,
                              entry_multiplier)
 from shared import boardedge
+from shared.config import get_board_source
 
 ROOT = Path(__file__).resolve().parent.parent
 BOARD = ROOT / "data" / "board_latest.jsonl"
@@ -315,6 +316,52 @@ def _in_slate(legs: list) -> list:
             continue
         out.append(l)
     return out
+
+
+# Best-side shifted probability a watchlist leg needs. 0.55 is roughly a
+# 3-pick's per-leg breakeven at the p25 quote (FINDINGS.md §2: 56.7%), less a
+# little so the list shows what is NEAR playable, not only what clears it.
+WATCHLIST_MIN_P = 0.55
+
+
+def section_line_shift_watchlist(top: int = 10) -> str:
+    """Line-shifted standard legs, LISTED AND NOT PLAYED.
+
+    batch_pickem/line_shift.py prices a PrizePicks line the books did not
+    quote. Its backtest is directionally right and overconfident, so these are
+    shown to be watched and graded (run.snapshot_lines records them,
+    `python -m batch_pickem.line_shift --calibration` grades them) -- never
+    folded into TOP PLAYS, unless a person sets `line_shift_legs`.
+    """
+    if not MATCHED.exists() or not _board_fresh():
+        return "  (no fresh match)"
+    smap, cutoff = _start_map(), _slate_cutoff()
+    rows = []
+    with MATCHED.open(encoding="utf-8") as f:
+        for line in f:
+            m = json.loads(line)
+            po = m.get("shift_prob_over")
+            if (po is None or m.get("shift_guard") is not None
+                    or (m.get("pp_tier") or "standard") != "standard"):
+                continue
+            t = smap.get(name_key(m.get("player") or ""))
+            if smap and t is not None and t >= cutoff:
+                continue
+            side, p = ("OVER", po) if po >= 0.5 else ("UNDER", 1 - po)
+            if p >= WATCHLIST_MIN_P:
+                rows.append((p, side, m))
+    out = ["  NOT PLAYS -- priced at a line the books did not quote, and being "
+           "graded\n  before any of it is trusted (batch_pickem/line_shift.py)."]
+    if not rows:
+        out.append(f"  none at >= {WATCHLIST_MIN_P:.0%} inside the "
+                   f"{BET_HORIZON_H}h horizon that passed every guard")
+    for p, side, m in sorted(rows, key=lambda r: -r[0])[:top]:
+        out.append(
+            f"  {p:.3f} {side:<5} {m['player']} ({m.get('player_team') or '?'}, "
+            f"{m['league']}) {m['pp_stat']} {m['pp_line']}  "
+            f"[book {m['book_line']}, {m['shift_method']}, "
+            f"{m['n_books']} book{'s' if m['n_books'] != 1 else ''}]")
+    return "\n".join(out)
 
 
 def _apply_paper_suppression() -> None:
@@ -1436,6 +1483,20 @@ def section_promos(date: str) -> str:
 DEFAULT_QUOTA_FLOOR = 0
 
 
+def _board_step(board_source: str) -> tuple[str, str]:
+    """(module to run, banner) for the board step of main().
+
+    "parlayapi" reads PrizePicks' board off ParlayAPI and sends nothing to
+    PrizePicks; anything else is the headed-Chrome scrape.
+    """
+    if board_source == "parlayapi":
+        return ("batch_pickem.parlay_board",
+                "[1/3] Fetching board from ParlayAPI (board_source=parlayapi; "
+                "PrizePicks is not contacted)...")
+    return ("batch_pickem.scrape",
+            "[1/3] Scraping full board (Chrome window will open)...")
+
+
 def main(rec=None) -> None:
     # `rec` is the runlog row opened at the entry point below, or None
     # when main() is called directly from a test or the REPL. Nothing
@@ -1459,12 +1520,53 @@ def main(rec=None) -> None:
     today = datetime.date.today().isoformat()
     REPORTS.mkdir(parents=True, exist_ok=True)
 
+    board_source = get_board_source()
+    if rec:
+        rec.update(board_parlayapi=int(board_source == "parlayapi"))
     if not no_scrape:
-        print("[1/3] Scraping full board (Chrome window will open)...")
-        r = subprocess.run([sys.executable, "-u", "-m", "batch_pickem.scrape"],
-                           cwd=str(ROOT))
+        # board_source "parlayapi": DataDome has blocked this network, so the
+        # board comes from ParlayAPI's prizepicks book and NO request goes to
+        # PrizePicks -- every retry against a block is another flagged visit.
+        # Same exit-code contract as the scrape, so the failure handling below
+        # applies to both. See batch_pickem/parlay_board.py for what that
+        # board lacks (wager_sides, flash lines, real projection ids).
+        module, banner = _board_step(board_source)
+        print(banner)
+        r = subprocess.run([sys.executable, "-u", "-m", module], cwd=str(ROOT))
         if r.returncode != 0:
             print("scrape failed; continuing with existing board", file=sys.stderr)
+            # IT REACHES THE RUN LOG NOW, AND SIX SILENT FAILURES ARE WHY.
+            #
+            # 2026-10-12 17:00 through 2026-10-13 20:45: the DataDome check
+            # timed out on all six scans and every one of them recorded `ok`,
+            # because the failure was printed to stderr and the run carried on.
+            # The report said "BOARD IS STALE -- nothing in this report is
+            # placeable" each time, so the push was honest; the RUN LOG was
+            # not, and `check_job_failures` -- the check built for exactly "a
+            # job is failing" -- had nothing to count.
+            #
+            # What eventually noticed was watchdog's `board_stale` at 18:30 on
+            # the 13th, 25 hours after the first failure, because that check
+            # waits for the board to cross BOARD_MAX_H (26h). Correct, and a
+            # whole slate late.
+            #
+            # A METRIC WHEN THE BOARD IS STILL GOOD, A FAILURE WHEN IT IS NOT,
+            # which is the distinction the convention a few lines below draws
+            # for `match_failed`: upstream flakiness must not summon an
+            # unattended SRE run nightly. A scrape that fails over a FRESH
+            # board costs nothing -- today's lines are already on disk. One
+            # that fails over a stale board means nothing downstream is
+            # placeable, and that is the job not doing its job.
+            if rec:
+                rec.update(scrape_failed=1)
+            if not _board_fresh():
+                age = _board_age_hours()
+                why = (f"scrape failed and the board is "
+                       f"{'missing' if age is None else f'{age:.1f}h old'}: "
+                       f"nothing in this run is placeable")
+                print(why, file=sys.stderr)
+                if rec:
+                    rec.fail(why)
 
         # ParlayAPI bills 3 credits per (book, league) regardless of slate
         # size, so a full match costs ~48 credits against 1000/month -- there
@@ -1588,6 +1690,7 @@ def _build_report() -> None:
     s2a = section_fair_line_correlation(today)
     s2b = section_provider_correlation(today)
     s3 = section_promos(today)
+    s4 = section_line_shift_watchlist()
 
     _apply_locks(tonight_only="--tonight" in sys.argv)  # drop locked (and,
     # with --tonight, tomorrow's) plays; annotate minutes-to-lock
@@ -1604,6 +1707,7 @@ def _build_report() -> None:
         "\n== 1. EDGES + CORRELATION RUNDOWN ==", s1,
         "\n== 2. FAIR-LINE CORRELATION PICKS ==", s2a, s2b,
         "\n== 3. PROMOS ==", s3,
+        "\n== 4. LINE-SHIFT WATCHLIST (graded, not played) ==", s4,
     ]
     report = "\n".join(parts)
     out = REPORTS / f"daily_{today}.txt"

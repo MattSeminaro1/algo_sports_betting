@@ -107,7 +107,13 @@ run/               <- the jobs. See docs/PIPELINE.md for the ORDER.
 batch_pickem/      <- CAPABILITY 1: PrizePicks pick'em batches
   daily.py           the 5PM report (entry point: python -m batch_pickem.daily)
   scrape.py          headed-Chrome board scraper (DataDome needs a real window)
+  parlay_board.py    the same board off ParlayAPI's prizepicks book, used
+                     instead of scrape.py while `board_source` is "parlayapi"
+                     (DataDome blocked this IP 2026-10-13); jsonl only, no
+                     wager_sides or flash lines, never board.db
   match.py           joins PrizePicks board <-> book props, devigs
+  line_shift.py      P(over) at a PrizePicks line the books did not quote:
+                     bracket / normal / Poisson, guards, backtest, calibration
   payouts.py         multiplier tables, measured off real placed entries
   settle_board.py    grades placed legs against Kalshi settlement
 
@@ -219,7 +225,10 @@ first scrape the board so `data/board_latest.jsonl` exists:
    ```
    Output: `data/matched_latest.jsonl` — one row per matched prop with
    `fair_prob_over/under`, `book_line`, `line_match`, `n_books`, and the
-   PrizePicks `tier`/`is_discounted` flags.
+   PrizePicks `tier`/`is_discounted` flags. Where the books did not quote the
+   PrizePicks line, `shift_prob_over` / `shift_method` / `shift_guard` carry
+   `batch_pickem/line_shift.py`'s estimate AT the PrizePicks line;
+   `fair_prob_over` still means "at `book_line`".
 
 **Quota note:** each event's props cost quota = (#markets) × (#regions). With
 ~13 MLB markets that's ~13 units per game; the client prints remaining quota so
@@ -340,7 +349,7 @@ multipliers on fairly-priced lines.
 ## Daily job
 
 `python -m batch_pickem.daily` (add `--no-scrape` to reuse existing data) produces a
-three-section report saved to `data/reports/daily_<date>.txt`:
+four-section report saved to `data/reports/daily_<date>.txt`:
 
 1. **Edges + correlation rundown** — same-game pairs, team stacks, cross-game
    mispricing with EV and breakeven multipliers (compare vs app display).
@@ -349,6 +358,13 @@ three-section report saved to `data/reports/daily_<date>.txt`:
 3. **Promo/goblin lineups** — flash-sale lines built into highest-EV entries.
    Goblin hit probabilities are implied from observed payout ratios
    (2-pick w/ goblin = 2x ⇒ p≈0.75; 3-pick w/ one goblin = 3.5x ⇒ p≈0.714).
+4. **Line-shift watchlist** — standard legs at a PrizePicks line the books did
+   not quote, priced by `batch_pickem/line_shift.py` and shown at ≥55%. **Not
+   plays**: they are being graded (`python -m batch_pickem.line_shift
+   --calibration`) and enter section 1 only if `line_shift_legs: true` is set
+   by hand. The 2026-10-14 backtest (2,439 mismatched lines, 115 games) beat
+   the unshifted book price (Brier 0.196 vs 0.268) but ran 4-5 points
+   overconfident, and its 60-65% bucket hit 51%.
 
 ## Remote access over Tailscale — **working, over HTTPS**
 
@@ -394,6 +410,14 @@ testing (July 2026):
   and run again (fresh identity re-earns trust).
 
 No PrizePicks account or login is used anywhere; the board is public.
+
+**When DataDome blocks the network rather than the browser** — the page reads
+"Access is temporarily restricted" and names this box's IP, as it did from
+2026-10-13 — no profile change gets through, and retrying only extends it.
+Set `"board_source": "parlayapi"` in `config.local.json` and
+`batch_pickem.daily` reads the board from ParlayAPI instead
+(`batch_pickem/parlay_board.py`), contacting PrizePicks not at all. What that
+board lacks is listed in the module's docstring.
 
 ## Notes
 

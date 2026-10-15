@@ -183,6 +183,14 @@ row carries both `book_line` and `pp_line` plus `line_match`, because the two
 frequently differ and a probability computed at one line does not describe the
 other.
 
+`shift_prob_over`, `shift_method` (`bracket` / `normal` / `poisson`),
+`shift_sd` and `shift_guard` (added 2026-10-14) are the estimate *at
+`pp_line`* for rows where `line_match = 0` — `batch_pickem/line_shift.py`.
+NULL on every earlier row and on every exact-line row. `shift_guard` names why
+not to trust it (`gap_too_large`, `single_book_large_gap`, `push_unpriced`,
+`stale_quote`, `one_sided`); NULL means it passed. Graded by
+`python -m batch_pickem.line_shift --calibration`.
+
 **This is the dataset for "are the books calibrated".** It cannot be
 reconstructed later — once a game starts, the pre-game consensus is gone.
 
@@ -616,7 +624,8 @@ SELECT * FROM v_coverage_by_date ORDER BY game_date DESC LIMIT 14;
 4. **`pp_line` and `book_line` frequently differ** in `closing_lines` — 45% of
    live matches sit at different numbers. A probability computed at the book's
    line does not describe the PrizePicks line. Filter `line_match = 1` when
-   comparing like with like.
+   comparing like with like — or, for `line_match = 0` rows recorded since
+   2026-10-14, use `shift_prob_over`, the estimate at the PrizePicks line.
 5. **Do not pool hit rates across tiers.** Standard sits near 0.50, demon near
    0.20, goblin near 0.65. A blend describes no real bet.
 6. **A join through `games` silently drops whatever is unlinked.** `games`
