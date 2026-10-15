@@ -486,9 +486,9 @@ SELECT * FROM (
 -- Measured 2026-10-15 over the first 17h of pp_line_history: 1,483 standard
 -- moves, and 450 of 646 consecutive move pairs on one projection went straight
 -- back to the line before -- Jayden Daniels' pass completions alternated
--- 19.5 / 19.0 thirteen times in six hours, 20-40 minutes apart, every row with
--- a fresh feed `last_update` (so not a stale batch, which the poller already
--- drops). Whatever the cause, an A -> B -> A pair is not two pieces of evidence
+-- 19.5 / 19.0 thirteen times in six hours, 20-40 minutes apart, and none of
+-- them a stale row replayed (the poller drops those by `last_update`).
+-- Whatever the cause, an A -> B -> A pair is not two pieces of evidence
 -- about where PrizePicks is going. `flip` = 1 on a move that returns to the
 -- line before the previous move, or that the next move returns from; a
 -- question about line movement should read `flip = 0`.

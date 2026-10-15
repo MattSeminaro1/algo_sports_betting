@@ -203,12 +203,21 @@ into pulls.
 **Half the moves are a line flipping back.** First 17h (to 2026-10-15
 11:00): 1,483 standard moves, and 702 of them -- on 242 projections -- are
 one half of an A -> B -> A pair; Jayden Daniels' pass completions alternated
-19.5 / 19.0 thirteen times in six hours, 20-40 minutes apart. Every such row
-carried a fresh feed `last_update`, so it is not a stale batch (the poller's
-straggler filter has never fired: the feed's rows are under a minute old),
-and the alternate line matched a goblin/demon rung on only 63 of the 242.
-The cause is not identifiable from the feed. `v_pp_line_moves.flip` marks
-them; 781 moves remain, 92 with a book price.
+19.5 / 19.0 thirteen times in six hours, 20-40 minutes apart. It is not a
+stale batch replaying an old line: no row's feed `last_update` was more than
+60s older than the last one seen for its line (the poller's straggler filter,
+which drops those, has never fired). Not stale is not the same as fresh:
+across the 17 hourly raw snapshots to 2026-10-15 11:25, PrizePicks rows'
+`age_seconds` ran p50 138s, p90 284s, max 3,537s, and 76% were over a minute.
+Ruled out, against those snapshots: a ladder rung mislabelled standard (the
+alternate line matched a goblin/demon rung on only 63 of the 242); two
+standard lines live at once under one key, which `fetch()` keys apart only
+when both appear in the same poll (of the 281 projections flipping by 12:00,
+11 ever showed two lines in one snapshot); and the row's `injury` note
+changing with it (it splits the two lines cleanly on 3 of 106). No other
+field differs between the A and B rows, so the cause is not identifiable
+from the feed.
+`v_pp_line_moves.flip` marks them; 781 moves remain, 92 with a book price.
 
 **`book_line` / `book_p_over`** (since 2026-10-15 06:00): where the books
 stood at the poll that wrote the row -- the consensus line, and P(over) AT

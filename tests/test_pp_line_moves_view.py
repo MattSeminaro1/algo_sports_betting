@@ -2,7 +2,7 @@
 
 2026-10-15: 450 of 646 consecutive move pairs on one projection went straight
 back to the line before (Jayden Daniels' pass completions, 19.5 / 19.0, thirteen
-times in six hours), each with a fresh feed `last_update`.
+times in six hours), none of them a stale row replayed.
 """
 
 from __future__ import annotations

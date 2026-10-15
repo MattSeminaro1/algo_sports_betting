@@ -303,9 +303,11 @@ Each is now guarded by a test, because each happened more than once.
   priced; SCHEMA.md has the query. Give it a few slates -- and read it
   through `v_pp_line_moves` with `flip = 0`: in the first 17h, 702 of 1,483
   standard moves were one half of an A -> B -> A pair (19.5 / 19.0 thirteen
-  times in six hours on one line), each with a fresh feed timestamp, so
+  times in six hours on one line), none of them a stale row replayed, so
   counted raw they would double the evidence and point nowhere. 781 moves
-  remain, 92 with a book price.
+  remain, 92 with a book price. Three causes are ruled out (a mislabelled
+  ladder rung, two standard lines live under one key, the injury note) and
+  nothing else in the feed tells the two lines apart; SCHEMA.md has the counts.
 - **The live app priced PrizePicks against other pick'em apps until
   2026-10-15.** ParlayAPI's REST rows flag DFS books (`is_dfs_flat_payout`,
   true on every underdog and sleeper row) and the Python matcher drops them;
