@@ -17,8 +17,12 @@ ONE POLL, IN ORDER:
               on it; pp_line_history gets one row per line opened, moved or
               pulled; materialize_graded grades it after the games like any
               other board row.
-  2. match    batch_pickem.match.run_all_parlay -> matched_latest.jsonl,
-              line-shift prices included.
+  2. match    batch_pickem.match.run_all_parlay(fallback=True) ->
+              matched_latest.jsonl, line-shift prices included. `fallback`
+              asks the books the free market listing names when the daily
+              three quote nothing for a league -- NHL went 0 -> 1,369 matched
+              props on 2026-10-15 (novig / fanduel / bovada), WNBA 0 -> 233.
+              The 17:00 report does NOT pass it, so its plays are unchanged.
   3. closing  run.snapshot_lines -> closing_lines. Run every poll rather than
               once at 17:10, the last write before first pitch is a real
               closing line instead of a 17:00 one.
@@ -30,8 +34,9 @@ sweep runs once an hour (or with --full). State lives in
 data/poll_board_state.json; losing it just means the next poll is a full one.
 
 COST, measured 2026-10-14: a full sweep 69 credits, an active-sports poll ~30,
-a match ~45 (9 per league with board rows). At 6 polls an hour that is roughly
-11k credits a day, ~340k a month against 1,000,000.
+a match ~45 (9 per league with board rows), plus ~12 per league that needs the
+fallback books (2026-10-15). At 6 polls an hour that is roughly 13-14k credits
+a day, ~400k a month against 1,000,000.
 
 Raw responses are kept on the hourly sweep only (data/raw/parlay_pp_board_*):
 a snapshot every ten minutes is ~1 GB a day uncompressed, and every change in
@@ -111,7 +116,8 @@ def run(do_match: bool = True, force_full: bool = False) -> dict:
 
         if do_match:
             from batch_pickem.match import run_all_parlay
-            matched = run_all_parlay()
+            # fallback: price leagues the daily books do not carry (NHL, WNBA)
+            matched = run_all_parlay(fallback=True)
             out["matched"] = len(matched)
             out["shifted"] = sum(1 for m in matched
                                  if m.shift_prob_over is not None)

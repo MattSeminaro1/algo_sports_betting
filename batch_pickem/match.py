@@ -446,7 +446,37 @@ def feed_markets_for(client, league: str, sport_key: str) -> list[str]:
     return sorted(set(keys))
 
 
-def run_all_parlay(books: list[str] | None = None) -> list[MatchedProp]:
+def fallback_books(client, sport_key: str, league: str, exclude: list[str],
+                   limit: int = 4) -> list[str]:
+    """Books the FREE /props/markets listing says quote this league's mapped
+    markets, most markets first, DFS apps and `exclude` left out.
+
+    For leagues DAILY_BOOKS does not carry at all. Measured 2026-10-15: NHL's
+    mapped markets are quoted by fliff, novig, bovada and fanduel and by none
+    of bet365 / draftkings / fanatics, so every NHL board row (1,300+) went
+    unpriced; WNBA's by fliff, pinnacle and bovada.
+    """
+    from collections import Counter
+
+    from shared.feeds.parlayapi import DFS_BOOKS, normalize_market
+
+    wanted = set(markets_for(league))
+    try:
+        listing = client.prop_markets(sport_key)
+    except Exception:                               # noqa: BLE001
+        return []
+    seen: Counter = Counter()
+    for m in listing:
+        if normalize_market(m.get("key") or "", 0.5) not in wanted:
+            continue
+        for b in m.get("bookmakers") or []:
+            if b not in DFS_BOOKS and b not in exclude:
+                seen[b] += 1
+    return [b for b, _ in seen.most_common(limit)]
+
+
+def run_all_parlay(books: list[str] | None = None,
+                   fallback: bool = False) -> list[MatchedProp]:
     """Match every league using ParlayAPI instead of The Odds API.
 
     Same output file and same MatchedProp rows as run_all() -- only the source
@@ -539,6 +569,21 @@ def run_all_parlay(books: list[str] | None = None) -> list[MatchedProp]:
                   f"({names}), so this league is missing from today's match "
                   f"entirely. {failures[0][1]}", file=sys.stderr)
             continue
+        # A LEAGUE THE DAILY BOOKS DO NOT CARRY. Off unless asked for: the
+        # 17:00 report keeps its own book set, and run.poll_board passes
+        # fallback=True so NHL/WNBA lines still get priced for the closing-line
+        # and grading record.
+        if not rows and not failures and fallback:
+            extra = fallback_books(client, cfg["sport_key"], league, books)
+            for book in extra:
+                try:
+                    rows.extend(client.props(cfg["sport_key"], book, feed_markets))
+                except RuntimeError as e:
+                    failures.append((book, e))
+            if extra:
+                print(f"  {league}: none of {', '.join(books)} quote it; "
+                      f"fell back to {', '.join(extra)} "
+                      f"({3 * len(extra)} credits)")
         if not rows:
             print(f"{league}: no props from any of {len(books)} book(s), "
                   f"skipping ({3 * len(books)} credits spent)")

@@ -435,8 +435,9 @@ board lacks is listed in the module's docstring.
 board` (`run/poll_board.py`) pulls the board every 10 minutes into `board.db`
 as source `parlayapi` -- which brings the live app back, since
 `BoardLive.Board` reloads it every 5 minutes -- records every line opened,
-moved and pulled in `pp_line_history`, re-matches against the books and
-refreshes `closing_lines`. ParlayAPI's PrizePicks feed is a rolling partial
+moved and pulled in `pp_line_history`, re-matches against the books (falling
+back to whichever books quote a league when bet365 / DraftKings / Fanatics do
+not -- that is what prices NHL and WNBA at all) and refreshes `closing_lines`. ParlayAPI's PrizePicks feed is a rolling partial
 view (each pull misses 15-25% of lines, rotating), so a line counts as pulled
 only after 2 hours unseen (the collector refreshes parts of the feed roughly
 hourly) and every consumer reads the union. The 9AM

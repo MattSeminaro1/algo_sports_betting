@@ -18,7 +18,8 @@ That is what this pipeline is.
 ```
 10:00  sync_games       MLB StatsAPI + ParlayAPI + ESPN  ->  games + teams
  /10m  poll_board       ParlayAPI prizepicks  ->  board rows (source parlayapi)
-                        + pp_line_history, match -> matched_latest.jsonl,
+                        + pp_line_history, match -> matched_latest.jsonl
+                        (with fallback books for NHL/WNBA),
                         snapshot -> closing_lines (so the LAST pre-game poll
                         is the closing line)
 17:00  daily (scan)     board (parlayapi while board_source says so, else the

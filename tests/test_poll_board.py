@@ -176,3 +176,38 @@ class TestTheWindowCoversTheFeedCycle:
 
     def test_history_before_the_fix_is_flagged(self):
         assert pplinestore.RELIABLE_FROM_TS > 1792000000
+
+
+class TestFallbackBooks:
+    """2026-10-15: no NHL market was quoted by bet365 / draftkings / fanatics,
+    so every NHL board row went unpriced; the poller now falls back to the
+    books the free listing names (NHL 0 -> 1,369 matched props)."""
+
+    class _Client:
+        def prop_markets(self, sport_key):
+            return [
+                {"key": "player_shots_on_goal", "bookmakers": ["novig", "fliff", "underdog"]},
+                {"key": "player_points", "bookmakers": ["novig", "fanduel"]},
+                {"key": "player_not_a_mapped_market", "bookmakers": ["bovada"]},
+            ]
+
+    def test_books_quoting_mapped_markets_most_first_without_dfs(self):
+        from batch_pickem.match import fallback_books
+        got = fallback_books(self._Client(), "icehockey_nhl", "NHL",
+                             exclude=["draftkings"])
+        assert got[0] == "novig"
+        assert "underdog" not in got and "bovada" not in got
+
+    def test_the_daily_books_are_never_repeated(self):
+        from batch_pickem.match import fallback_books
+        got = fallback_books(self._Client(), "icehockey_nhl", "NHL",
+                             exclude=["novig"])
+        assert "novig" not in got
+
+    def test_only_the_poller_asks_for_it(self):
+        """The 17:00 report keeps its own book set; plays must not change."""
+        import inspect
+        from batch_pickem import daily
+        from run import poll_board
+        assert "run_all_parlay(fallback=True)" in inspect.getsource(poll_board)
+        assert "fallback=True" not in inspect.getsource(daily)
