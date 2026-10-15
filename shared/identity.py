@@ -724,7 +724,9 @@ def link_game(source: str, source_id: str, league: str, commence_time,
 
 
 def game_for_team(league: str, team_id: str, date: str) -> str | None:
-    """The game this team played on this LOCAL date, or None if not exactly one.
+    """The game this team played on this LOCAL date, or None if not exactly one
+    (a duplicate games row for the same kickoff defers to the ESPN-identified
+    one -- see below).
 
     For sources that identify a player's game only by his team and the day --
     matched book quotes carry `player_team` and nothing else. Returns None on a
@@ -737,10 +739,11 @@ def game_for_team(league: str, team_id: str, date: str) -> str | None:
     league = (league or "").strip().upper()
     if not league or not team_id or not date:
         return None
+    con = db.connect()
     hits = []
-    for r in db.connect().execute(
-            """SELECT game_id, commence_time FROM games
-               WHERE league=? AND (home_team_id=? OR away_team_id=?)""",
+    for r in con.execute(
+            """SELECT game_id, commence_time, home_team_id, away_team_id
+               FROM games WHERE league=? AND (home_team_id=? OR away_team_id=?)""",
             (league, team_id, team_id)):
         ts = _epoch(r["commence_time"])
         if ts is None:
@@ -748,8 +751,25 @@ def game_for_team(league: str, team_id: str, date: str) -> str | None:
         local = datetime.datetime.fromtimestamp(
             ts, datetime.timezone.utc).astimezone().date().isoformat()
         if local == date:
-            hits.append(r["game_id"])
-    return hits[0] if len(hits) == 1 else None
+            hits.append(r)
+    if len(hits) == 1:
+        return hits[0]["game_id"]
+    # TWO ROWS, ONE GAME. A duplicate opponent identity -- the odds feed's
+    # "Wisconsin" beside the schedule's "Wisconsin Badgers" -- makes a second
+    # games row for the same kickoff, and 1,801 of 9,293 CFB poller rows sat
+    # unlinked on 2026-10-15 because the team "played twice". Settlement
+    # resolves ESPN's event through ESPN's own team aliases, so the row whose
+    # BOTH sides carry an espn alias is the one that will hold the result.
+    # Exactly one such row, or still None: a doubleheader has two.
+    if len(hits) > 1:
+        espn = {r["team_id"] for r in con.execute(
+            "SELECT team_id FROM team_alias WHERE source='espn' AND league=?",
+            (league,))}
+        canon = [r["game_id"] for r in hits
+                 if r["home_team_id"] in espn and r["away_team_id"] in espn]
+        if len(canon) == 1:
+            return canon[0]
+    return None
 
 
 def game_id_for(source: str, source_id: str) -> str | None:

@@ -295,6 +295,19 @@ Each is now guarded by a test, because each happened more than once.
   first with edge 11.0. Now excluded by name on both sides (one list, held
   equal by a test). Any live-app edge or `line_moves` analysis before that
   date is contaminated; filter the DFS books out.
+- **A quarter of CFB poller rows could not be graded until 2026-10-15.**
+  The odds feed names a school several ways ("Wisconsin", "Oregon", "Miami
+  Hurricanes") and each unmatched form became its own team, so one kickoff
+  got two `games` rows and `identity.game_for_team` read it as a
+  doubleheader and linked nothing: 2,337 of 9,293 CFB rows unlinked, 1,801
+  of them for that reason. It now defers to the row whose both sides carry an
+  ESPN team alias, which is the one settlement resolves to; two such rows
+  (a real doubleheader, or one matchup at two kickoff times -- 593 rows)
+  still link nothing. **Still open, and worse:** word-suffix team matching,
+  right for "Cubs" -> "Chicago Cubs", welds different schools in college --
+  `cfb:kentucky` is named "Eastern Kentucky", `cfb:connecticut` "Central
+  Connecticut", `cfb:texas_a_m` "East Texas A&M". Needs a college rule
+  (school prefix, never a dropped leading word) and a reviewed merge.
 - **NHL shots on goal were all 0.0 until 2026-10-14** -- `shared/feeds/espn.py`
   read ESPN's `SOG` column, which is empty; `S` is the real one (it sums to
   each team's `shotsTotal`). Fixed and re-settled for 2026-09-18 -> 10-13:

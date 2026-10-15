@@ -359,7 +359,9 @@ def store(rows: list[dict], sports: list[str]) -> dict:
         still finds it after the game -- deleting it would make every line
         pulled at kickoff ungradeable;
       * a straggler older than what we already saw is dropped (STALE_SLACK_S);
-      * games are linked by (team, local date), because the feed names no
+      * games are linked by (team, local date) -- with a duplicate games row
+        for one kickoff resolved to the ESPN-identified one, see
+        identity.game_for_team -- because the feed names no
         opponent on most rows and that is all boardstore's own linker uses;
       * outcomestore skips a parlayapi row when a scrape or extension row
         holds the same line, so the day the scrape returns nothing is counted
