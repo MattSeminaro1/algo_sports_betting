@@ -232,16 +232,18 @@ Each is now guarded by a test, because each happened more than once.
   demon pays anything near the standard rate, §1's 72.3% becomes interesting.
   Currently unanswerable from captured data.
 - **Line-shifted legs: measured, not yet trusted.** `batch_pickem/line_shift.py
-  :: backtest()`, 2026-10-14: 2,439 mismatched closing lines over 115 games
-  (all tiers, NHL shots on goal excluded -- see below). Brier 0.196 against
-  0.268 for the unshifted book price, so the shift carries real information;
-  but predictions ran 4-5 points high (0.81 -> 0.77, 0.71 -> 0.67) and the
-  0.60-0.65 bucket hit 0.51 over 38 games. Poisson is the worse half, as
+  :: backtest()`, 2026-10-14, after the NHL fix below: 2,755 mismatched
+  closing lines over 118 games (all tiers). Brier 0.195 against 0.267 for the
+  unshifted book price, so the shift carries real information; but
+  predictions ran 4-5 points high (0.81 -> 0.77, 0.71 -> 0.68) and the
+  0.60-0.65 bucket hit 0.51 over 43 games. Poisson is the worse half, as
   overdispersed counts predict. The forward record (`--calibration`) decides
   whether `line_shift_legs` is ever set.
-- **NHL shots on goal outcomes are all 0.0** -- 5,544 ESPN rows, so every one
-  of 6,104 graded NHL shots-on-goal legs reads as an under. A settlement bug,
-  found 2026-10-14 and not yet fixed; exclude that stat from any NHL rate.
+- **NHL shots on goal were all 0.0 until 2026-10-14** -- `shared/feeds/espn.py`
+  read ESPN's `SOG` column, which is empty; `S` is the real one (it sums to
+  each team's `shotsTotal`). Fixed and re-settled for 2026-09-18 -> 10-13:
+  6,139 graded legs now hit standard 43% / goblin 66% / demon 22% on the over,
+  instead of 0%. Any NHL rate computed before that date is wrong.
 - **Do not build the optimizer without pricing flex first.**
   `tests/test_payout_reachability.py` fails the moment `research.optimize`
   is imported, deliberately: twelve unverified numbers would become live prices.

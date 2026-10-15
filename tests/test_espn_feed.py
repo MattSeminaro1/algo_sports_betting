@@ -207,3 +207,17 @@ def test_espn_ranks_below_a_leagues_own_api():
     from shared.outcomestore import SOURCE_RANK
 
     assert SOURCE_RANK["espn"] > SOURCE_RANK["mlb_statsapi"]
+
+
+def test_nhl_shots_on_goal_reads_s_not_the_empty_sog_column():
+    """ESPN's NHL box has S and SOG side by side, and SOG is 0 for every
+    skater. Reading it stored 5,544 zero outcomes (2026-09-19 -> 10-13) and
+    turned every NHL shots-on-goal leg into an under. Labels copied from a
+    real 2026-10-13 summary."""
+    labels = ["BS", "HT", "TK", "+/-", "TOI", "G", "A", "S", "SM", "SOG"]
+    rows = espn.player_stats(_summary(
+        _cat("forwards", labels,
+             [("Jesper Boqvist", ["1", "1", "0", "-1", "10:36", "0", "0",
+                                  "2", "0", "0"])]),
+        team="New Jersey Devils", abbr="NJ"), "NHL")
+    assert rows[0]["stats"]["shots on goal"] == 2.0

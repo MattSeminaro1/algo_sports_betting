@@ -89,10 +89,10 @@ def _connect(db_path: Path) -> sqlite3.Connection:
     return sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10)
 
 
-# NHL shots on goal: every ESPN outcome is 0.0 (5,544 rows on 2026-10-14), a
-# settlement bug, not a measurement. Excluded from every fit and backtest here
-# until it is fixed at the source.
-_BAD_OUTCOMES_SQL = "NOT (g.league = 'NHL' AND cl.stat_key = 'shots on goal')"
+# Outcomes known to be wrong at the source, excluded from every fit and
+# backtest. Empty since 2026-10-14, when NHL shots on goal (all 0.0 from
+# ESPN's empty SOG column) was fixed in shared/feeds/espn.py and re-settled.
+_BAD_OUTCOMES_SQL = "1 = 1"
 
 
 def _graded_rows(db_path: Path, line_match: int | None) -> list[tuple]:

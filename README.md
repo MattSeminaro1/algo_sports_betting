@@ -362,8 +362,8 @@ four-section report saved to `data/reports/daily_<date>.txt`:
    not quote, priced by `batch_pickem/line_shift.py` and shown at ≥55%. **Not
    plays**: they are being graded (`python -m batch_pickem.line_shift
    --calibration`) and enter section 1 only if `line_shift_legs: true` is set
-   by hand. The 2026-10-14 backtest (2,439 mismatched lines, 115 games) beat
-   the unshifted book price (Brier 0.196 vs 0.268) but ran 4-5 points
+   by hand. The 2026-10-14 backtest (2,755 mismatched lines, 118 games) beat
+   the unshifted book price (Brier 0.195 vs 0.267) but ran 4-5 points
    overconfident, and its 60-65% bucket hit 51%.
 
 ## Remote access over Tailscale — **working, over HTTPS**

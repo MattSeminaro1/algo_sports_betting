@@ -120,7 +120,12 @@ _BASKETBALL: dict[str, tuple[str, str, Extractor]] = {
 _HOCKEY: dict[str, tuple[str, str, Extractor]] = {
     "goals": ("", "G", _num),
     "assists": ("", "A", _num),
-    "shots on goal": ("", "SOG", _num),
+    # "S", NOT "SOG". ESPN's NHL box carries both columns and SOG is 0 for
+    # every skater; S is shots on goal, and per team it sums exactly to the
+    # box score's own team `shotsTotal` (8 of 8 teams checked, 2026-10-13
+    # games). Reading SOG stored 5,544 zeros from 2026-09-19 to 2026-10-13
+    # and graded all 6,104 NHL shots-on-goal legs as unders.
+    "shots on goal": ("", "S", _num),
     "blocked shots": ("", "BS", _num),
     "plus/minus": ("", "+/-", _num),
     "goalie saves": ("", "SV", _num),
