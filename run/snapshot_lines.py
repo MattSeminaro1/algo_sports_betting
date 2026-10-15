@@ -31,7 +31,14 @@ WHAT IT CANNOT DO
 matched_latest.jsonl carries `player_team` and no start time, so a player's
 game is found by (team, slate date). A doubleheader is therefore unresolvable
 from this file alone -- identity.game_for_team returns None rather than
-guessing -- and those rows are skipped and counted.
+guessing -- and those rows are skipped and counted. (Since 2026-10-15 a
+fixture only ParlayAPI's /events knows about no longer counts against a game
+another source confirms; see game_for_team.)
+
+`no_game` IS MOSTLY THE FUTURE. A match file carries every slate on the board,
+and only today's games resolve against today's date: on 2026-10-15, 5,834 of
+8,827 rows were unresolved, and all but 2 of them play on a later day (CFB
+Saturday, NFL Sunday, the NBA opener). They are snapshotted on their own day.
 """
 
 from __future__ import annotations

@@ -766,8 +766,9 @@ def link_game(source: str, source_id: str, league: str, commence_time,
 def game_for_team(league: str, team_id: str, date: str,
                   start=None) -> str | None:
     """The game this team played on this LOCAL date, or None if not exactly one
-    (a moved kickoff defers to the row at `start`, and a duplicate games row
-    for the same kickoff defers to the ESPN-identified one -- see below).
+    (a moved kickoff defers to the row at `start`, a duplicate games row for
+    the same kickoff defers to the ESPN-identified one, and a fixture no other
+    source or board row corroborates loses to one that is -- see below).
 
     For sources that identify a player's game only by his team and the day --
     matched book quotes carry `player_team` and nothing else. Returns None on a
@@ -825,6 +826,28 @@ def game_for_team(league: str, team_id: str, date: str,
                  if r["home_team_id"] in espn and r["away_team_id"] in espn]
         if len(canon) == 1:
             return canon[0]
+    # A FIXTURE NOTHING ELSE HAS SEEN. ParlayAPI's basketball_nba /events also
+    # lists events that are not games: on 2026-10-15 it carried 11 within a
+    # day, on a four-minute grid (19:03Z, 19:07Z, 19:11Z ...) that slides hours
+    # later between calls, absent from /scores, and none ever got a box score,
+    # an ESPN event or a prop -- 119 such NBA rows since 10-01. The Knicks had
+    # five of them beside the real Raptors game, so a start-less lookup ("the
+    # Knicks today") returned None and that night's closing lines were never
+    # snapshotted. A real game is CORROBORATED: some other source names it
+    # (espn, prizepicks, mlb_statsapi) or a board row links to it, and board
+    # rows only come from real prop listings. Exactly one corroborated row
+    # wins; two (a real doubleheader) still return None.
+    if len(hits) > 1:
+        # `board` belongs to boardstore, which imports this module.
+        board = con.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                            "AND name='board'").fetchone()
+        sql = ("SELECT 1 FROM game_alias WHERE game_id=:g AND source!='parlayapi'"
+               + (" UNION ALL SELECT 1 FROM board WHERE game_id=:g" if board
+                  else "") + " LIMIT 1")
+        seen = [r["game_id"] for r in hits
+                if con.execute(sql, {"g": r["game_id"]}).fetchone()]
+        if len(seen) == 1:
+            return seen[0]
     return None
 
 

@@ -128,3 +128,53 @@ class TestCollegeWelds:
     def test_the_pros_keep_the_city_drop(self):
         cubs = identity.resolve_team("odds", "MLB", "Chicago Cubs")
         assert identity.resolve_team("prizepicks", "MLB", "Cubs", "CHC") == cubs
+
+
+class TestUncorroboratedFixtures:
+    """ParlayAPI's basketball_nba /events lists events that are not games
+    (2026-10-15: a four-minute grid of start times that slides between calls,
+    never a box score or a prop). With five beside the real Raptors game, "the
+    Knicks today" returned None and the night's closing lines went unrecorded.
+    Times sit hours apart, so neither the start nor the ESPN rule separates
+    them; only the real game is named by another source or linked by a board
+    row."""
+
+    def _alias(self, gid, source):
+        con = db.connect()
+        con.execute("INSERT INTO game_alias VALUES(?,?,?,?)",
+                    (source, gid + ":" + source, gid, time.time()))
+        con.commit()
+
+    def _rows(self):
+        _setup()
+        _game("phantom1", "cfb:bruins", "cfb:badgers", "2026-10-17T14:39:00Z")
+        _game("phantom2", "cfb:badgers", "cfb:bruins", "2026-10-17T15:15:00Z")
+        _game("real", "cfb:bruins", "cfb:badgers", "2026-10-17T23:30:00Z")
+        for g in ("phantom1", "phantom2", "real"):
+            self._alias(g, "parlayapi")
+
+    def test_another_source_naming_it_wins(self):
+        self._rows()
+        self._alias("real", "prizepicks")
+        assert identity.game_for_team("CFB", "cfb:bruins", "2026-10-17") == "real"
+
+    def test_a_board_row_linking_it_wins(self):
+        from shared import boardstore  # noqa: F401 -- registers board
+        self._rows()
+        con = db.connect()
+        con.execute("INSERT INTO board(projection_id, source, league, player, "
+                    "stat, line, game_id, updated) VALUES('pa:1', 'parlayapi', "
+                    "'CFB', 'x', 'Pass Yards', 200.5, 'real', 1.0)")
+        con.commit()
+        assert identity.game_for_team("CFB", "cfb:bruins", "2026-10-17") == "real"
+
+    def test_nothing_corroborated_still_refuses(self):
+        self._rows()
+        assert identity.game_for_team("CFB", "cfb:bruins", "2026-10-17") is None
+
+    def test_two_corroborated_rows_still_refuse(self):
+        """A real doubleheader: both games are named by the schedule."""
+        self._rows()
+        self._alias("real", "espn")
+        self._alias("phantom1", "espn")
+        assert identity.game_for_team("CFB", "cfb:bruins", "2026-10-17") is None

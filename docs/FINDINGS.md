@@ -324,6 +324,17 @@ Each is now guarded by a test, because each happened more than once.
   first with edge 11.0. Now excluded by name on both sides (one list, held
   equal by a test). Any live-app edge or `line_moves` analysis before that
   date is contaminated; filter the DFS books out.
+- **Two in five NBA team-days had no closing-line game until 2026-10-15.**
+  ParlayAPI's `basketball_nba` `/events` lists events that are not games (a
+  four-minute grid of start times that slides between calls; never a box
+  score or a prop), and each becomes a `games` row: 119 since 10-01. On a
+  real game day the team "played" several times, so `snapshot_lines`'
+  team-and-date lookup returned None. Replayed over 10-01 -> 10-15 on every
+  game with a box score: NBA team-days resolved 67 of 106 before and 106
+  after, once `game_for_team` prefers the one row another source names or a
+  board row links to; CFB 463 -> 496 of 524, WNBA 84 -> 92, NHL 328 -> 330,
+  MLB unchanged (its 4 doubleheaders still refuse) and no lookup that
+  resolved before resolves to a different game now.
 - **A quarter of CFB poller rows could not be graded until 2026-10-15.**
   The odds feed names a school several ways ("Wisconsin", "Oregon", "Miami
   Hurricanes") and each unmatched form became its own team, so one kickoff

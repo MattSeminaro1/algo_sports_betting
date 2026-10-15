@@ -94,7 +94,10 @@ MLB's StatsAPI (and nothing else may create an MLB game, because MLB
 fixtures in every other league, and ESPN for games already played -- ESPN
 states `homeAway` per competitor, which is what qualifies it to create rather
 than merely link. Everything else links (`identity.link_game`), which returns
-`None` instead of creating when it cannot tell two candidates apart.
+`None` instead of creating when it cannot tell two candidates apart. ParlayAPI's
+`/events` also lists NBA events that are not games (see SCHEMA.md); they make
+`games` rows too, and the team-and-date lookup `snapshot_lines` uses prefers
+the one row another source or a board row corroborates.
 
 ### Why `snapshot_lines` must run before first pitch
 

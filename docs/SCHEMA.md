@@ -119,6 +119,15 @@ already played — ESPN states `homeAway` per competitor, which is what qualifie
 it to create rather than merely link. See that module's own docstring, and
 `tests/test_sync_games_all_leagues.py`.
 
+**Not every ParlayAPI event is a game.** `basketball_nba` `/events` also lists
+events on a four-minute grid of start times (19:03Z, 19:07Z, 19:11Z ...) that
+slide hours later between calls, are absent from `/scores`, and never get a
+box score, an ESPN event or a prop: 119 such NBA `games` rows from 10-01 to
+10-15, alias `parlayapi` only. They are kept (nothing here deletes a
+fixture), and `identity.game_for_team` ranks below any row another source
+names or a board row links to. Off-grid minutes alone are not the signature:
+real NFL kickoffs sit at 17:01Z and FCS games at :01.
+
 The reason only a schedule may create a game is worth knowing: a PrizePicks row
 names the player's team and the opponent but **never says who is home**. "TB vs
 NYM" reads identically either way, so a game created from the board has 50/50
