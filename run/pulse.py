@@ -16,6 +16,12 @@ because shared.alertstate now suppresses repeats. Without that, five-minute
 checks would mean 288 high-priority pushes a day and you would stop reading
 them -- which is worse than not checking at all.
 
+ALSO THE BOARD POLLER, since 2026-10-15. run.poll_board is the board's only
+source while DataDome blocks the scrape, and the daily check_board waits 26
+hours. watchdog.check_poller raises `poller_stale` after 45 minutes without a
+finished poll, from the run log; it is in FEED_ISSUES so only this job raises
+and clears it.
+
 WHAT THIS DOES AND DOES NOT OWN, since 2026-09-15.
 
 The judgement about whether the FEED is healthy lives in Elixir now
@@ -45,36 +51,32 @@ def main() -> None:
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
 
-    finding = watchdog.check_live_feeds()
-    healthy = finding is None
-
-    print("feed: " + ("ok" if healthy else finding["title"]))
-
-    if healthy:
-        # Say it is over, once, if we had been complaining. Same contract as
-        # the watchdog's own resolution pass -- and deliberately scoped to the
-        # issues THIS job raises, so a fast run cannot clear a slow check's
-        # finding it never looked at.
-        if not args.dry_run:
-            for r in alertstate.take_resolved(present=set(),
-                                              only=watchdog.FEED_ISSUES):
-                if r["announce"]:
-                    notify.push(
-                        f"Resolved: {r['issue']}",
-                        f"Back to healthy after "
-                        f"{r['lasted_s'] / 60:.0f} min.",
-                        priority="low", tags="white_check_mark")
-                    print(f"  resolved: {r['issue']}")
-        return
-
-    send, why = alertstate.should_send(finding["issue"])
-    print(f"  [{why}]")
-    if send:
-        if alertstate.is_escalated(finding["issue"]):
-            finding = {**finding, "title": "STILL BROKEN: " + finding["title"]}
-        watchdog.alert(finding, args.dry_run)
+    # Every fast check, each owning its own issue in watchdog.FEED_ISSUES.
+    findings = [f for f in (watchdog.check_live_feeds(), watchdog.check_poller())
+                if f]
+    print("feed: " + ("ok" if not findings
+                      else "; ".join(f["title"] for f in findings)))
     if not args.dry_run:
-        alertstate.record_seen(finding["issue"], send)
+        for r in alertstate.take_resolved(present={f["issue"] for f in findings},
+                                          only=watchdog.FEED_ISSUES):
+            if r["announce"]:
+                notify.push(
+                    f"Resolved: {r['issue']}",
+                    f"Back to healthy after "
+                    f"{r['lasted_s'] / 60:.0f} min.",
+                    priority="low", tags="white_check_mark")
+                print(f"  resolved: {r['issue']}")
+    if not findings:
+        return
+    for finding in findings:
+        send, why = alertstate.should_send(finding["issue"])
+        print(f"  [{why}]")
+        if send:
+            if alertstate.is_escalated(finding["issue"]):
+                finding = {**finding, "title": "STILL BROKEN: " + finding["title"]}
+            watchdog.alert(finding, args.dry_run)
+        if not args.dry_run:
+            alertstate.record_seen(finding["issue"], send)
     raise SystemExit(1)
 
 

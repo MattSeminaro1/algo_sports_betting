@@ -121,7 +121,11 @@ defmodule BoardLiveWeb.DocsPanel do
         own absence -- if this app is down so is <code>/api/health</code>, and the ABSENCE of a reply is the signal.
         <code>run/pulse.py</code>
         looks for exactly that absence every five minutes, because noticing it
-        is the one thing this app structurally cannot do for itself.
+        is the one thing this app structurally cannot do for itself. Since
+        2026-10-15 it also watches the board poller this app now reads
+        (<code>poller_stale</code> after 45 minutes without a finished
+        <code>run/poll_board.py</code>), since the daily board check waits a
+        full 26 hours.
       </p>
       <p>
         <strong>The dead man's switch is pinged from HERE, not from Python,

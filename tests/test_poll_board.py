@@ -211,3 +211,43 @@ class TestFallbackBooks:
         from run import poll_board
         assert "run_all_parlay(fallback=True)" in inspect.getsource(poll_board)
         assert "fallback=True" not in inspect.getsource(daily)
+
+
+class TestPollerWatch:
+    """The poller is the board's only source; check_board waits 26h. pulse
+    owns `poller_stale` on a 45-minute limit, from the run log."""
+
+    def _run(self, ended, status="ok"):
+        from shared import runlog  # noqa: F401 -- registers the runs table
+        con = db.connect()
+        with db.write_lock:
+            con.execute("INSERT INTO runs(job, host, started_ts, ended_ts, "
+                        "duration_s, status) VALUES ('poll_board','h',?,?,1,?)",
+                        (ended - 1, ended, status))
+            con.commit()
+
+    def test_never_ran_is_not_a_finding(self):
+        from run import watchdog
+        assert watchdog.check_poller() is None
+
+    def test_a_recent_poll_is_quiet(self):
+        from run import watchdog
+        self._run(time.time() - 600)
+        assert watchdog.check_poller() is None
+
+    def test_silence_past_the_limit_is_raised(self):
+        from run import watchdog
+        self._run(time.time() - watchdog.POLLER_MAX_S - 60)
+        f = watchdog.check_poller()
+        assert f and f["issue"] == "poller_stale"
+
+    def test_failed_runs_do_not_count_as_alive(self):
+        from run import watchdog
+        self._run(time.time() - watchdog.POLLER_MAX_S - 60)
+        self._run(time.time() - 60, status="failed")
+        assert watchdog.check_poller()["issue"] == "poller_stale"
+
+    def test_pulse_owns_it(self):
+        from run import watchdog
+        assert "poller_stale" in watchdog.FEED_ISSUES
+        assert watchdog.check_poller not in watchdog.CHECKS

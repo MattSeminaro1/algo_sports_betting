@@ -34,7 +34,7 @@ this table and that list ever disagree, the list is right.
 
 | time | job | what it does |
 |---|---|---|
-| every 5 min | pulse | live-feed check, and the dead man's switch ping |
+| every 5 min | pulse | live-feed check, board-poller check (`poller_stale` after 45 min), and the dead man's switch ping |
 | every 10 min | **poll board** | PrizePicks board off ParlayAPI → `board.db` + `pp_line_history`, match → `matched_latest.jsonl` (fallback books price NHL and WNBA), → `closing_lines` |
 | hourly | sample metrics | the time series Grafana draws |
 | 03:00 | compact events | gzips finished tick partitions (14.5x) and aged `data/raw` board snapshots (27x) |

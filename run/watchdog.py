@@ -407,7 +407,42 @@ def check_closing_lines() -> dict | None:
 # board_latest.jsonl on a daily cadence; this path reads board.db through the
 # app. Two owners for one condition, on two cadences, from two sources, is a
 # flap waiting to happen -- the fast job raising what the slow job clears.
-FEED_ISSUES = {"live_feed_stalled"}
+FEED_ISSUES = {"live_feed_stalled", "poller_stale"}
+
+# THE POLLER IS THE BOARD NOW, and the board check above cannot see it stop.
+# run.poll_board refreshes board.db every 10 minutes (DataDome blocked the
+# scrape on 2026-10-13), but check_board's limit is BOARD_MAX_H = 26h -- sized
+# for a once-a-day scrape -- so a stalled poller would read as healthy for a
+# full day while the live app and its shortlist aged. Its own issue, owned by
+# run.pulse alone, from its own source (the run log), so it cannot flap
+# against board_stale.
+POLLER_MAX_S = 45 * 60      # four missed 10-minute polls plus a slow one
+
+
+def check_poller(now: float | None = None) -> dict | None:
+    """Has run.poll_board stopped finishing? None if it has never run."""
+    import time as _time
+    try:
+        from shared import db as _db
+        row = _db.connect().execute(
+            "SELECT MAX(ended_ts) FROM runs WHERE job = 'poll_board' "
+            "AND status = 'ok'").fetchone()
+    except Exception:  # noqa: BLE001 -- an unreadable run log is not a finding
+        return None
+    last = row[0] if row else None
+    if last is None:
+        return None
+    age = (now if now is not None else _time.time()) - float(last)
+    if age <= POLLER_MAX_S:
+        return None
+    return {"issue": "poller_stale", "action": "none",
+            "title": f"Board poller silent {age / 60:.0f} min",
+            "body": (f"run.poll_board last finished OK {age / 60:.0f} minutes "
+                     f"ago (expected every 10). It is the board's only source "
+                     f"while DataDome blocks the scrape, so the live app and "
+                     f"the 17:00 report are aging. Check Task Scheduler "
+                     f"'algo - poll board' and the runs table for its error; "
+                     f"it only runs while this user is logged in.")}
 
 # board_live's own health endpoint. Loopback, because that is where it binds.
 HEALTH_URL = "http://127.0.0.1:4000/api/health"

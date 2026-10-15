@@ -96,7 +96,8 @@ run/               <- the jobs. See docs/PIPELINE.md for the ORDER.
   backfill.py        replays data/raw so yesterday's props can still be
                      graded -- the live board is pruned before settlement
   watchdog.py        daily: notices when any of the above goes quiet
-  pulse.py           every 5 min: is the live feed actually producing?
+  pulse.py           every 5 min: is the live feed producing, and is the board
+                     poller still finishing (poller_stale after 45 min)?
   digest.py          the morning push: what the archive learned
   doctor.py          is this install capable of running at all?
   sample_metrics.py  hourly sampler feeding Grafana
@@ -167,7 +168,10 @@ Nothing here is started by hand. Two mechanisms, and the difference matters:
 2. The Windows service restarts a dead VM -- but cannot see one that is alive
    and producing nothing.
 3. `run/pulse.py` polls `/api/health` every 5 minutes and catches exactly
-   that -- but runs on this box, so it dies with it.
+   that -- but runs on this box, so it dies with it. Since 2026-10-15 it also
+   raises `poller_stale` when `run.poll_board` -- the board's only source while
+   DataDome blocks the scrape -- has not finished OK in 45 minutes; the daily
+   board check waits 26 hours, which was sized for a once-a-day scrape.
 4. `BoardLive.Health` pings an external dead man's switch every 60s, which
    alerts when the pings **stop**. The only signal that survives losing power.
 

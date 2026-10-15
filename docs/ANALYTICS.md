@@ -333,7 +333,7 @@ woken.
 
 | time | job | writes |
 |---|---|---|
-| every 5 min | pulse | the dead man's switch ping; alerts on a dead live feed |
+| every 5 min | pulse | the dead man's switch ping; alerts on a dead live feed or a board poller silent 45 min |
 | hourly | sample metrics | `metrics` — the series every Grafana panel reads |
 | hourly from 09:00 | paper auto | `paper_entries`, trigger `auto` — the simulated bettor |
 | 03:00 | compact events | gzips finished partitions **and aged `data/raw` snapshots (27x)** |
