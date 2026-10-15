@@ -21,7 +21,10 @@ A GAME IS LINKED, NEVER CREATED. `identity.link_game` matches ESPN's teams and
 kickoff against the fixtures run/sync_games.py already wrote, and returns None
 when it cannot. So a league whose names ESPN spells differently loses its
 grades for that game rather than growing a second id for a fixture that
-already exists -- the failure run/merge_teams.py had to repair by hand.
+already exists -- the failure run/merge_teams.py had to repair by hand. Where
+a fixture already exists twice, the result lands on one copy and
+`outcomestore.relink_by_player` (inside materialize_graded) moves board rows
+on the other copy across by player.
 
 ONLY FINAL GAMES. A box score read mid-game is a partial total, and `outcomes`
 has no way to record "so far" -- stored, it would grade a prop against a number

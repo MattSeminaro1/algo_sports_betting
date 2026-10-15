@@ -323,7 +323,16 @@ Each is now guarded by a test, because each happened more than once.
   the poller passes each row's start time and `game_for_team` first keeps the
   games row within `START_MATCH_S` (30 min) of it -- the same one
   settlement's nearest-kickoff match picks; a dry run on the live board
-  linked 492 of 1,970 unlinked poller rows (Oregon 228, Nebraska 146). **Worse, and only half fixed:** word-suffix team
+  linked 492 of 1,970 unlinked poller rows (Oregon 228, Nebraska 146); the
+  07:24 poll linked 494. **Linking is not grading, though:** the welds can
+  leave one real game as rows sharing no team id at all (Missouri at Ole Miss
+  is `tigers@miss` and `missouri_tigers@rebels`), and ESPN's box score lands
+  on one. So `materialize_graded` now first moves a row whose game has no
+  result for its player to the one same-league game within 30 minutes of its
+  start that does (`outcomestore.relink_by_player`) -- which also grades rows
+  that never linked (Baylor's abbreviation-only `cfb:bay` has no fixtures).
+  Not yet measured: 10-17 is the poller's first CFB Saturday, and on 10-10
+  only 45 of 166 CFB `games` rows got a box score. **Worse, and only half fixed:** word-suffix team
   matching, right for "Cubs" -> "Chicago Cubs", welded different schools in
   college. 45 CFB team ids held more than one school's abbreviation --
   `cfb:tigers` is Auburn, Clemson, LSU, Memphis and Missouri, `cfb:wildcats`

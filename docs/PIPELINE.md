@@ -44,6 +44,12 @@ before this job and 9,155 after. `install_tasks.ps1` carries the full table.
 morning -- the 2026-10-14 reboot skipped every daily task -- delays its grade
 instead of losing it.
 
+**Settlement can re-point a board row's game.** College identity leaves one
+kickoff with several `games` rows, and ESPN's box score lands on only one, so
+`materialize_graded` first runs `outcomestore.relink_by_player()`: a row whose
+game holds no result for its player moves to the single same-league game
+within 30 minutes of its start that does.
+
 The full registered set is twenty-four jobs, not seven -- `run/doctor.py`'s
 `EXPECTED_TASKS` is the list, and `tests/test_doctor.py` holds it equal to
 `install_tasks.ps1`'s `$Jobs`. The seven above are the ones whose ORDER is

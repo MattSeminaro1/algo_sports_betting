@@ -182,6 +182,58 @@ def best_source_clause(alias: str, game: str, player: str, stat: str) -> str:
             f"ORDER BY {source_rank_sql('_r')}, _r.source LIMIT 1)")
 
 
+# A BOARD ROW ON THE WRONG COPY OF ITS GAME. College team names weld schools
+# together and split one school into several ids (FINDINGS.md section 9), so
+# one real kickoff can hold two or three `games` rows that share no team id at
+# all -- Missouri at Ole Miss on 2026-10-17 was both `tigers@miss` and
+# `missouri_tigers@rebels`. Settlement writes ESPN's box score under whichever
+# row `identity.link_game` picks, the board row may hold the other, and the
+# exact game_id join below then grades nothing, silently.
+#
+# The PLAYER settles it where the teams cannot: one person does not play two
+# games that kick off within RELINK_WINDOW_S of each other. So a row whose own
+# game has no outcome for its player is moved to the one game in its league,
+# starting within the window of the row's own start time, that has an outcome
+# for that player and stat -- or left alone when there is none or more than
+# one. That also links rows that never found a game (an abbreviation-only team
+# id with no fixtures). Graded rows are never touched, and the lookahead
+# clause below still runs against the new game's kickoff.
+RELINK_WINDOW_S = 30 * 60
+RELINK_LOOKBACK_S = 8 * 86400
+
+_RELINK_CANDIDATES = """
+    FROM outcomes _o JOIN games _g ON _g.game_id = _o.game_id
+    WHERE _o.player_id = board.player_id AND _o.stat_key = board.stat_key
+      AND _g.league = board.league
+      AND abs(CAST(strftime('%s', _g.commence_time) AS REAL)
+              - CAST(strftime('%s', board.start_time) AS REAL)) <= {window}
+"""
+
+_RELINK_SQL = f"""
+UPDATE board SET game_id = (
+    SELECT DISTINCT _o.game_id {_RELINK_CANDIDATES.format(window=RELINK_WINDOW_S)})
+WHERE player_id IS NOT NULL AND start_time IS NOT NULL
+  AND updated >= ?
+  AND NOT EXISTS (SELECT 1 FROM outcomes _x
+                  WHERE _x.game_id = board.game_id
+                    AND _x.player_id = board.player_id)
+  AND projection_id NOT IN (SELECT projection_id FROM graded_legs)
+  AND (SELECT COUNT(DISTINCT _o.game_id)
+       {_RELINK_CANDIDATES.format(window=RELINK_WINDOW_S)}) = 1
+"""
+
+
+def relink_by_player(con=None) -> int:
+    """Move board rows onto the copy of their game that holds the result.
+
+    See _RELINK_SQL. Returns how many rows moved; materialize_graded runs it
+    first, inside its own write lock.
+    """
+    con = con or db.connect()
+    return con.execute(_RELINK_SQL,
+                       (time.time() - RELINK_LOOKBACK_S,)).rowcount
+
+
 # The live join, run while `board` still holds the rows. Same lookahead clause
 # as before -- a board row refreshed DURING a game was priced against an
 # outcome that had already happened.
@@ -281,6 +333,7 @@ def materialize_graded() -> int:
 
     con = db.connect()
     with db.write_lock:
+        moved = relink_by_player(con)
         n = con.execute(_MATERIALISE_SQL, (time.time(),)).rowcount
         # A corrected box score should reach the archive. The pre-game line and
         # the time we saw it are deliberately untouched -- those are what the
@@ -289,6 +342,9 @@ def materialize_graded() -> int:
         con.execute(_REFRESH_SQL)
         con.execute(_BACKFILL_SIDES_SQL)
         con.commit()
+    if moved:
+        print(f"  relinked {moved:,} board row(s) to the copy of their game "
+              f"holding the result")
     return n
 
 

@@ -272,6 +272,13 @@ A board line joined to its outcome. `over_hit` (0/1), `is_push`, plus the line,
 tier and value that produced it. **This is the table every hit rate comes
 from.** It is derived, so it can be rebuilt from `board` + `outcomes`.
 
+The join is on the exact `game_id`, so a board row on a duplicate copy of its
+game would grade nothing. Since 2026-10-15 `outcomestore.relink_by_player()`
+runs first: an ungraded row whose game has no outcome for its player moves to
+the one game in its league starting within 30 minutes of the row's
+`start_time` that has an outcome for that player and stat (none or several:
+left alone). That `board.game_id` can therefore change at settlement.
+
 `is_push` matters: a pushed leg produced no decision — it voids and re-prices
 the entry a size down — so it must be excluded from BOTH sides of any rate, not
 just the numerator. Every view here already does that.
