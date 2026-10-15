@@ -177,14 +177,16 @@ def run_sql(query: str) -> str:
       v_stat_edge     is any stat not a coin flip? n counts GAMES, not legs
       v_calibration   book probability vs what happened
       v_job_health    per job over 14d: runs, failures, orphans
+      v_pp_line_moves PrizePicks line moves; flip=1 = half of an A->B->A
+                      pair (702 of the first 1,483). Analyse flip = 0.
       v_coverage_by_date, v_stream_health, v_runs, v_players, v_games
 
     NEW SINCE 2026-10-14, and the open questions are here:
       pp_line_history  every PrizePicks line opened / moved / pulled / returned, every
                        10 min (run.poll_board). One projection_id = one
                        standard line's whole life. The feed rotates 15-25% of
-                       lines a minute, so a move that reverses within ~10
-                       minutes is suspect, and pull/open rows before
+                       lines a minute, and half of all moves flip straight
+                       back (read v_pp_line_moves, flip = 0); pull/open rows before
                        pplinestore.RELIABLE_FROM_TS are mostly fake. Even
                        after it, most pulls are the feed: event 'return' is a
                        pulled line seen again -- drop pulled+return pairs at

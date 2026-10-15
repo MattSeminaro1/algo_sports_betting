@@ -300,7 +300,12 @@ Each is now guarded by a test, because each happened more than once.
   line that already equalled it. Too thin and too indirect to read. Since
   2026-10-15 06:00 each poll stamps the history rows it writes with its own
   match (`pp_line_history.book_line`, `book_p_over`), about half of them
-  priced; SCHEMA.md has the query. Give it a few slates.
+  priced; SCHEMA.md has the query. Give it a few slates -- and read it
+  through `v_pp_line_moves` with `flip = 0`: in the first 17h, 702 of 1,483
+  standard moves were one half of an A -> B -> A pair (19.5 / 19.0 thirteen
+  times in six hours on one line), each with a fresh feed timestamp, so
+  counted raw they would double the evidence and point nowhere. 781 moves
+  remain, 92 with a book price.
 - **The live app priced PrizePicks against other pick'em apps until
   2026-10-15.** ParlayAPI's REST rows flag DFS books (`is_dfs_flat_payout`,
   true on every underdog and sleeper row) and the Python matcher drops them;

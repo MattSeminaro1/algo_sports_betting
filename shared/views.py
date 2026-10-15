@@ -34,7 +34,8 @@ or hand them to Python.
 from __future__ import annotations
 
 from shared import (boardstore, db, identity, linestore,  # noqa: F401
-                    metrics, movestore, outcomestore, quotestore, runlog)
+                    metrics, movestore, outcomestore, pplinestore, quotestore,
+                    runlog)
 
 # Imported above purely for their side effect: each module registers its
 # tables, and a view over a table that does not exist yet fails to create.
@@ -480,6 +481,34 @@ SELECT * FROM (
            ) AS rn
     FROM v_edge v
 ) WHERE rn = 1;
+
+-- Every PrizePicks line MOVE, with the ones that undo each other flagged.
+-- Measured 2026-10-15 over the first 17h of pp_line_history: 1,483 standard
+-- moves, and 450 of 646 consecutive move pairs on one projection went straight
+-- back to the line before -- Jayden Daniels' pass completions alternated
+-- 19.5 / 19.0 thirteen times in six hours, 20-40 minutes apart, every row with
+-- a fresh feed `last_update` (so not a stale batch, which the poller already
+-- drops). Whatever the cause, an A -> B -> A pair is not two pieces of evidence
+-- about where PrizePicks is going. `flip` = 1 on a move that returns to the
+-- line before the previous move, or that the next move returns from; a
+-- question about line movement should read `flip = 0`.
+DROP VIEW IF EXISTS v_pp_line_moves;
+CREATE VIEW v_pp_line_moves AS
+SELECT hist_id, projection_id, source, league, player, stat_key, tier,
+       prev_line, line, line - prev_line AS step, start_time, observed_ts,
+       (CAST(strftime('%s', start_time) AS REAL) - observed_ts) / 3600.0
+           AS hours_to_start,
+       book_line, book_p_over,
+       CASE WHEN abs(line - _before) < 1e-6 OR abs(_next - prev_line) < 1e-6
+            THEN 1 ELSE 0 END AS flip
+FROM (
+    SELECT h.*,
+           LAG(h.prev_line) OVER w AS _before,
+           LEAD(h.line) OVER w AS _next
+    FROM pp_line_history h
+    WHERE h.event = 'move'
+    WINDOW w AS (PARTITION BY h.projection_id ORDER BY h.observed_ts, h.hist_id)
+);
 """
 
 def _sql_str(s: str) -> str:
@@ -555,4 +584,6 @@ VIEWS = {
                        "closes, refused, resyncs, useful%",
     "v_board_vs_books": "board lines beside REAL book quotes, live -- one row "
                         "per (board line x book); NULL book = no live coverage yet",
+    "v_pp_line_moves": "PrizePicks line moves; flip=1 marks an A->B->A pair "
+                       "(most of them) -- analyse flip=0",
 }

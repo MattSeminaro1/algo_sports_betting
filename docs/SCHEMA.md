@@ -200,6 +200,16 @@ or open analysis; `move` rows from that period are fine.
 `pulled` followed by a `return` at the same line before reading anything
 into pulls.
 
+**Half the moves are a line flipping back.** First 17h (to 2026-10-15
+11:00): 1,483 standard moves, and 702 of them -- on 242 projections -- are
+one half of an A -> B -> A pair; Jayden Daniels' pass completions alternated
+19.5 / 19.0 thirteen times in six hours, 20-40 minutes apart. Every such row
+carried a fresh feed `last_update`, so it is not a stale batch (the poller's
+straggler filter has never fired: the feed's rows are under a minute old),
+and the alternate line matched a goblin/demon rung on only 63 of the 242.
+The cause is not identifiable from the feed. `v_pp_line_moves.flip` marks
+them; 781 moves remain, 92 with a book price.
+
 **`book_line` / `book_p_over`** (since 2026-10-15 06:00): where the books
 stood at the poll that wrote the row -- the consensus line, and P(over) AT
 `line` (the devigged price on an exact line, the line-shift estimate
@@ -217,15 +227,15 @@ SELECT h.league, COUNT(*) AS moves,
             WHERE p.projection_id = h.projection_id AND p.observed_ts < h.observed_ts
               AND p.book_p_over IS NOT NULL
             ORDER BY p.observed_ts DESC LIMIT 1)) AS before_gap
-FROM pp_line_history h
-WHERE h.event = 'move' AND h.tier = 'standard' AND h.book_p_over IS NOT NULL
+FROM v_pp_line_moves h
+WHERE h.flip = 0 AND h.tier = 'standard' AND h.book_p_over IS NOT NULL
 GROUP BY h.league;
 ```
 
 ```sql
 -- the standard lines that moved most before their games
 SELECT player, stat_key, COUNT(*) AS moves, MIN(prev_line), MAX(line)
-FROM pp_line_history WHERE event = 'move' AND tier = 'standard'
+FROM v_pp_line_moves WHERE flip = 0 AND tier = 'standard'
 GROUP BY projection_id ORDER BY moves DESC LIMIT 20;
 ```
 
@@ -301,7 +311,7 @@ just the numerator. Every view here already does that.
 
 ## The views — start here
 
-Fourteen views already encode the correct joins, the push exclusions and the
+Fifteen views already encode the correct joins, the push exclusions and the
 tier splits. Prefer them to raw tables; each one exists because a naive query
 over the same data gave a subtly wrong answer.
 
@@ -318,6 +328,7 @@ over the same data gave a subtly wrong answer.
 | **`v_edge`** | **Every line, its price, its movement, and the result.** Start here for the timing/edge question — see its own section below |
 | `v_edge_latest` | One row per series per book, the last state before the game. Use this one for hit rates |
 | `v_board_vs_books` | ⚠ **Returns nothing.** Its `quotes` side was emptied 2026-09-19 (see above). `v_edge` is what it was reaching for |
+| `v_pp_line_moves` | Every `pp_line_history` move with `step`, `hours_to_start` and `flip` -- 1 on a move that an adjacent move undoes (A -> B -> A). **Read `flip = 0` for any line-movement question**; see `pp_line_history` below |
 
 ### Coverage and health
 
