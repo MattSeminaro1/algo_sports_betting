@@ -710,7 +710,8 @@ def stats(tier: str = "standard") -> dict:
 # completion compete for touches, and come out slightly negative.
 #
 # MEASURED, NOT PRICED. Nothing in the entry builder reads this yet; changing
-# what the 17:00 report recommends is a person's decision.
+# what the 17:00 report recommends is a person's decision. What would inform
+# it is the forward record below (football_forward, `--football --forward`).
 
 FOOTBALL_LEAGUES = ("NFL", "CFB")
 FOOTBALL_ROLES = {
@@ -722,6 +723,26 @@ FOOTBALL_ROLES = {
 }
 STACK_MIN_GAMES = 30
 
+# THE FORWARD RECORD (FINDINGS §9). The role lifts above were measured at
+# 2026-10-15 00:42 (commit d773cd9) on every football leg graded by then --
+# NFL through game_date 2026-10-12, CFB through 2026-10-13. A game dated after
+# FORWARD_AFTER was not in that measurement, so its pairs are an out-of-sample
+# test of it. Keyed by game_date rather than graded_ts because a rebuild of
+# graded_legs re-stamps graded_ts and would leak in-sample games forward.
+# (NFL 2026-10-13 was graded after the measurement but sits on the cutoff, so
+# it counts as neither -- one game given up for a single, simple boundary.)
+FORWARD_AFTER = "2026-10-13"
+# What the forward record is tested AGAINST: the 2026-10-15 in-sample lifts,
+# frozen here because re-running football_stacks() later folds forward games
+# into the in-sample number and the comparison quietly stops being one.
+MEASURED_2026_10_15 = {
+    ("NFL", ("qb", "receiving")): (1.127, 1.148),
+    ("CFB", ("qb", "receiving")): (1.153, 1.170),
+    ("NFL", ("qb", "rushing")): (0.929, 0.935),
+    ("CFB", ("qb", "rushing")): (0.930, 0.941),
+    ("NFL", ("receiving", "rushing")): (0.970, 0.971),
+}
+
 
 def football_role(stat: str | None) -> str | None:
     s = (stat or "").strip().lower()
@@ -732,13 +753,18 @@ def football_role(stat: str | None) -> str | None:
 
 
 def football_stacks(league: str, tier: str = "standard",
-                    min_games: int = STACK_MIN_GAMES) -> list[dict]:
+                    min_games: int = STACK_MIN_GAMES,
+                    after: str | None = None) -> list[dict]:
     """Same-team lift by role pair (qb x receiving, receiving x rushing, ...).
 
     Both directions, because a stack is bet as two overs OR two unders and the
     two lifts are separate measurements. Split by game date into halves; a
     row `replicates` only when both halves sit on the same side of 1 by more
     than FLAT. Samples are counted in GAMES, the unit legs share an outcome in.
+
+    `after` keeps only games dated after it (see FORWARD_AFTER). A sample on
+    a single date has no halves: its row carries halves of None and
+    replicates False rather than being dropped.
     """
     con = db.connect()
     rows = con.execute(
@@ -750,8 +776,9 @@ def football_stacks(league: str, tier: str = "standard",
              AND a.tier = ? AND b.tier = ?
              AND a.is_push = 0 AND b.is_push = 0
              AND a.player_id IS NOT NULL AND a.player_id != b.player_id
-             AND a.team IS NOT NULL AND a.team = b.team""",
-        (league, league, tier, tier)).fetchall()
+             AND a.team IS NOT NULL AND a.team = b.team
+             AND (? IS NULL OR a.game_date > ?)""",
+        (league, league, tier, tier, after, after)).fetchall()
     by: dict[tuple, list] = {}
     for gid, gdate, sa, sb, ha, hb in rows:
         ra, rb = football_role(sa), football_role(sb)
@@ -778,10 +805,11 @@ def football_stacks(league: str, tier: str = "standard",
         mid = dates[len(dates) // 2]
         h1 = [x for x in xs if x[1] < mid]
         h2 = [x for x in xs if x[1] >= mid]
-        if not h1 or not h2:
-            continue
         lo, lu = lifts(xs)
-        (o1, u1), (o2, u2) = lifts(h1), lifts(h2)
+        if h1 and h2:
+            (o1, u1), (o2, u2) = lifts(h1), lifts(h2)
+        else:
+            o1 = u1 = o2 = u2 = None
 
         def same_side(a, b):
             return (a is not None and b is not None
@@ -809,7 +837,43 @@ def _print_football_stacks() -> None:
     print("\n* = both halves on the same side of 1 by more than FLAT")
 
 
+def football_forward(tier: str = "standard") -> list[dict]:
+    """Role-pair lifts on games after FORWARD_AFTER, beside the frozen
+    in-sample lifts they test. Every pair with a measured prior is listed,
+    including those with no forward games yet, so a thin record shows as thin
+    rather than as absent."""
+    out = []
+    for lg in FOOTBALL_LEAGUES:
+        got = {r["pair"]: r for r in football_stacks(lg, tier, min_games=1,
+                                                     after=FORWARD_AFTER)}
+        for (league, pair), (mo, mu) in MEASURED_2026_10_15.items():
+            if league != lg:
+                continue
+            r = got.get(pair, {})
+            out.append({"league": lg, "pair": pair,
+                        "games": r.get("games", 0), "pairs": r.get("pairs", 0),
+                        "lift_over": r.get("lift_over"),
+                        "lift_under": r.get("lift_under"),
+                        "measured_over": mo, "measured_under": mu})
+    return out
+
+
+def _print_football_forward() -> None:
+    fmt = lambda v: "   -" if v is None else f"{v:.3f}"
+    print(f"Football stacks, FORWARD record: standard, same team, games after "
+          f"{FORWARD_AFTER}\n(beside the in-sample lift measured 2026-10-15; "
+          f"count GAMES, not pairs)\n")
+    print(f"  {'league':6} {'role pair':22} {'games':>5} {'pairs':>6}   "
+          f"over fwd / measured   under fwd / measured")
+    for r in football_forward():
+        print(f"  {r['league']:6} {' x '.join(r['pair']):22} {r['games']:5} "
+              f"{r['pairs']:6}   {fmt(r['lift_over'])} / {r['measured_over']:.3f}"
+              f"          {fmt(r['lift_under'])} / {r['measured_under']:.3f}")
+
+
 if __name__ == "__main__":
     import sys as _sys
-    if "--football" in _sys.argv:
+    if "--football" in _sys.argv and "--forward" in _sys.argv:
+        _print_football_forward()
+    elif "--football" in _sys.argv:
         _print_football_stacks()

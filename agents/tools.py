@@ -201,7 +201,8 @@ def run_sql(query: str) -> str:
                        wager_sides always NULL).
       football stacks  `python -m shared.correlations --football`: QB x own
                        receiver lifts ~1.15 (replicates), QB x own RB ~0.93.
-                       Measured on graded_legs, not priced yet.
+                       Measured on graded_legs, not priced yet. Add --forward
+                       for the out-of-sample record (games after 2026-10-13).
 
     Joining `board` to `outcomes` by hand skips the lookahead guard and will
     include lines read after first pitch, inflating every rate you compute.

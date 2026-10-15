@@ -258,7 +258,14 @@ Each is now guarded by a test, because each happened more than once.
 - **Price football stacks by role, not by the pooled same-team lift** -- see
   §4's football table. The next step is the forward record: grade QB ×
   receiver pairs on the poller's boards for a few weeks before anything
-  recommends them.
+  recommends them. Since 2026-10-15 that record has a command:
+  `python -m shared.correlations --football --forward` lists each role pair's
+  lift on games dated after 2026-10-13 (`FORWARD_AFTER`, the last date the §4
+  table saw) beside §4's numbers, frozen in `MEASURED_2026_10_15` so a later
+  re-run cannot fold forward games into the prior. First read, 2026-10-15
+  13:30: no NFL games yet, CFB 3 games -- nothing to read. Meanwhile the live
+  app still gives a QB × RB pair the pooled same-team lift (1.189) though it
+  measures 0.93; that is a pricing decision, left to a person.
 - **Line-shifted legs: measured, not yet trusted.** `batch_pickem/line_shift.py
   :: backtest()`, 2026-10-14, after the NHL fix below: 2,755 mismatched
   closing lines over 118 games (all tiers). Brier 0.195 against 0.267 for the

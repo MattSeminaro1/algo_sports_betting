@@ -361,7 +361,9 @@ multipliers on fairly-priced lines.
 **Football stacks, by role** (`python -m shared.correlations --football`,
 FINDINGS §4): a QB with his own receiver lifts 1.12–1.17 in NFL and CFB, both
 directions, replicating across halves; a QB with his own running back is
-*below* independence (~0.93). Measured, not yet priced into any entry.
+*below* independence (~0.93). Measured, not yet priced into any entry; the
+out-of-sample record on later games is `python -m shared.correlations
+--football --forward`.
 
 ## Daily job
 
