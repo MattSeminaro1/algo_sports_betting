@@ -37,6 +37,13 @@ That is what this pipeline is.
 are already gone. Measured 2026-09-26, the 09-23 slate held 1,170 graded legs
 before this job and 9,155 after. `install_tasks.ps1` carries the full table.
 
+**Backfill cannot rebuild a poller row**, because it replays only scraped
+`pp_board_*` snapshots. So since 2026-10-15 `boardstore.prune()` spares a
+`parlayapi` row that is `removed`, linked to a game and not yet in
+`graded_legs` for up to 7 days (`UNGRADED_KEEP_S`): a missed settlement
+morning -- the 2026-10-14 reboot skipped every daily task -- delays its grade
+instead of losing it.
+
 The full registered set is twenty-four jobs, not seven -- `run/doctor.py`'s
 `EXPECTED_TASKS` is the list, and `tests/test_doctor.py` holds it equal to
 `install_tasks.ps1`'s `$Jobs`. The seven above are the ones whose ORDER is

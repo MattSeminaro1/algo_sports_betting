@@ -85,6 +85,8 @@ db.register(_SCHEMA)
 #
 # It is also fully rebuildable -- `run.backfill` re-derives it from data/raw,
 # which is why those payloads are the most protected thing in the backup.
+# EXCEPT poller rows (source 'parlayapi'): backfill replays scraped snapshots
+# only, so boardstore.prune keeps those, ungraded, up to 7 days instead.
 # ---------------------------------------------------------------------------
 
 _GRADED_SCHEMA = """

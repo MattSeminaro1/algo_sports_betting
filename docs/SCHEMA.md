@@ -146,7 +146,10 @@ fixture being linkable here.
 ### `board` — the menu (~71,000 rows)
 
 Every PrizePicks line seen. **This is an archive, not a current snapshot:**
-rows are kept for 36 hours, so last night's games sit beside tonight's.
+rows are kept for 36 hours, so last night's games sit beside tonight's --
+except a `parlayapi` row that is `removed`, linked to a game and not yet
+graded, kept up to 7 days (`boardstore.UNGRADED_KEEP_S`), because nothing can
+replay it if settlement misses a morning.
 
 Key columns:
 

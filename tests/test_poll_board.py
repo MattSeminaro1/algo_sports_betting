@@ -370,3 +370,62 @@ class TestBookContext:
         out = parlay_board.store([r], SPORTS)
         assert pplinestore.annotate(out["history_ts"] + 1, [self._m()]) == 0
         assert tuple(self._cols(r["projection_id"])) == (None, None)
+
+
+class TestPruneKeepsUngradedPollerRows:
+    """A parlayapi row cannot be replayed from data/raw like a scraped one,
+    so prune spares it until graded (up to boardstore.UNGRADED_KEEP_S)."""
+
+    def _aged(self, pid, age_s, status="removed", game="g1"):
+        con = db.connect()
+        with db.write_lock:
+            con.execute("UPDATE board SET updated = ?, status = ?, game_id = ? "
+                        "WHERE projection_id = ?",
+                        (time.time() - age_s, status, game, pid))
+            con.commit()
+
+    def _left(self, pid):
+        return db.connect().execute(
+            "SELECT COUNT(*) FROM board WHERE projection_id = ?",
+            (pid,)).fetchone()[0]
+
+    def test_an_ungraded_removed_row_survives_two_days(self):
+        from shared import boardstore
+        r = _row()
+        parlay_board.store([r], SPORTS)
+        self._aged(r["projection_id"], 48 * 3600)
+        boardstore.prune()
+        assert self._left(r["projection_id"]) == 1
+
+    def test_a_week_is_the_limit(self):
+        from shared import boardstore
+        r = _row()
+        parlay_board.store([r], SPORTS)
+        self._aged(r["projection_id"], boardstore.UNGRADED_KEEP_S + 60)
+        boardstore.prune()
+        assert self._left(r["projection_id"]) == 0
+
+    def test_a_graded_row_goes_on_schedule(self):
+        from shared import boardstore
+        r = _row()
+        parlay_board.store([r], SPORTS)
+        self._aged(r["projection_id"], 48 * 3600)
+        con = db.connect()
+        with db.write_lock:
+            con.execute("INSERT INTO graded_legs(projection_id, game_id, "
+                        "player_id, stat_key, line, value, over_hit, is_push, "
+                        "board_seen_ts, graded_ts) VALUES (?,'g1','p','s',1,2,1,0,1,1)",
+                        (r["projection_id"],))
+            con.commit()
+        boardstore.prune()
+        assert self._left(r["projection_id"]) == 0
+
+    def test_live_or_unlinked_rows_are_not_spared(self):
+        from shared import boardstore
+        a, b = _row(), _row(player="Bo Melton")
+        parlay_board.store([a, b], SPORTS)
+        self._aged(a["projection_id"], 48 * 3600, status="pre_game")
+        self._aged(b["projection_id"], 48 * 3600, game=None)
+        boardstore.prune()
+        assert self._left(a["projection_id"]) == 0
+        assert self._left(b["projection_id"]) == 0

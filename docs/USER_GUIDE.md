@@ -58,7 +58,8 @@ so it is not in `EXPECTED_TASKS` and `doctor` does not check it.
 
 `backfill graded` looks like a recovery tool and is not one: the live `board`
 table is pruned past ~36h, so without it the archive records a few hundred legs
-a day instead of several thousand.
+a day instead of several thousand. (Poller rows are the exception: backfill
+cannot replay them, so the prune keeps them up to 7 days until graded.)
 
 The order matters and is not stylistic — see `PIPELINE.md`.
 

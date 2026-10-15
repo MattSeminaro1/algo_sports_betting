@@ -412,13 +412,32 @@ def prune(max_age_s: float = 36 * 3600) -> int:
     Projections disappear from the board when a game finishes, and without this
     the table would accumulate every projection ever seen. 36h keeps a full
     slate plus the next day's early postings.
+
+    EXCEPT A POLLER ROW NOT YET GRADED, kept up to UNGRADED_KEEP_S. A
+    scraped row deleted early comes back from `run.backfill`, which replays
+    data/raw; a 'parlayapi' row has nothing to replay it from. Such a row
+    stops being refreshed at kickoff, and settlement runs the next morning --
+    so on 2026-10-14, when a reboot skipped every daily task, one more missed
+    morning would have pruned a slate before it was graded. Spared only once
+    status is 'removed', which no live reader shows (BoardLive.Board and
+    parlay_board.live_rows both skip it), and only while linked to a game.
     """
+    now = time.time()
     con = _connect()
+    graded = con.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                         "AND name = 'graded_legs'").fetchone()
+    spare = ("" if not graded else
+             " AND NOT (source = 'parlayapi' AND status = 'removed' "
+             "AND game_id IS NOT NULL AND updated >= ? AND projection_id "
+             "NOT IN (SELECT projection_id FROM graded_legs))")
+    args = (now - max_age_s,) + ((now - UNGRADED_KEEP_S,) if graded else ())
     with _write_lock:
-        cur = con.execute("DELETE FROM board WHERE updated < ?",
-                          (time.time() - max_age_s,))
+        cur = con.execute("DELETE FROM board WHERE updated < ?" + spare, args)
         con.commit()
     return cur.rowcount
+
+
+UNGRADED_KEEP_S = 7 * 86400
 
 
 if __name__ == "__main__":
