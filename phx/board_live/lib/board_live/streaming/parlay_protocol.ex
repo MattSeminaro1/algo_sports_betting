@@ -123,6 +123,21 @@ defmodule BoardLive.ParlayProtocol do
   # real "price" rather than a one-sided number. player_* is a proxy for
   # "player prop, not a game line" (h2h/totals/spreads carry player: null or
   # "Total"/"Moneyline").
+  # DFS PICK'EM APPS ARE NOT BOOKS, AND THE SOCKET DOES NOT SAY WHICH ARE.
+  #
+  # The REST feed flags them -- `is_dfs_flat_payout: true` on every underdog
+  # and sleeper row (checked 2026-10-15, 123 and 108 NFL rows), false on novig
+  # and fliff -- and shared/feeds/parlayapi.py's _usable drops them as
+  # circular: pricing PrizePicks against Underdog is pricing pick'em against
+  # pick'em. The WEBSOCKET row carries no such field at all, so the check
+  # below was `nil != true` for every DFS row and let them through. Measured
+  # in line_moves: underdog + sleeper were 13-58% of all book observations per
+  # day (Oct 6-14), and the "corrupt underdog 0.5 strikeouts" leg in the Docs
+  # tab's consensus section was this. Excluded by name as well as by flag;
+  # the list is the same one parlayapi.DFS_BOOKS holds.
+  @dfs_books MapSet.new(~w(prizepicks underdog sleeper pick6 betr dabble))
+  def dfs_books, do: @dfs_books
+
   def real_two_sided_player_prop?(%{"payload" => payload}) when is_map(payload) do
     is_binary(payload["player"]) and
       is_binary(payload["market"]) and
@@ -130,7 +145,8 @@ defmodule BoardLive.ParlayProtocol do
       is_number(payload["line"]) and
       is_integer(payload["over_american"]) and
       is_integer(payload["under_american"]) and
-      payload["is_dfs_flat_payout"] != true
+      payload["is_dfs_flat_payout"] != true and
+      not MapSet.member?(@dfs_books, String.downcase(to_string(payload["book"])))
   end
 
   def real_two_sided_player_prop?(_), do: false

@@ -1146,6 +1146,16 @@ defmodule BoardLiveWeb.DocsPanel do
         recommended UNDER while four honest books said OVER.
       </p>
       <p>
+        <strong>And underdog was never a book at all.</strong> Underdog and
+        Sleeper are pick'em apps like PrizePicks. ParlayAPI's REST rows flag
+        them <code>is_dfs_flat_payout</code> and batch_pickem drops them as
+        circular, but the websocket rows carry no such flag, so this app
+        admitted them as sportsbooks -- 13-58% of all line_moves observations
+        a day until 2026-10-15. <code>BoardLive.ParlayProtocol</code> now
+        rejects them by name (the same list as Python's
+        <code>parlayapi.DFS_BOOKS</code>, held equal by a test).
+      </p>
+      <p>
         <code>BoardLive.Consensus</code> collapses a prop's books first:
         newest quote per book, anything over 30 minutes old dropped, outliers
         more than a point off the median rejected once three books have an

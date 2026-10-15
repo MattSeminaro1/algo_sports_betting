@@ -444,6 +444,13 @@ identical observations. Replaying the whole archive: **9,063,514 observations
 loses nothing — 300 identical rows say exactly what one row plus the next
 row's timestamp says, which is what `held_minutes` computes.
 
+**`book` includes DFS pick'em apps on rows written before 2026-10-15** --
+`underdog` and `sleeper` were 13-58% of all observations per day. The
+websocket rows carry no `is_dfs_flat_payout` flag, so BoardLive admitted them
+as if they were sportsbooks; `BoardLive.ParlayProtocol` now excludes them by
+name. For any book-consensus analysis, add
+`book NOT IN ('prizepicks','underdog','sleeper','pick6','betr','dabble')`.
+
 Written by `BoardLive.MoveRecorder` (Elixir) at match time, INSERT-only. The
 JSONL archive stays the complete record; this is a smaller index into the same
 facts and can be rebuilt from it:

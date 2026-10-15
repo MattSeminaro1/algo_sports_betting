@@ -258,6 +258,15 @@ Each is now guarded by a test, because each happened more than once.
   2026-10-15 02:00 CDT (`pplinestore.RELIABLE_FROM_TS`) are unreliable for that
   reason. Any analysis of `pp_line_history` should treat a move that
   reverses within ~10 minutes as suspect.
+- **The live app priced PrizePicks against other pick'em apps until
+  2026-10-15.** ParlayAPI's REST rows flag DFS books (`is_dfs_flat_payout`,
+  true on every underdog and sleeper row) and the Python matcher drops them;
+  the websocket rows carry no flag at all, so BoardLive's consensus took
+  Underdog and Sleeper as sportsbooks -- 13-58% of `line_moves` observations a
+  day, and the cause of the "underdog 0.5 strikeouts" leg that once ranked
+  first with edge 11.0. Now excluded by name on both sides (one list, held
+  equal by a test). Any live-app edge or `line_moves` analysis before that
+  date is contaminated; filter the DFS books out.
 - **NHL shots on goal were all 0.0 until 2026-10-14** -- `shared/feeds/espn.py`
   read ESPN's `SOG` column, which is empty; `S` is the real one (it sums to
   each team's `shotsTotal`). Fixed and re-settled for 2026-09-18 -> 10-13:

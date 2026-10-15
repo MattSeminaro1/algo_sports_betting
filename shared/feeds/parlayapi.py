@@ -463,10 +463,21 @@ def normalize_market(market_key: str, line: float | None) -> str | None:
     return None
 
 
+# DFS pick'em apps, by name -- the backstop for the flag below. REST rows carry
+# `is_dfs_flat_payout` (true on every underdog and sleeper row, checked
+# 2026-10-15); the WEBSOCKET rows carry no such field, which is how
+# BoardLive's consensus came to include them (13-58% of line_moves per day).
+# BoardLive.ParlayProtocol holds the same list; keep the two equal.
+DFS_BOOKS = frozenset({"prizepicks", "underdog", "sleeper", "pick6", "betr",
+                       "dabble"})
+
+
 def _usable(row: dict) -> bool:
     """Rows that can contribute a fair probability to the consensus."""
     if row.get("is_dfs_flat_payout"):
         return False  # PrizePicks/Underdog/Sleeper: circular, not a reference
+    if str(row.get("bookmaker") or "").lower() in DFS_BOOKS:
+        return False  # same, when a row arrives without the flag
     player = row.get("player") or ""
     if not player or any(m in player for m in _JUNK_NAME_MARKERS):
         return False

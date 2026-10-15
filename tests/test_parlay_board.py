@@ -190,3 +190,20 @@ class TestTeams:
         assert parlay_board._base_league("NFL1Q") == "NFL"
         assert parlay_board._base_league("NHL1P") == "NHL"
         assert parlay_board._base_league("CS2") == "CS2"
+
+
+class TestDfsBooksAreNotReferences:
+    def test_a_dfs_row_without_the_flag_is_dropped(self):
+        from shared.feeds.parlayapi import _usable
+        row = {"bookmaker": "underdog", "player": "Evan Bouchard", "line": 1.5}
+        assert not _usable(row)
+        assert _usable({**row, "bookmaker": "novig"})
+
+    def test_python_and_elixir_hold_the_same_list(self):
+        import re
+        from pathlib import Path
+        from shared.feeds.parlayapi import DFS_BOOKS
+        ex = (Path(__file__).resolve().parent.parent / "phx" / "board_live" / "lib"
+              / "board_live" / "streaming" / "parlay_protocol.ex").read_text(encoding="utf-8")
+        m = re.search(r"@dfs_books MapSet\.new\(~w\(([^)]*)\)\)", ex)
+        assert m and set(m.group(1).split()) == set(DFS_BOOKS)

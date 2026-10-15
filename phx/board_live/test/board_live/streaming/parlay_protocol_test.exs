@@ -108,6 +108,46 @@ defmodule BoardLive.ParlayProtocolTest do
       assert quote_.over_american == -115
     end
 
+    test "a DFS app is rejected by NAME, because the socket row carries no flag" do
+      # The websocket's underdog rows have real prices and no is_dfs_flat_payout
+      # key at all (sampled 2026-10-14) -- the shape that slipped through.
+      for book <- ~w(underdog sleeper prizepicks Underdog) do
+        env =
+          PP.to_envelope_payload(
+            %{
+              "player" => "Evan Bouchard",
+              "market_key" => "player_points",
+              "bookmaker" => book,
+              "line" => 1.5,
+              "over_price" => -114,
+              "under_price" => -108
+            },
+            "icehockey_nhl"
+          )
+
+        refute PP.real_two_sided_player_prop?(env), "#{book} was accepted as a book"
+      end
+    end
+
+    test "real books without a flag are still accepted" do
+      for book <- ~w(novig fliff draftkings pinnacle) do
+        env =
+          PP.to_envelope_payload(
+            %{
+              "player" => "Evan Bouchard",
+              "market_key" => "player_points",
+              "bookmaker" => book,
+              "line" => 1.5,
+              "over_price" => -114,
+              "under_price" => -108
+            },
+            "icehockey_nhl"
+          )
+
+        assert PP.real_two_sided_player_prop?(env), "#{book} was rejected"
+      end
+    end
+
     test "a one-sided or DFS-flagged row is correctly rejected downstream" do
       one_sided =
         PP.to_envelope_payload(

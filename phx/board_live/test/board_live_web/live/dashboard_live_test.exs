@@ -775,6 +775,8 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     # The pull window went from 30 minutes to 2 hours (2026-10-15): the feed
     # refreshes roughly hourly, so 30 logged fake pulls. Both numbers guarded.
     assert html =~ "unseen for 2 hours"
+    # DFS apps were admitted as books until 2026-10-15 (websocket rows have no flag).
+    assert html =~ "underdog was never a book at all"
     refute html =~ "unseen for 30 minutes"
     # THE SPORT COUNT, IN BOTH REPRESENTATIONS. The diagram label said
     # "x4 sports" and three prose paragraphs said "4 sports" for ten days
