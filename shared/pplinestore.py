@@ -56,7 +56,9 @@ CREATE TABLE IF NOT EXISTS pp_line_history(
     line           REAL,            -- the line from this moment on (NULL when pulled)
     prev_line      REAL,
     start_time     TEXT,
-    observed_ts    REAL NOT NULL
+    observed_ts    REAL NOT NULL,
+    book_line      REAL,            -- books' consensus line that same poll
+    book_p_over    REAL             -- books' P(over) AT `line` that same poll
 );
 CREATE INDEX IF NOT EXISTS ix_pp_line_history_series
     ON pp_line_history(projection_id, observed_ts);
@@ -65,6 +67,9 @@ CREATE INDEX IF NOT EXISTS ix_pp_line_history_seen
 """
 
 db.register(_SCHEMA)
+# The live table predates the two book columns (added 2026-10-15).
+for _col in ("book_line", "book_p_over"):
+    db.ensure_column("pp_line_history", _col, "REAL")
 
 _COLS = ("projection_id", "source", "league", "player", "stat_key", "tier",
          "event", "line", "prev_line", "start_time", "observed_ts")
@@ -121,6 +126,38 @@ def record(rows: list[dict], source: str, observed_ts: float | None = None) -> i
                    for c in _COLS) for r in rows])
         con.commit()
     return len(rows)
+
+
+# WHERE THE BOOKS WERE WHEN PRIZEPICKS MOVED. The question this table exists
+# for is whether PrizePicks follows the books, and on 2026-10-15 only 91 of 653
+# standard moves had any book quote nearby in line_moves -- the live app
+# matches far fewer props than the poller, which prices ~7,800 a poll. So each
+# poll stamps its own history rows with that poll's match: the consensus line,
+# and P(over) at the PrizePicks line (the exact-line price, or the line-shift
+# estimate when the books quoted another line; None when it was guarded).
+# Written once, by the poll that inserted the row, so still a point-in-time
+# record and not a backfill.
+def annotate(observed_ts: float, matched) -> int:
+    """Fill book_line / book_p_over on the rows this poll wrote."""
+    by_key = {}
+    for m in matched:
+        p = (m.fair_prob_over if m.line_match
+             else (m.shift_prob_over if m.shift_guard is None else None))
+        by_key[(m.league, m.player, (m.pp_stat or "").strip().lower(),
+                m.pp_tier, m.pp_line)] = (m.book_line, p)
+    con = db.connect()
+    rows = con.execute(
+        "SELECT hist_id, league, player, stat_key, tier, line FROM "
+        "pp_line_history WHERE observed_ts = ? AND line IS NOT NULL",
+        (float(observed_ts),)).fetchall()
+    upd = [(*by_key[k], r[0]) for r in rows
+           if (k := (r[1], r[2], r[3], r[4], r[5])) in by_key]
+    if upd:
+        with db.write_lock:
+            con.executemany("UPDATE pp_line_history SET book_line = ?, "
+                            "book_p_over = ? WHERE hist_id = ?", upd)
+            con.commit()
+    return len(upd)
 
 
 def prune(keep_days: int = 120) -> int:

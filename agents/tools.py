@@ -188,7 +188,10 @@ def run_sql(query: str) -> str:
                        pplinestore.RELIABLE_FROM_TS are mostly fake. Even
                        after it, most pulls are the feed: event 'return' is a
                        pulled line seen again -- drop pulled+return pairs at
-                       the same line before counting pulls.
+                       the same line before counting pulls. book_line /
+                       book_p_over (from 2026-10-15 06:00) are where the books
+                       stood at that poll: P(over) at the PP line. Use them,
+                       not line_moves, to ask whether PrizePicks follows books.
       closing_lines.shift_prob_over / shift_guard  P(over) AT the PrizePicks
                        line when the books quoted another one -- graded by
                        `python -m batch_pickem.line_shift --calibration`.

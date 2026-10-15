@@ -293,6 +293,14 @@ Each is now guarded by a test, because each happened more than once.
   union and a longer one keeps genuinely pulled lines in it; instead a pulled
   line seen again is logged as event `return`, not `open`, so pull analysis
   can drop those pairs.
+- **Does PrizePicks move toward the books? Not answerable yet -- now
+  recorded.** Of the first 653 standard moves, only 91 had a book quote in
+  `line_moves` within 6 hours (the live app matches far fewer props than the
+  poller); of those, 40 moved toward the book median, 8 away, 36 moved off a
+  line that already equalled it. Too thin and too indirect to read. Since
+  2026-10-15 06:00 each poll stamps the history rows it writes with its own
+  match (`pp_line_history.book_line`, `book_p_over`), about half of them
+  priced; SCHEMA.md has the query. Give it a few slates.
 - **The live app priced PrizePicks against other pick'em apps until
   2026-10-15.** ParlayAPI's REST rows flag DFS books (`is_dfs_flat_payout`,
   true on every underdog and sleeper row) and the Python matcher drops them;

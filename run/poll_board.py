@@ -17,7 +17,9 @@ ONE POLL, IN ORDER:
               on it; pp_line_history gets one row per line opened, moved, returned or
               pulled; materialize_graded grades it after the games like any
               other board row.
-  2. match    batch_pickem.match.run_all_parlay(fallback=True) ->
+  2. match    batch_pickem.match.run_all_parlay(fallback=True) -- whose
+              result also stamps this poll's pp_line_history rows with
+              book_line / book_p_over (pplinestore.annotate) ->
               matched_latest.jsonl, line-shift prices included. `fallback`
               asks the books the free market listing names when the daily
               three quote nothing for a league -- NHL went 0 -> 1,369 matched
@@ -105,7 +107,9 @@ def run(do_match: bool = True, force_full: bool = False) -> dict:
             _save_state(state)
             rec.update(**out)
             return out
-        out.update(parlay_board.store(rows, list(raw)))
+        stored = parlay_board.store(rows, list(raw))
+        history_ts = stored.pop("history_ts", None)
+        out.update(stored)
         # THE UNION, not this poll: any single pull misses 15-25% of the
         # board (parlay_board.PULL_AFTER_S), so the matcher and the 17:00
         # report read every line seen inside the window.
@@ -121,6 +125,10 @@ def run(do_match: bool = True, force_full: bool = False) -> dict:
             out["matched"] = len(matched)
             out["shifted"] = sum(1 for m in matched
                                  if m.shift_prob_over is not None)
+            # Where the books stood at each open/move/return this poll logged.
+            from shared import pplinestore
+            out["history_priced"] = (pplinestore.annotate(history_ts, matched)
+                                     if history_ts is not None else 0)
             from run import snapshot_lines
             snap = snapshot_lines.run(verbose=False)
             out["closing_written"] = snap.get("written", 0)

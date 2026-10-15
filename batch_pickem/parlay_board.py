@@ -455,7 +455,7 @@ def store(rows: list[dict], sports: list[str]) -> dict:
             "stragglers": stragglers, "pruned": pruned,
             "opened": moves.get("open", 0), "moved": moves.get("move", 0),
             "pulled": moves.get("pulled", 0),
-            "returned": moves.get("return", 0)}
+            "returned": moves.get("return", 0), "history_ts": now}
 
 
 def live_rows() -> list[dict]:

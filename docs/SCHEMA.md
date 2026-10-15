@@ -197,6 +197,28 @@ or open analysis; `move` rows from that period are fine.
 `pulled` followed by a `return` at the same line before reading anything
 into pulls.
 
+**`book_line` / `book_p_over`** (since 2026-10-15 06:00): where the books
+stood at the poll that wrote the row -- the consensus line, and P(over) AT
+`line` (the devigged price on an exact line, the line-shift estimate
+otherwise, NULL when guarded or unpriced). Stamped once by that poll from its
+own match, so point-in-time; NULL on earlier rows and on props the matcher
+did not price (about half, mostly CFB). This is the record for "does
+PrizePicks follow the books": `line_moves` had a book quote near only 91 of
+the first 653 standard moves.
+
+```sql
+-- did a standard move bring PrizePicks toward the books' 50/50 line?
+SELECT h.league, COUNT(*) AS moves,
+       AVG(ABS(h.book_p_over - 0.5)) AS after_gap,
+       AVG((SELECT ABS(p.book_p_over - 0.5) FROM pp_line_history p
+            WHERE p.projection_id = h.projection_id AND p.observed_ts < h.observed_ts
+              AND p.book_p_over IS NOT NULL
+            ORDER BY p.observed_ts DESC LIMIT 1)) AS before_gap
+FROM pp_line_history h
+WHERE h.event = 'move' AND h.tier = 'standard' AND h.book_p_over IS NOT NULL
+GROUP BY h.league;
+```
+
 ```sql
 -- the standard lines that moved most before their games
 SELECT player, stat_key, COUNT(*) AS moves, MIN(prev_line), MAX(line)

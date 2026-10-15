@@ -322,3 +322,51 @@ class TestWatchdogWatch:
     def test_settlement_is_expected_daily(self):
         from run import watchdog
         assert watchdog.EXPECTED_JOBS.get("settle_espn") == 36.0
+
+
+class TestBookContext:
+    """Each poll stamps its own history rows with where the books stood, so
+    'does PrizePicks follow the books' does not depend on line_moves, which
+    held a book quote for 91 of 653 standard moves on 2026-10-15."""
+
+    def _m(self, **kw):
+        from batch_pickem.match import MatchedProp
+        base = dict(league="NFL", player="AJ Barner", player_team="SEA",
+                    pp_stat="Receiving Yards", market="player_reception_yds",
+                    pp_line=24.5, pp_tier="standard", pp_is_discounted=False,
+                    book_line=26.5, line_match=False, n_books=3,
+                    fair_prob_over=0.55, fair_prob_under=0.45,
+                    shift_prob_over=0.58, shift_guard=None)
+        base.update(kw)
+        return MatchedProp(**base)
+
+    def _cols(self, pid):
+        return db.connect().execute(
+            "SELECT book_line, book_p_over FROM pp_line_history "
+            "WHERE projection_id = ? ORDER BY hist_id DESC", (pid,)).fetchone()
+
+    def test_the_poll_that_wrote_the_row_prices_it(self):
+        r = _row()
+        out = parlay_board.store([r], SPORTS)
+        assert pplinestore.annotate(out["history_ts"], [self._m()]) == 1
+        assert tuple(self._cols(r["projection_id"])) == (26.5, 0.58)
+
+    def test_an_exact_line_uses_the_devigged_price(self):
+        r = _row()
+        out = parlay_board.store([r], SPORTS)
+        pplinestore.annotate(out["history_ts"],
+                             [self._m(book_line=24.5, line_match=True)])
+        assert tuple(self._cols(r["projection_id"])) == (24.5, 0.55)
+
+    def test_a_guarded_shift_is_no_price(self):
+        r = _row()
+        out = parlay_board.store([r], SPORTS)
+        pplinestore.annotate(out["history_ts"],
+                             [self._m(shift_guard="gap_too_wide")])
+        assert tuple(self._cols(r["projection_id"])) == (26.5, None)
+
+    def test_older_rows_are_never_rewritten(self):
+        r = _row()
+        out = parlay_board.store([r], SPORTS)
+        assert pplinestore.annotate(out["history_ts"] + 1, [self._m()]) == 0
+        assert tuple(self._cols(r["projection_id"])) == (None, None)
