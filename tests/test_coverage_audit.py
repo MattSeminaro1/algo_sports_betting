@@ -728,3 +728,45 @@ class TestTheTestDisciplineRuleReachesThisAgent:
         for text, name in ((PROMPT, "PROMPT"), (HOUSE_RULES, "HOUSE_RULES")):
             for ch in text:
                 assert ord(ch) < 128, f"non-ASCII {ch!r} in {name}"
+
+
+class TestPushMain:
+    """2026-10-15: the audit committed 8f0a97e on elixir-live, pushed an
+    unchanged main as a no-op, and told the phone "pushed to main"."""
+
+    def _git(self, monkeypatch, branch, push_rc=0, ancestor_rc=0):
+        from run import coverage_audit as ca
+        calls = []
+
+        def git(*a, **k):
+            calls.append(a)
+            out, rc = "", 0
+            if a[:2] == ("rev-parse", "--abbrev-ref"):
+                out = branch
+            elif a[0] == "push":
+                rc = push_rc
+            elif a[0] == "merge-base":
+                rc = ancestor_rc
+            return type("R", (), {"stdout": out, "returncode": rc})()
+
+        monkeypatch.setattr(ca, "git", git)
+        return ca, calls
+
+    def test_off_main_it_does_not_push_or_claim_to(self, monkeypatch):
+        ca, calls = self._git(monkeypatch, "elixir-live")
+        pushed, where = ca.push_main("8f0a97e")
+        assert not pushed and "elixir-live" in where and "NOT pushed" in where
+        assert not any(a[0] == "push" for a in calls)
+
+    def test_on_main_a_verified_push_is_pushed(self, monkeypatch):
+        ca, _ = self._git(monkeypatch, "main")
+        assert ca.push_main("abc1234") == (True, "pushed to main")
+
+    def test_an_exit_zero_is_not_proof(self, monkeypatch):
+        ca, _ = self._git(monkeypatch, "main", ancestor_rc=1)
+        pushed, where = ca.push_main("abc1234")
+        assert not pushed and "not on origin/main" in where
+
+    def test_a_failed_push_says_so(self, monkeypatch):
+        ca, _ = self._git(monkeypatch, "main", push_rc=1)
+        assert ca.push_main("abc1234") == (False, "COMMIT MADE BUT PUSH FAILED")

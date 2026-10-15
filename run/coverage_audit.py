@@ -7,7 +7,8 @@
 Runs at 8AM CT as a scheduled task. NOTHING ELSE NEEDS TO BE RUNNING -- no
 daemon, no UI, no bridge. It gathers evidence, calls Claude to decide the
 mapping, gates the result on the test suite, commits, pushes, and sends the
-COMMIT ID to the operator's phone.
+COMMIT ID to the operator's phone. It pushes only when the checkout is main,
+and the notification says where the commit actually is (`push_main`).
 
 THE COMMIT ID IS THE INTERFACE
 ------------------------------
@@ -398,8 +399,8 @@ def gather(max_leagues: int = 8) -> dict:
 
 PROMPT = """\
 You are the daily coverage audit for a PrizePicks pricing pipeline, running
-unattended. Your change will be committed to main and pushed without human
-review, though the operator is notified and can revert.
+unattended. Your change will be committed (and pushed, when the checkout is
+main) without human review, though the operator is notified and can revert.
 
 GOAL: price as much of the PrizePicks board as possible. Today about 46% of
 scraped rows map to a sportsbook market; the rest either cannot be priced or
@@ -774,7 +775,7 @@ def _main(args, rec=None) -> None:
         f"\n\n{summary[:3000]}\n\nDecided unattended by "
         f"run.coverage_audit. NOT REVIEWED BY A HUMAN.")
     sha = git("rev-parse", "--short", "HEAD").stdout.strip()
-    push = git("push", "origin", "main")
+    pushed, where = push_main(sha)
     # Rebuild the report BEFORE notifying. The notification links to the
     # coverage page, and a page still showing the pre-change mapping is worse
     # than no link -- it invites judging the change against the state it
@@ -792,12 +793,37 @@ def _main(args, rec=None) -> None:
              git("show", "--stat", "--format=", "--name-only", sha)
              .stdout.splitlines() if ln.strip()]
     if rec:
-        rec.update(commit=sha, pushed=push.returncode == 0, files=len(files))
-    print(f"committed {sha}; push {'ok' if push.returncode == 0 else 'FAILED'}")
-    _notify_done(sha, before, after, summary, push.returncode == 0, files)
+        rec.update(commit=sha, pushed=pushed, files=len(files))
+    print(f"committed {sha}; {where}")
+    _notify_done(sha, before, after, summary, where, files)
 
 
-def _notify_done(sha, before, after, summary, pushed, files):
+def push_main(sha: str) -> tuple[bool, str]:
+    """Push main and say where the commit ACTUALLY is.
+
+    "push exited 0" is not "the commit is on main". The audit commits to
+    whatever branch is checked out, and on 2026-10-15 that was elixir-live:
+    commit 8f0a97e landed there, `git push origin main` pushed an unchanged
+    main as a no-op, exited 0, and the run recorded pushed=true and told the
+    phone "pushed to main" about a commit that was on neither main nor GitHub.
+
+    The push target is deliberately NOT widened to the current branch: that
+    would publish every unreviewed local commit sitting under the audit's own.
+    So off main this commits and says so, and on main the claim is checked
+    against origin/main rather than inferred from an exit code.
+    """
+    branch = git("rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+    if branch != "main":
+        return False, (f"committed on {branch or 'a detached HEAD'}, NOT "
+                       f"pushed (only main is pushed)")
+    if git("push", "origin", "main").returncode != 0:
+        return False, "COMMIT MADE BUT PUSH FAILED"
+    if git("merge-base", "--is-ancestor", sha, "origin/main").returncode != 0:
+        return False, f"push exited 0 but {sha} is not on origin/main"
+    return True, "pushed to main"
+
+
+def _notify_done(sha, before, after, summary, where, files):
     """Report the change. The COMMIT ID is the whole interface.
 
     There is no Revert button and no listener waiting for one. Claude Code runs
@@ -812,7 +838,7 @@ def _notify_done(sha, before, after, summary, pushed, files):
     from shared import notify
 
     body = (f"commit {sha}\n"
-            f"{'pushed to main' if pushed else 'COMMIT MADE BUT PUSH FAILED'}\n"
+            f"{where}\n"
             f"{before*100:.1f}% -> {after*100:.1f}% of the board mapped\n")
     if files:
         body += f"files: {', '.join(files[:6])}\n"
@@ -839,7 +865,8 @@ def _notify_done(sha, before, after, summary, pushed, files):
         # Loud, because the whole point of this job is the notification. A
         # commit landed on main and nobody was told, which is worse than the
         # job failing outright.
-        print(f"!! NOTIFICATION FAILED. Commit {sha} is pushed and unannounced."
+        print(f"!! NOTIFICATION FAILED. Commit {sha} ({where}) is "
+              f"unannounced."
               f"\n!! {link or 'no link'}")
 
 
