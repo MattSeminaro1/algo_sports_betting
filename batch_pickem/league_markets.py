@@ -1894,6 +1894,8 @@ NHL_MAP: dict[str, str | None] = {
     "goals": "player_goals",
     "assists": "player_assists",
     "blocked shots": "player_blocked_shots",
+    # 2026-10-15: the deferred player_saves -> player_total_saves alias is
+    # written (shared/feeds/parlayapi.py) -- the market came back on six books.
     "goalie saves": "player_total_saves",
     "fantasy score": None,
     # --- added 2026-09-23, REASONS CORRECTED 2026-09-29 ---

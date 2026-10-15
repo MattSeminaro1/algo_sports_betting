@@ -4160,9 +4160,10 @@ class TestNHLGoalieSavesIsMappedAndReachesNothing:
         assert normalize_market("player_total_saves", None) == (
             "player_total_saves")
 
-    def test_the_feed_spelling_is_the_one_that_does_not_normalise(self):
-        assert normalize_market("player_saves", None) is None
-        assert "player_saves" not in markets_for("NHL")
+    def test_the_feed_spelling_normalises_since_2026_10_15(self):
+        """The one-line ask, written once the market came back -- see
+        TestGoalieSavesAliasWrittenTheMorningItReturned."""
+        assert normalize_market("player_saves", None) == "player_total_saves"
 
 
 class TestNHLBlockedShotsHadABetterMarketAndKeptTheOldOne:
@@ -4609,9 +4610,8 @@ class TestTheGoalieSavesAliasEvaporatedAndTheMappingStayed:
         assert normalize_market("player_total_saves", None) == (
             "player_total_saves")
 
-    def test_the_feed_spelling_still_does_not_normalise(self):
-        assert normalize_market("player_saves", None) is None
-        assert "player_saves" not in markets_for("NHL")
+    def test_the_feed_spelling_normalises_since_2026_10_15(self):
+        assert normalize_market("player_saves", None) == "player_total_saves"
 
 
 class TestTheBlockedShotsWatchResolvedAgainstTheSwap:
@@ -5001,9 +5001,8 @@ class TestGoalieSavesKeepsItsCaveatForASecondMorning:
         assert normalize_market("player_total_saves", None) == (
             "player_total_saves")
 
-    def test_the_feed_spelling_still_does_not_normalise(self):
-        assert normalize_market("player_saves", None) is None
-        assert "player_saves" not in markets_for("NHL")
+    def test_the_feed_spelling_normalises_since_2026_10_15(self):
+        assert normalize_market("player_saves", None) == "player_total_saves"
 
     def test_the_ask_is_carried_without_a_figure(self):
         import batch_pickem.league_markets as lm
@@ -5371,3 +5370,19 @@ class TestUCLHasTheSportKeyAndNoConsensusBook:
                "player_display_name": "Bukayo Saka", "league": "UCL"}
         assert match_board([row], index) == []
         assert len(match_board([{**row, "league": "WORLD CUP"}], index)) == 1
+
+
+class TestGoalieSavesAliasWrittenTheMorningItReturned:
+    """2026-10-15: player_saves is back on six books (bovada, fliff, novig,
+    pinnacle, sleeper, underdog) and 133 NHL "Goalie Saves" rows read mapped
+    and priced nothing, so the deferred alias is written. The canonical key
+    and the board mapping are unchanged; only the feed spelling now reaches
+    them. Soccer's "goalie saves" stays unmapped, so its player_saves rows
+    still price nothing."""
+
+    def test_the_alias_reaches_the_canonical_key(self):
+        assert normalize_market("player_saves", None) == "player_total_saves"
+        assert map_stat_for("NHL", "Goalie Saves") == "player_total_saves"
+
+    def test_soccer_goalie_saves_is_still_unmapped(self):
+        assert map_stat_for("SOCCER", "Goalie Saves") is None

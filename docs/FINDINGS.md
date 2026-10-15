@@ -324,6 +324,17 @@ Each is now guarded by a test, because each happened more than once.
   first with edge 11.0. Now excluded by name on both sides (one list, held
   equal by a test). Any live-app edge or `line_moves` analysis before that
   date is contaminated; filter the DFS books out.
+- **NHL goalie saves read as covered and priced nothing until 2026-10-15.**
+  "Goalie Saves" maps to the canonical `player_total_saves`, which no book
+  quotes; every book that prices saves spells it `player_saves`. The alias
+  was deferred on 2026-09-30, when the market had vanished, to "a morning
+  it is there"; on 10-15 it was back on six books (bovada, fliff, novig,
+  pinnacle, sleeper, underdog) and is now written. The first poll after it
+  priced 141 saves props (19 at the exact line, the rest line-shifted;
+  pinnacle on 100) and wrote 19 closing lines. None of the six is one of
+  the 17:00 report's DAILY_BOOKS, so that report is unchanged -- it quoted
+  no NHL props at all on 10-14 -- unless bet365, draftkings or fanatics
+  start quoting saves.
 - **Two in five NBA team-days had no closing-line game until 2026-10-15.**
   ParlayAPI's `basketball_nba` `/events` lists events that are not games (a
   four-minute grid of start times that slides between calls; never a box

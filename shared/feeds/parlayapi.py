@@ -132,6 +132,14 @@ PARLAY_TO_ODDS_MARKET: dict[str, str] = {
     "player_goals": "player_goals",
     "player_blocked_shots": "player_blocked_shots",
     "player_total_saves": "player_total_saves",
+    # NHL's saves market is spelled player_saves by every book that quotes it
+    # (2026-10-15: bovada, fliff, novig, pinnacle, sleeper, underdog), and the
+    # canonical player_total_saves is quoted by none -- so "goalie saves" read
+    # MAPPED in coverage and priced nothing (133 board rows). Written now
+    # because the market is back: on 2026-09-30 it had vanished, and the alias
+    # was deferred to "a morning the market is there". Soccer's "goalie saves"
+    # is unmapped in league_markets, so its player_saves rows stay unused.
+    "player_saves": "player_total_saves",
     "player_shots": "player_shots",
     "player_shots_on_target": "player_shots_on_target",
 }
