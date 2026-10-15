@@ -63,6 +63,7 @@ Three layers. Almost every question is answered by one of them.
     board          every PrizePicks line seen (the menu)
     quotes         every sportsbook price seen (EMPTY -- see below)
     line_moves     every time a line or price CHANGED (-> v_edge)
+    pp_line_history every PrizePicks line opened, moved, pulled (poll_board)
     closing_lines  the book consensus, frozen before first pitch
     outcomes       what the player actually did (the VALUE, never a verdict)
     graded_legs    a board line joined to its outcome (the scoreboard)
@@ -149,18 +150,43 @@ rows are kept for 36 hours, so last night's games sit beside tonight's.
 
 Key columns:
 
-- `projection_id` — PrizePicks' own id, the primary key
+- `projection_id` — PrizePicks' own id, the primary key. Rows from
+  `run.poll_board` carry a synthetic `pa:<hash>` instead (no PrizePicks id in
+  ParlayAPI's feed): stable across line moves for standard lines, one per rung
+  for demon/goblin
 - `line`, `tier` (`standard` / `demon` / `goblin`), `stat`
 - `flash_line` — **when set, THIS is the number you would bet.** A flash sale
   replaces the line rather than annotating it; a real row carried `line=57.5`
   with `flash_line=34.5`
 - `status` — `pre_game`, `in_progress`, `finished`, `suspended`, `removed`.
   **Filter on this.** 44% of rows were unbettable when last measured
-- `source` — `scrape` (the 17:00 batch, whole board) or `live` (the browser
-  extension and websocket deltas, whatever was being watched)
+- `source` — `scrape` (the 17:00 batch, whole board), `live` (the browser
+  extension and websocket deltas, whatever was being watched), or `parlayapi`
+  (`run.poll_board` every 10 minutes since 2026-10-14 -- the main source while
+  DataDome blocks the scrape; `wager_sides` is always NULL on these). A
+  parlayapi row unseen for 30 minutes is set to `status = 'removed'` rather
+  than deleted, so it can still be graded; `materialize_graded` skips one when
+  a scrape/live row holds the same line
 - `updated` — unix seconds, when this row was last refreshed
 
 Use **`v_board_open`** rather than `board` unless you specifically want history.
+
+### `pp_line_history` — every PrizePicks line opened, moved, pulled
+
+Written by `run.poll_board` (`shared/pplinestore.py`), insert-only: `event` is
+`open`, `move` (with `prev_line`) or `pulled`; a state lasts until the next row
+for the same `projection_id`. Because standard-line ids survive a move, one
+`projection_id` is one line's whole life on the board. A pull is only logged
+after 30 minutes unseen -- ParlayAPI's feed rotates 15-25% of lines minute to
+minute, so a single missing poll is not news. Started 2026-10-14 22:00, with a
+baseline `open` for every line live at that moment.
+
+```sql
+-- the standard lines that moved most before their games
+SELECT player, stat_key, COUNT(*) AS moves, MIN(prev_line), MAX(line)
+FROM pp_line_history WHERE event = 'move' AND tier = 'standard'
+GROUP BY projection_id ORDER BY moves DESC LIMIT 20;
+```
 
 ### `quotes` — sportsbook prices (**empty**)
 

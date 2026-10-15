@@ -539,7 +539,8 @@ EXPECTED_TASKS = ["algo - coverage audit 8AM CT", "algo - account batch",
                   "algo - backfill graded",
                   "algo - snapshot lines", "algo - push compare",
                   "algo - digest", "algo - backup", "algo - sample metrics",
-                  "algo - pulse", "algo - sync lineups"]
+                  "algo - pulse", "algo - sync lineups",
+                  "algo - poll board"]
 # board_live is deliberately NOT here, and is not a scheduled task at all: it
 # is a Windows service (board_live_board_live, via erlsrv). check_services
 # probes its port, which is the reading that matters for anything long-running.

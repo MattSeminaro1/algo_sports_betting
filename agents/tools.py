@@ -179,6 +179,18 @@ def run_sql(query: str) -> str:
       v_job_health    per job over 14d: runs, failures, orphans
       v_coverage_by_date, v_stream_health, v_runs, v_players, v_games
 
+    NEW SINCE 2026-10-14, and the open questions are here:
+      pp_line_history  every PrizePicks line opened / moved / pulled, every
+                       10 min (run.poll_board). One projection_id = one
+                       standard line's whole life. The feed rotates 15-25% of
+                       lines a minute, so a move that reverses within ~10
+                       minutes is suspect.
+      closing_lines.shift_prob_over / shift_guard  P(over) AT the PrizePicks
+                       line when the books quoted another one -- graded by
+                       `python -m batch_pickem.line_shift --calibration`.
+      board.source = 'parlayapi'  the board's main source now ('pa:' ids,
+                       wager_sides always NULL).
+
     Joining `board` to `outcomes` by hand skips the lookahead guard and will
     include lines read after first pitch, inflating every rate you compute.
 

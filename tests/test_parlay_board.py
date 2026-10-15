@@ -52,12 +52,26 @@ class TestRowShape:
         assert out["allowed_wager_types"] is None
         assert out["tier"] == "demon"
 
-    def test_ids_are_synthetic_and_stable(self):
+    def test_a_standard_line_keeps_its_id_when_it_moves(self):
+        """So a move is one series in pp_line_history, not a pull + an open."""
         a = parlay_board.to_board_row(_feed_row())
-        b = parlay_board.to_board_row(_feed_row())
-        c = parlay_board.to_board_row(_feed_row(line=29.5))
+        b = parlay_board.to_board_row(_feed_row(line=29.5))
         assert a["projection_id"].startswith("pa:")
-        assert a["projection_id"] == b["projection_id"] != c["projection_id"]
+        assert a["projection_id"] == b["projection_id"]
+
+    def test_ladder_rungs_are_separate_projections(self):
+        a = parlay_board.to_board_row(_feed_row(odds_type="demon"))
+        b = parlay_board.to_board_row(_feed_row(odds_type="demon", line=29.5))
+        assert a["projection_id"] != b["projection_id"]
+
+    def test_two_standard_lines_at_once_are_told_apart(self):
+        """11 of 2,156 standard keys carried two lines on 2026-10-14."""
+        class C:
+            quota = "t"
+            def props(self, sk, book):
+                return [_feed_row(), _feed_row(line=29.5)]
+        rows, _ = parlay_board.fetch(C(), ["americanfootball_nfl"])
+        assert len({r["projection_id"] for r in rows}) == 2
 
 
 class TestLeagueNames:

@@ -239,6 +239,16 @@ Each is now guarded by a test, because each happened more than once.
   0.60-0.65 bucket hit 0.51 over 43 games. Poisson is the worse half, as
   overdispersed counts predict. The forward record (`--calibration`) decides
   whether `line_shift_legs` is ever set.
+- **ParlayAPI's PrizePicks feed is a rolling, partial view.** Measured
+  2026-10-14 on NFL, four pulls a minute apart: each response is rebuilt from
+  5-8 collector batches, standard keys swung 740 -> 825 -> 796, and 15-25% of
+  them swapped out per minute with no PrizePicks change behind it. Back-to-back
+  pulls seconds apart are identical, so it is the collector, not sampling.
+  Consequences built into `batch_pickem/parlay_board.py`: a line is pulled only
+  after 30 minutes unseen, consumers read the union of that window (15,685
+  lines against ~11,500 in any one pull), and an older straggler cannot move a
+  line back. Any analysis of `pp_line_history` should treat a move that
+  reverses within ~10 minutes as suspect.
 - **NHL shots on goal were all 0.0 until 2026-10-14** -- `shared/feeds/espn.py`
   read ESPN's `SOG` column, which is empty; `S` is the real one (it sums to
   each team's `shotsTotal`). Fixed and re-settled for 2026-09-18 -> 10-13:

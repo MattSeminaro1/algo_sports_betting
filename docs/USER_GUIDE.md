@@ -28,18 +28,19 @@ If all three look fine, there's nothing to do. The system runs itself.
 
 ## Every day (automatic — you don't run these)
 
-Sixteen registered tasks. `run/doctor.py`'s `EXPECTED_TASKS` is the list of
+Twenty-four registered tasks. `run/doctor.py`'s `EXPECTED_TASKS` is the list of
 record and `tests/test_doctor.py` holds it equal to `install_tasks.ps1`, so if
 this table and that list ever disagree, the list is right.
 
 | time | job | what it does |
 |---|---|---|
 | every 5 min | pulse | live-feed check, and the dead man's switch ping |
+| every 10 min | **poll board** | PrizePicks board off ParlayAPI → `board.db` + `pp_line_history`, match → `matched_latest.jsonl`, → `closing_lines` |
 | hourly | sample metrics | the time series Grafana draws |
 | 03:00 | compact events | gzips finished tick partitions (14.5x) and aged `data/raw` board snapshots (27x) |
 | 04:00 | **backup** | verified copy of raw, events, database |
 | 08:00 | coverage audit | studies mappings, commits its own changes |
-| 09:00 | account batch | balances, entries, ledger |
+| 09:00 | account batch | balances, entries, ledger. **Disabled since 2026-10-14** (DataDome block) |
 | 10:00 | **sync games** | MLB StatsAPI + ParlayAPI + ESPN → games. Nothing links before this |
 | 10:05 | analyst | read-only agent: what looks wrong in the archive, into the digest |
 | 10:20 | **settle outcomes** | MLB box scores → what actually happened |
@@ -230,11 +231,16 @@ switch the board to ParlayAPI's copy of it, which sends nothing to PrizePicks:
 (a key in `config.local.json`).
 
 The 5PM job then runs `python -m batch_pickem.parlay_board` instead of the
-scrape (about 40 seconds, ~70 credits). It covers the standard tier fully but
-has **no over-only/both-sides flag and no flash lines**, and it writes only
-`board_latest.jsonl`, not `board.db` — so the live app keeps showing the last
-real scrape. Remove the key once app.prizepicks.com loads normally in a
-regular browser on this network. Set 2026-10-14.
+scrape. It covers the standard tier fully but has **no over-only/both-sides
+flag and no flash lines**. Set 2026-10-14, and since then the board has also
+been polled every 10 minutes by `algo - poll board` (below), which keeps
+`board.db` -- and so the live app -- current without the scrape at all.
+
+`algo - account batch` is **disabled** while the block stands, because it
+opens PrizePicks with the same browser profile. `Enable-ScheduledTask -TaskName
+"algo - account batch"` once a normal browser loads app.prizepicks.com again.
+**Re-running `install_tasks.ps1` re-enables it**, since registration recreates
+every task.
 
 ### A job stopped running
 

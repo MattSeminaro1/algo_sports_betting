@@ -43,7 +43,7 @@ the only UI. They meet mostly on disk, at two files:
 
 | File | Written by | Read by |
 |---|---|---|
-| `data/board.db` | Python (scrape, account batch, paper trading) **and** Elixir (Relay) | both |
+| `data/board.db` | Python (`run.poll_board` every 10 min, scrape, account batch, paper trading) **and** Elixir (Relay) | both |
 | `data/events/date=*/venue=*/` | Elixir (`BoardLive.Archive`) | Python (freshness checks, queries) |
 
 **Python does call Elixir, and two scheduled jobs depend on it.** What the
@@ -82,6 +82,7 @@ shared/            <- USED BY EVERYTHING PYTHON. Never imports its siblings.
   notify.py          ntfy push, with signed one-tap command buttons
   alertstate.py      alert dedup: cooldown, escalation, "it's over" messages
   runlog.py          every job run, so a job that stops is visible
+  pplinestore.py     pp_line_history: every PrizePicks line opened, moved, pulled
   accountstore.py    balances, entries, transactions (the Performance data)
 
 run/               <- the jobs. See docs/PIPELINE.md for the ORDER.
@@ -103,14 +104,16 @@ run/               <- the jobs. See docs/PIPELINE.md for the ORDER.
   backup.py          verified copy of raw payloads, event log, database
   agent_daemon.py    acts on the signed buttons the alerts carry
   coverage_audit.py  studies ParlayAPI markets against the board, maps what it can
+  poll_board.py      every 10 min: PrizePicks board off ParlayAPI -> board.db +
+                     pp_line_history, match -> matched_latest, -> closing_lines
 
 batch_pickem/      <- CAPABILITY 1: PrizePicks pick'em batches
   daily.py           the 5PM report (entry point: python -m batch_pickem.daily)
   scrape.py          headed-Chrome board scraper (DataDome needs a real window)
-  parlay_board.py    the same board off ParlayAPI's prizepicks book, used
-                     instead of scrape.py while `board_source` is "parlayapi"
-                     (DataDome blocked this IP 2026-10-13); jsonl only, no
-                     wager_sides or flash lines, never board.db
+  parlay_board.py    the same board off ParlayAPI's prizepicks book -- the
+                     board's source since DataDome blocked this IP on
+                     2026-10-13. Writes board.db (source 'parlayapi') and
+                     board_latest; no wager_sides or flash lines
   match.py           joins PrizePicks board <-> book props, devigs
   line_shift.py      P(over) at a PrizePicks line the books did not quote:
                      bracket / normal / Poisson, guards, backtest, calibration
@@ -418,6 +421,17 @@ Set `"board_source": "parlayapi"` in `config.local.json` and
 `batch_pickem.daily` reads the board from ParlayAPI instead
 (`batch_pickem/parlay_board.py`), contacting PrizePicks not at all. What that
 board lacks is listed in the module's docstring.
+
+**Since 2026-10-14 that is the normal path, not a fallback.** `algo - poll
+board` (`run/poll_board.py`) pulls the board every 10 minutes into `board.db`
+as source `parlayapi` -- which brings the live app back, since
+`BoardLive.Board` reloads it every 5 minutes -- records every line opened,
+moved and pulled in `pp_line_history`, re-matches against the books and
+refreshes `closing_lines`. ParlayAPI's PrizePicks feed is a rolling partial
+view (each pull misses 15-25% of lines, rotating), so a line counts as pulled
+only after 30 minutes unseen and every consumer reads the union. The 9AM
+account batch is disabled while the block stands -- it is the one job that
+still opens PrizePicks.
 
 ## Notes
 

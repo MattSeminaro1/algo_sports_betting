@@ -121,7 +121,7 @@ JOB_KIND = {
     "digest": "batch", "backup": "batch", "account_batch": "batch",
     "coverage_audit": "agent", "backfill": "batch", "watchdog": "batch",
     "sample_metrics": "batch", "merge_teams": "batch",
-    "settle_espn": "batch", "push_compare": "batch",
+    "settle_espn": "batch", "push_compare": "batch", "poll_board": "batch",
     # THE PAPER JOBS HAD NO ENTRY AND NO track() CALL, so all three were absent
     # from v_job_health entirely -- the same hole `daily` was in above, found
     # the same way (23 scheduled tasks, 22 job names in the run log). Nothing

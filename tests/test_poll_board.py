@@ -1,0 +1,167 @@
+"""run.poll_board and the board.db half of batch_pickem/parlay_board.py.
+
+The property everything here protects: ParlayAPI's PrizePicks feed is a
+rolling, PARTIAL view (15-25% of standard lines swap out minute to minute,
+measured 2026-10-14), so one poll's absence must never read as a pull, and a
+straggler must never read as a move. Plus the two things that make writing it
+into board.db safe: pulled rows stay gradeable, and a line seen by both the
+scrape and the poller is graded once.
+"""
+
+from __future__ import annotations
+
+import time
+
+from batch_pickem import parlay_board
+from run import poll_board
+from shared import db, outcomestore, pplinestore
+
+
+def _feed(**kw) -> dict:
+    row = {"sport_key": "americanfootball_nfl", "canonical_event_id": "e1",
+           "commence_time": "2099-10-18T17:00:00Z", "bookmaker": "prizepicks",
+           "player": "AJ Barner", "market_key": "player_receiving_yards",
+           "period": "FULL", "market": "Receiving Yards", "line": 24.5,
+           "odds_type": "standard", "last_update": "2099-01-01T00:00:00Z"}
+    row.update(kw)
+    return row
+
+
+def _row(**kw) -> dict:
+    return parlay_board.to_board_row(_feed(**kw))
+
+
+def _board(pid):
+    return db.connect().execute(
+        "SELECT line, status, updated FROM board WHERE projection_id = ?",
+        (pid,)).fetchone()
+
+
+def _history(pid):
+    return [tuple(r) for r in db.connect().execute(
+        "SELECT event, line, prev_line FROM pp_line_history "
+        "WHERE projection_id = ? ORDER BY hist_id", (pid,))]
+
+
+SPORTS = ["americanfootball_nfl"]
+
+
+class TestDiff:
+    def test_open_move_pulled(self):
+        prev = {"a": {"line": 24.5}, "b": {"line": 3.5, "player": "X"}}
+        cur = {"a": {"line_score": 26.5}, "c": {"line_score": 1.5}}
+        got = {(c["projection_id"], c["event"]) for c in
+               pplinestore.diff(prev, cur)}
+        assert got == {("a", "move"), ("c", "open"), ("b", "pulled")}
+
+    def test_an_unchanged_line_writes_nothing(self):
+        assert pplinestore.diff({"a": {"line": 24.5}},
+                                {"a": {"line_score": 24.5}}) == []
+
+
+class TestStore:
+    def test_a_first_poll_opens_everything(self):
+        r = _row()
+        parlay_board.store([r], SPORTS)
+        assert _board(r["projection_id"])[1] == "pre_game"
+        assert _history(r["projection_id"]) == [("open", 24.5, None)]
+
+    def test_a_move_is_one_series(self):
+        parlay_board.store([_row()], SPORTS)
+        r = _row(line=26.5, last_update="2099-06-01T00:00:00Z")
+        parlay_board.store([r], SPORTS)
+        assert _board(r["projection_id"])[0] == 26.5
+        assert _history(r["projection_id"])[-1] == ("move", 26.5, 24.5)
+
+    def test_one_missing_poll_is_not_a_pull(self):
+        r, other = _row(), _row(player="Bo Melton")
+        parlay_board.store([r, other], SPORTS)
+        parlay_board.store([other], SPORTS)          # r absent this poll
+        assert _board(r["projection_id"])[1] == "pre_game"
+        assert [e for e, *_ in _history(r["projection_id"])] == ["open"]
+
+    def test_unseen_past_the_window_is_pulled_and_kept(self):
+        r, other = _row(), _row(player="Bo Melton")
+        parlay_board.store([r, other], SPORTS)
+        con = db.connect()
+        with db.write_lock:
+            con.execute("UPDATE board SET updated = ? WHERE projection_id = ?",
+                        (time.time() - parlay_board.PULL_AFTER_S - 5,
+                         r["projection_id"]))
+            con.commit()
+        parlay_board.store([other], SPORTS)
+        # Removed, not deleted -- it must still be there to grade.
+        assert _board(r["projection_id"])[1] == "removed"
+        assert _history(r["projection_id"])[-1][0] == "pulled"
+
+    def test_a_straggler_cannot_move_the_line_back(self):
+        parlay_board.store([_row(line=26.5,
+                                 last_update="2099-06-01T00:00:00Z")], SPORTS)
+        old = _row(line=24.5, last_update="2000-01-01T00:00:00Z")
+        out = parlay_board.store([old], SPORTS)
+        assert out["stragglers"] == 1
+        assert _board(old["projection_id"])[0] == 26.5
+
+    def test_a_poll_of_one_sport_leaves_the_others_alone(self):
+        nhl = parlay_board.to_board_row(_feed(
+            sport_key="icehockey_nhl", market="Shots On Goal",
+            market_key="player_shots_on_goal", line=2.5))
+        parlay_board.store([nhl], ["icehockey_nhl"])
+        con = db.connect()
+        with db.write_lock:               # old enough to pull, not to prune
+            con.execute("UPDATE board SET updated = ?",
+                        (time.time() - parlay_board.PULL_AFTER_S - 5,))
+            con.commit()
+        parlay_board.store([_row()], SPORTS)        # NFL only
+        assert _board(nhl["projection_id"])[1] == "pre_game"
+
+    def test_live_rows_is_the_union(self):
+        a, b = _row(), _row(player="Bo Melton")
+        parlay_board.store([a, b], SPORTS)
+        parlay_board.store([b], SPORTS)
+        got = {r["projection_id"] for r in parlay_board.live_rows()}
+        assert got == {a["projection_id"], b["projection_id"]}
+
+
+class TestOneLineOneLeg:
+    def test_a_scraped_row_wins_over_the_same_parlayapi_line(self):
+        con = db.connect()
+        with db.write_lock:
+            con.execute("INSERT INTO games(game_id, league, commence_time, "
+                        "ingest_ts) VALUES ('g1', 'NFL', "
+                        "'2099-10-18T17:00:00Z', 1.0)")
+            for pid, src in (("15667516", "scrape"), ("pa:abc", "parlayapi")):
+                con.execute(
+                    "INSERT INTO board(projection_id, player, player_key, "
+                    "league, stat, stat_key, line, tier, source, updated, "
+                    "player_id, game_id) VALUES (?, 'AJ Barner', 'aj barner', "
+                    "'NFL', 'Receiving Yards', 'receiving yards', 24.5, "
+                    "'standard', ?, 1.0, 'p1', 'g1')", (pid, src))
+            con.commit()
+        outcomestore.record_many([{"game_id": "g1", "player_id": "p1",
+                                   "stat_key": "receiving yards",
+                                   "source": "espn", "value": 30.0}])
+        outcomestore.materialize_graded()
+        ids = [r[0] for r in con.execute(
+            "SELECT projection_id FROM graded_legs WHERE game_id = 'g1'")]
+        assert ids == ["15667516"]
+
+
+class TestPlan:
+    def test_no_state_is_a_full_sweep(self):
+        sports, full = poll_board.plan({}, time.time())
+        assert full and sports == parlay_board.DEFAULT_SPORTS
+
+    def test_inside_the_hour_only_active_sports(self):
+        now = time.time()
+        sports, full = poll_board.plan(
+            {"active_sports": ["americanfootball_nfl"], "last_full_ts": now - 60},
+            now)
+        assert not full and sports == ["americanfootball_nfl"]
+
+    def test_an_hour_on_it_sweeps_again(self):
+        now = time.time()
+        _, full = poll_board.plan(
+            {"active_sports": ["americanfootball_nfl"],
+             "last_full_ts": now - poll_board.FULL_SWEEP_EVERY_S}, now)
+        assert full

@@ -121,6 +121,32 @@ def index_book_props(events_odds: list[dict]) -> dict[tuple[str, str], list[Book
     return index
 
 
+def write_lines_atomic(path: Path, lines) -> None:
+    """Write `lines` (one per row) to `path` via a temp file and a rename.
+
+    run.poll_board rewrites this file every 10 minutes and the 5PM report
+    reads it, so a plain open("w") lets the reader see a half-written match.
+    The rename can lose to a reader holding the file open on Windows; a few
+    short retries, then a direct write -- a torn read is the old behaviour,
+    not a new failure.
+    """
+    import os
+    import time as _time
+
+    tmp = path.with_name(path.name + ".tmp")
+    with tmp.open("w", encoding="utf-8", newline="") as f:
+        for line in lines:
+            f.write(line + "\n")
+    for attempt in range(5):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            _time.sleep(0.2 * (attempt + 1))
+    path.write_text(tmp.read_text(encoding="utf-8"), encoding="utf-8")
+    tmp.unlink(missing_ok=True)
+
+
 def _consensus_at_line(
     lines: list[BookLine], method: str
 ) -> tuple[float | None, float | None, list[str], bool]:
@@ -330,9 +356,7 @@ def run_all(cheap: bool = True, limit_events: int | None = None) -> list[Matched
         all_matched.extend(matched)
 
     out = ROOT / "data" / "matched_latest.jsonl"
-    with out.open("w", encoding="utf-8") as f:
-        for m in all_matched:
-            f.write(json.dumps(asdict(m)) + "\n")
+    write_lines_atomic(out, (json.dumps(asdict(m)) for m in all_matched))
     print(f"\nTotal matched: {len(all_matched)} -> {out}")
     return all_matched
 
@@ -530,9 +554,7 @@ def run_all_parlay(books: list[str] | None = None) -> list[MatchedProp]:
         all_matched.extend(matched)
 
     out = ROOT / "data" / "matched_latest.jsonl"
-    with out.open("w", encoding="utf-8") as f:
-        for m in all_matched:
-            f.write(json.dumps(asdict(m)) + "\n")
+    write_lines_atomic(out, (json.dumps(asdict(m)) for m in all_matched))
     print(f"\nTotal matched: {len(all_matched)} -> {out}")
     return all_matched
 

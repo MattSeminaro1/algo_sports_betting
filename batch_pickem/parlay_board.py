@@ -1,8 +1,12 @@
 """The PrizePicks board, read from ParlayAPI instead of scraped.
 
 Usage:
-    python -m batch_pickem.parlay_board            # fetch + write board_latest
+    python -m batch_pickem.parlay_board            # fetch, store, write board_latest
     python -m batch_pickem.parlay_board --dry-run  # fetch + summarize only
+    python -m batch_pickem.parlay_board --no-store # board_latest only, not board.db
+
+run.poll_board calls fetch() / store() / live_rows() every 10 minutes; that
+job, not this CLI, is what keeps the board current.
 
 WHY THIS EXISTS. From 2026-10-13 17:00 every scrape got DataDome's "Access is
 temporarily restricted" page -- a block naming this box's IP, not a captcha a
@@ -32,12 +36,22 @@ WHAT IT CANNOT CARRY, and so what a report built on it cannot say:
     equals every other blank team, and the 2026-10-14 20:52 run turned 14
     usable legs into 0 candidate entries for exactly that reason.
 
-WHERE IT WRITES, and deliberately where it does not. board_latest.jsonl/.csv,
-which is what daily.py, match.py and the free scan read; and the raw response
-as data/raw/parlay_pp_board_<stamp>.json. NOT board.db, and NOT a
-data/raw/pp_board_* file: backfill replays pp_board_* and the board table
-feeds graded_legs, and rows with no wager_sides and synthetic ids would enter
-the graded archive as a second, unsplittable population of the same lines.
+WHERE IT WRITES.
+  * board.db `board`, source 'parlayapi' (store()) -- what BoardLive.Board
+    reloads every 5 minutes, and what materialize_graded grades. Since
+    2026-10-14 (run.poll_board). Rows are graded like any other board row;
+    their 'pa:' ids and NULL wager_sides mark them, and outcomestore skips one
+    whenever a scrape or extension row holds the same line, so the day the
+    scrape returns nothing is counted twice.
+  * board.db `pp_line_history` -- every open / move / pull (shared/pplinestore).
+  * board_latest.jsonl/.csv -- the LIVE UNION (live_rows()), which daily.py,
+    match.py and the free scan read.
+  * data/raw/parlay_pp_board_<stamp>.json -- the raw response. Deliberately
+    NOT a pp_board_* name: run.backfill replays those through parse.py, which
+    expects PrizePicks' own JSON:API shape.
+
+THE FEED IS A ROLLING, PARTIAL VIEW -- see PULL_AFTER_S. Any one pull misses
+15-25% of the board, so nothing here treats one poll as the whole truth.
 """
 
 from __future__ import annotations
@@ -45,6 +59,7 @@ from __future__ import annotations
 import argparse
 import csv
 import hashlib
+import io
 import json
 import sqlite3
 import time
@@ -106,10 +121,29 @@ def _league(sport_key: str, period: str | None) -> str:
     return base + PERIOD_SUFFIX.get(period, period)
 
 
-def _synthetic_id(r: dict) -> str:
-    key = "|".join(str(r.get(k)) for k in (
-        "canonical_event_id", "player", "market_key", "period", "line",
-        "odds_type"))
+_ID_FIELDS = ("canonical_event_id", "player", "market_key", "period",
+              "odds_type")
+
+
+def _ladder_key(r: dict) -> tuple:
+    return tuple(str(r.get(k)) for k in _ID_FIELDS)
+
+
+def _synthetic_id(r: dict, with_line: bool | None = None) -> str:
+    """A stable stand-in for PrizePicks' projection id.
+
+    STANDARD LINES ARE KEYED WITHOUT THE LINE, so a move from 24.5 to 26.5 is
+    the same projection changing -- one series in pp_line_history and
+    line_moves -- rather than one retired and another born. Measured
+    2026-10-14: 11 of 2,156 standard (event, player, market, period) keys
+    carried two lines at once; fetch() passes with_line=True for those.
+
+    Demon and goblin keep the line: 1,362 of 5,146 demon keys held several
+    rungs at once, and a ladder rung is its own bet.
+    """
+    if with_line is None:
+        with_line = (r.get("odds_type") or "standard").lower() != "standard"
+    key = "|".join(_ladder_key(r) + ((str(r.get("line")),) if with_line else ()))
     return "pa:" + hashlib.sha1(key.encode()).hexdigest()[:16]
 
 
@@ -159,7 +193,8 @@ def team_lookup(db_path: Path | None = None) -> dict[tuple[str, str], str]:
     return out
 
 
-def to_board_row(r: dict, teams: dict | None = None) -> dict:
+def to_board_row(r: dict, teams: dict | None = None,
+                 with_line: bool | None = None) -> dict:
     """One ParlayAPI prizepicks row, in parse.normalize_page's schema."""
     tier = (r.get("odds_type") or "standard").lower()
     league = _league(r.get("sport_key", ""), r.get("period"))
@@ -167,7 +202,7 @@ def to_board_row(r: dict, teams: dict | None = None) -> dict:
         (_base_league(league), name_key(r.get("player") or "")))
     home, away = r.get("home_team") or "", r.get("away_team") or ""
     return {
-        "projection_id": _synthetic_id(r),
+        "projection_id": _synthetic_id(r, with_line),
         "league": league,
         # The feed's `market` is PrizePicks' own label up to case ("Anytime
         # Tds" for "Anytime TDs"); map_stat_for() lowercases before lookup.
@@ -229,7 +264,7 @@ def fetch(client: ParlayClient | None = None,
             print(f"  {sk}: {e}")
             continue
         raw[sk] = got
-        kept = 0
+        live = []
         for r in got:
             if r.get("bookmaker") != BOOK or r.get("line") is None:
                 continue
@@ -237,9 +272,12 @@ def fetch(client: ParlayClient | None = None,
             ct = r.get("commence_time")
             if ct and _ts(ct) is not None and _ts(ct) < now:
                 continue
-            rows.append(to_board_row(r, teams))
-            kept += 1
-        print(f"  {sk}: {len(got)} rows, {kept} upcoming")
+            live.append(r)
+        per_key = Counter(_ladder_key(r) for r in live)
+        for r in live:
+            rows.append(to_board_row(
+                r, teams, True if per_key[_ladder_key(r)] > 1 else None))
+        print(f"  {sk}: {len(got)} rows, {len(live)} upcoming")
     print(f"  credits remaining: {client.quota}")
     return rows, raw
 
@@ -252,27 +290,184 @@ def _ts(iso: str) -> float | None:
         return None
 
 
-def save(rows: list[dict], raw: dict) -> None:
-    stamp = time.strftime("%Y%m%d_%H%M%S")
-    raw_dir = DATA_DIR / "raw"
-    raw_dir.mkdir(parents=True, exist_ok=True)
-    raw_path = raw_dir / f"parlay_pp_board_{stamp}.json"
-    raw_path.write_text(json.dumps({"fetched_at": time.time(),
-                                    "responses": raw}), encoding="utf-8")
+def save(rows: list[dict], raw: dict | None) -> None:
+    """board_latest.jsonl/.csv, and the raw response when `raw` is given.
+
+    run.poll_board passes raw only on its hourly poll: a snapshot every ten
+    minutes is ~1 GB a day uncompressed for a feed whose changes are already
+    in pp_line_history.
+    """
+    from batch_pickem.match import write_lines_atomic
+
+    if raw is not None:
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        raw_dir = DATA_DIR / "raw"
+        raw_dir.mkdir(parents=True, exist_ok=True)
+        raw_path = raw_dir / f"parlay_pp_board_{stamp}.json"
+        raw_path.write_text(json.dumps({"fetched_at": time.time(),
+                                        "responses": raw}), encoding="utf-8")
+        print(f"\nSaved raw ParlayAPI response -> {raw_path}")
 
     jsonl_path = DATA_DIR / "board_latest.jsonl"
-    with jsonl_path.open("w", encoding="utf-8") as f:
-        for row in rows:
-            f.write(json.dumps(row) + "\n")
+    write_lines_atomic(jsonl_path, (json.dumps(row) for row in rows))
     csv_path = DATA_DIR / "board_latest.csv"
-    with csv_path.open("w", encoding="utf-8", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
-        writer.writeheader()
-        writer.writerows(rows)
-    print(f"\nSaved raw ParlayAPI response -> {raw_path}")
+    buf = io.StringIO()
+    writer = csv.DictWriter(buf, fieldnames=list(rows[0].keys()))
+    writer.writeheader()
+    writer.writerows(rows)
+    write_lines_atomic(csv_path, buf.getvalue().splitlines())
     print(f"Saved {len(rows)} rows -> {jsonl_path} and {csv_path}")
-    print("NOT loaded into board.db: no wager_sides, synthetic ids "
-          "(see module docstring)")
+
+
+# THE FEED IS A ROLLING, PARTIAL VIEW, so absence from one poll means nothing.
+# Measured 2026-10-14 on americanfootball_nfl, four pulls a minute apart: the
+# response is rebuilt in batches (5-8 distinct `last_update` stamps per pull),
+# standard keys swung 740 -> 825 -> 796, and 15-25% of them were swapped out
+# minute to minute with no PrizePicks change behind it. Treating "not in this
+# poll" as "pulled" logged 1,733 pulls and 2,052 re-opens in three minutes.
+#
+# So a line is live until it has been UNSEEN for PULL_AFTER_S, and the board
+# every consumer reads is the union of what was seen inside that window.
+PULL_AFTER_S = 1800
+
+# Rows can be up to an hour old inside one response, so an older copy of a line
+# can arrive after a newer one. A row whose feed `last_update` predates the
+# moment we last saw that projection is ignored rather than written, or every
+# straggler would log a move away from the current line and back.
+STALE_SLACK_S = 60
+
+
+def store(rows: list[dict], sports: list[str]) -> dict:
+    """Load a poll into board.db as source 'parlayapi', and record what moved.
+
+    What makes this safe to put in the table the graded archive is built from:
+
+      * scope -- only parlayapi rows of the leagues this poll covered are
+        compared, so a poll of three sports cannot "pull" the other thirteen;
+      * a line is pulled only after PULL_AFTER_S unseen (see above), and it is
+        marked status 'removed', NOT deleted. BoardLive.Board shows only
+        pre_game/in_progress, so it leaves the live app, but materialize_graded
+        still finds it after the game -- deleting it would make every line
+        pulled at kickoff ungradeable;
+      * a straggler older than what we already saw is dropped (STALE_SLACK_S);
+      * games are linked by (team, local date), because the feed names no
+        opponent on most rows and that is all boardstore's own linker uses;
+      * outcomestore skips a parlayapi row when a scrape or extension row
+        holds the same line, so the day the scrape returns nothing is counted
+        twice.
+    """
+    import datetime as dt
+
+    from shared import boardstore, identity, leagues, pplinestore
+
+    now = time.time()
+    polled = {SPORT_TO_LEAGUE.get(sk, sk) for sk in sports}
+    con = db.connect()
+    previous, seen_at = {}, {}
+    for pid, line, lg, pl, sk, tier, st, upd in con.execute(
+            "SELECT projection_id, line, league, player, stat_key, tier, "
+            "start_time, updated FROM board WHERE source = 'parlayapi' "
+            "AND COALESCE(status, '') != 'removed'"):
+        if _base_league(lg or "") in polled:
+            previous[pid] = {"line": line, "league": lg, "player": pl,
+                             "stat_key": sk, "tier": tier, "start_time": st}
+            seen_at[pid] = upd or 0
+
+    stragglers = 0
+    current = {}
+    for r in rows:
+        pid = r["projection_id"]
+        fresh = _ts(r.get("updated_at") or "")
+        if (pid in previous and fresh is not None
+                and fresh < seen_at[pid] - STALE_SLACK_S
+                and r.get("line_score") != previous[pid]["line"]):
+            stragglers += 1
+            continue
+        current[pid] = r
+
+    # Pulled = unseen this poll AND for PULL_AFTER_S before it.
+    expired = {pid: prev for pid, prev in previous.items()
+               if pid not in current and now - seen_at[pid] >= PULL_AFTER_S}
+    changes = [c for c in pplinestore.diff(
+                   {**{p: v for p, v in previous.items() if p in current},
+                    **expired}, current)
+               # Leaving the feed AT kickoff is the game starting, not a pull.
+               if not (c["event"] == "pulled"
+                       and (_ts(c.get("start_time") or "") or now + 1) <= now)]
+    history = pplinestore.record(changes, source="parlayapi", observed_ts=now)
+    written = boardstore.upsert(list(current.values()), source="parlayapi",
+                                observed_ts=now)
+
+    with db.write_lock:
+        con.executemany("UPDATE board SET status = 'removed' "
+                        "WHERE projection_id = ?", [(p,) for p in expired])
+        con.commit()
+
+    unlinked = con.execute(
+        "SELECT projection_id, league, team, start_time FROM board "
+        "WHERE source = 'parlayapi' AND game_id IS NULL "
+        "AND team IS NOT NULL AND start_time IS NOT NULL").fetchall()
+    cache: dict[tuple, str | None] = {}
+    links = []
+    for pid, lg, team, st in unlinked:
+        ts = _ts(st)
+        if ts is None or leagues.is_season_league(lg):
+            continue
+        base = leagues.base_league(lg)
+        day = dt.datetime.fromtimestamp(ts).date().isoformat()
+        key = (base, team, day)
+        if key not in cache:
+            tid = identity.find_team(base, abbr=team)
+            cache[key] = identity.game_for_team(base, tid, day) if tid else None
+        if cache[key]:
+            links.append((cache[key], pid))
+    with db.write_lock:
+        con.executemany("UPDATE board SET game_id = ? WHERE projection_id = ? "
+                        "AND game_id IS NULL", links)
+        con.commit()
+    pruned = boardstore.prune()
+
+    moves = Counter(c["event"] for c in changes)
+    print(f"board.db: {written} rows upserted (source parlayapi), "
+          f"{len(expired)} pulled (unseen {PULL_AFTER_S // 60} min), "
+          f"{stragglers} stale stragglers ignored, {len(links)} newly linked "
+          f"to a game, {pruned} pruned")
+    print(f"pp_line_history: {history} rows ({dict(moves)})")
+    return {"written": written, "removed": len(expired), "linked": len(links),
+            "stragglers": stragglers, "pruned": pruned,
+            "opened": moves.get("open", 0), "moved": moves.get("move", 0),
+            "pulled": moves.get("pulled", 0)}
+
+
+def live_rows() -> list[dict]:
+    """Every parlayapi board row still live (seen within PULL_AFTER_S), in
+    board_latest's schema -- the union the matcher and the report should read,
+    since any single poll misses 15-25% of the board.
+
+    Rebuilt from board.db's columns, so fields the table does not keep come
+    back as None; match_board and corr_bets read none of them.
+    """
+    con = db.connect()
+    out = []
+    for (pid, player, team, league, stat, line, tier, status, start,
+         wager) in con.execute(
+            "SELECT projection_id, player, team, league, stat, line, tier, "
+            "status, start_time, wager_sides FROM board "
+            "WHERE source = 'parlayapi' AND COALESCE(status, '') != 'removed' "
+            "ORDER BY league, player"):
+        out.append({
+            "projection_id": pid, "league": league, "stat_type": stat,
+            "stat_display_name": stat, "line_score": line,
+            "flash_sale_line_score": None, "odds_type": tier,
+            "allowed_wager_types": wager, "is_promo": False,
+            "description": None, "start_time": start, "board_time": None,
+            "status": status, "projection_type": "Single Stat",
+            "updated_at": None, "rank": None, "game_id": None,
+            "player_display_name": player, "player_team": team,
+            "player_team_name": None, "player_position": None,
+            "player_combo": "+" in (player or ""), "tier": tier,
+            "is_discounted": False, "source": "parlayapi"})
+    return out
 
 
 def main() -> int:
@@ -281,6 +476,8 @@ def main() -> int:
     ap.add_argument("--sports", nargs="*", help="ParlayAPI sport keys")
     ap.add_argument("--discover", action="store_true",
                     help="sweep every sport key for prizepicks (slow, free)")
+    ap.add_argument("--no-store", action="store_true",
+                    help="write board_latest only, not board.db")
     args = ap.parse_args()
 
     print("Fetching the PrizePicks board from ParlayAPI (no PrizePicks request)")
@@ -300,7 +497,14 @@ def main() -> int:
         print("no rows -- board_latest left untouched")
         return 1
     if not args.dry_run:
-        save(rows, raw)
+        if args.no_store:
+            save(rows, raw)
+        else:
+            store(rows, list(raw))
+            board = live_rows()
+            save(board, raw)
+            print(f"board_latest is the live union: {len(board)} rows "
+                  f"(this poll saw {len(rows)})")
     return 0
 
 

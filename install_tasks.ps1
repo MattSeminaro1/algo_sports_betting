@@ -191,6 +191,18 @@ $Jobs = @(
   # fetch would confirm players who are later pulled, which is worse than no
   # confirmation because the push treats it as evidence. Upserted, so
   # re-running only refreshes `updated`.
+  # EVERY 10 MINUTES, ALL DAY. The PrizePicks board now comes from ParlayAPI
+  # (DataDome blocked the scraper's IP on 2026-10-13), and ParlayAPI collects
+  # PrizePicks every 1-5 minutes, so ten is as fresh as the source for a
+  # third of the credit budget (~340k/month of 1,000,000; see run/poll_board.py
+  # for the arithmetic). Each poll: board -> board.db + pp_line_history,
+  # match -> matched_latest.jsonl, snapshot -> closing_lines.
+  @{ Name = "algo - poll board"
+     Cmd  = Join-Path $Root ".venv\Scripts\python.exe"
+     Arg  = "-m run.poll_board"
+     At   = "00:04"
+     EveryMinutes = 10
+     Desc = "PrizePicks board off ParlayAPI into board.db, line history, match against the books, closing lines -- no request to PrizePicks" },
   @{ Name = "algo - sync lineups"
      Cmd  = Join-Path $Root ".venv\Scripts\python.exe"
      Arg  = "-m run.sync_lineups"

@@ -765,11 +765,13 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     assert html =~ "live, real traffic on :8788"
     assert html =~ "retired 2026-09-14"
     assert html =~ "db preferred when populated"
-    # The ParlayAPI board source (2026-10-14, DataDome IP block): the diagram
-    # box and both prose passages, since the fallback writes the jsonl only.
-    assert html =~ "scrape, or ParlayAPI board"
-    assert html =~ "batch_pickem/parlay_board.py"
-    assert html =~ "board.db stops being a superset"
+    # The ParlayAPI poller (2026-10-14, DataDome IP block): the diagram box
+    # and both prose passages -- and the refute guards the earlier, now-false
+    # "jsonl only" version of the same paragraph from coming back.
+    assert html =~ "ParlayAPI poll, every 10 min"
+    assert html =~ "run/poll_board.py"
+    assert html =~ "the main writer is a poller, not the"
+    refute html =~ "board.db stops being a superset"
     # THE SPORT COUNT, IN BOTH REPRESENTATIONS. The diagram label said
     # "x4 sports" and three prose paragraphs said "4 sports" for ten days
     # after basketball_wnba made it five -- the exact prose/diagram drift

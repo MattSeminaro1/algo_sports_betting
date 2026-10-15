@@ -191,7 +191,7 @@ defmodule BoardLiveWeb.DocsPanel do
           </text>
           <rect x="590" y="106" width="190" height="52" rx="6" fill="#fefce8" stroke="#fde047" />
           <text x="685" y="127" text-anchor="middle">Python: scheduled</text>
-          <text x="685" y="143" text-anchor="middle">scrape, or ParlayAPI board</text>
+          <text x="685" y="143" text-anchor="middle">ParlayAPI poll, every 10 min</text>
 
           <%!-- board file + replay/board --%>
           <rect x="590" y="190" width="190" height="56" rx="6" fill="#fefce8" stroke="#fde047" />
@@ -445,12 +445,12 @@ defmodule BoardLiveWeb.DocsPanel do
           <tr class="border-b border-gray-100">
             <td class="py-1 pr-3 font-mono text-xs whitespace-nowrap">Python: scheduled scrape</td>
             <td class="py-1 pr-3">
-              batch_pickem/scrape.py's once-daily headed-Chrome scrape of
-              the PrizePicks board -- or, while <code>board_source</code> is
-              "parlayapi" in config.local.json (set 2026-10-14, when DataDome
-              blocked this network's IP), batch_pickem/parlay_board.py reading
-              the same board off ParlayAPI's prizepicks book, which writes
-              board_latest.jsonl ONLY, never board.db.
+              Since 2026-10-14, when DataDome blocked this network's IP:
+              run/poll_board.py every 10 minutes, reading the PrizePicks board
+              off ParlayAPI's prizepicks book (batch_pickem/parlay_board.py)
+              into board.db as source "parlayapi", plus pp_line_history, a
+              match and closing_lines. batch_pickem/scrape.py's headed-Chrome
+              scrape still exists for when the block lifts.
             </td>
           </tr>
           <tr class="border-b border-gray-100">
@@ -727,15 +727,15 @@ defmodule BoardLiveWeb.DocsPanel do
         board.db's own <code>source</code>
         column tells a live row from a
         scraped one, live naturally winning since it's written later.
-        <strong>Except while <code>board_source</code> is "parlayapi"</strong>
-        (from 2026-10-14, while DataDome blocks the scrape):
-        <code>batch_pickem/parlay_board.py</code> then writes
-        board_latest.jsonl and deliberately NOT board.db, because its rows
-        carry no wager_sides and synthetic ids and board.db feeds the graded
-        archive. board.db stops being a superset, and since it still has rows
-        BoardLive.Board keeps preferring it -- so the live app and its
-        shortlist work from the last scrape or extension capture, not the
-        ParlayAPI board the 5PM report used.
+        <strong>Since 2026-10-14 the main writer is a poller, not the
+        scrape:</strong> <code>run/poll_board.py</code> (every 10 minutes)
+        upserts ParlayAPI's copy of the board as source
+        <code>parlayapi</code>, with synthetic <code>pa:</code> ids and no
+        wager_sides, and writes board_latest.jsonl as the union of every line
+        seen in the last 30 minutes -- so board.db is still the superset. A line
+        unseen for 30 minutes is set to status <code>removed</code> (which
+        this view already filters out) rather than deleted, so it can still be
+        graded after its game.
         Verified on this box, not assumed: switching to board.db took the
         indexed player count from ~1,846 (jsonl only) to 2,487 the moment
         it was preferred.

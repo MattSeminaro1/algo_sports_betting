@@ -209,6 +209,16 @@ LEFT JOIN teams   t ON t.team_id  = p.team_id
 WHERE b.player_id IS NOT NULL
   AND b.game_id  IS NOT NULL
   AND b.updated < CAST(strftime('%s', g.commence_time) AS REAL)
+  -- ONE LINE, ONE LEG. run.poll_board writes the board off ParlayAPI as
+  -- source 'parlayapi' with synthetic 'pa:' ids, so the day the scrape or the
+  -- extension sees the same line again it arrives under PrizePicks' real id,
+  -- and the primary key would let both in. The real id wins.
+  AND NOT (b.source = 'parlayapi' AND EXISTS (
+        SELECT 1 FROM board b2
+        WHERE b2.source != 'parlayapi'
+          AND b2.game_id = b.game_id AND b2.player_id = b.player_id
+          AND b2.stat_key = b.stat_key AND b2.tier = b.tier
+          AND b2.line = b.line))
 """
 
 

@@ -17,7 +17,12 @@ That is what this pipeline is.
 
 ```
 10:00  sync_games       MLB StatsAPI + ParlayAPI + ESPN  ->  games + teams
-17:00  daily (scan)     scrape board  ->  board rows + matched_latest.jsonl
+ /10m  poll_board       ParlayAPI prizepicks  ->  board rows (source parlayapi)
+                        + pp_line_history, match -> matched_latest.jsonl,
+                        snapshot -> closing_lines (so the LAST pre-game poll
+                        is the closing line)
+17:00  daily (scan)     board (parlayapi while board_source says so, else the
+                        scrape) -> board rows + matched_latest.jsonl
 17:10  snapshot_lines   matched       ->  closing_lines   (MUST be pre-game)
 10:20  settle_outcomes  MLB box scores       ->  outcomes  (next morning)
 10:35  settle_espn      ESPN box scores      ->  outcomes  (the other leagues)
@@ -31,9 +36,9 @@ That is what this pipeline is.
 are already gone. Measured 2026-09-26, the 09-23 slate held 1,170 graded legs
 before this job and 9,155 after. `install_tasks.ps1` carries the full table.
 
-The full registered set is twenty-three jobs, not six -- `run/doctor.py`'s
+The full registered set is twenty-four jobs, not seven -- `run/doctor.py`'s
 `EXPECTED_TASKS` is the list, and `tests/test_doctor.py` holds it equal to
-`install_tasks.ps1`'s `$Jobs`. The six above are the ones whose ORDER is
+`install_tasks.ps1`'s `$Jobs`. The seven above are the ones whose ORDER is
 load-bearing.
 
 **`daily` is the exception, and it is scheduled.** The 17:00 scan runs as the
