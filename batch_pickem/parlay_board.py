@@ -31,7 +31,8 @@ WHAT IT CANNOT CARRY, and so what a report built on it cannot say:
     so nothing can join these rows to entries, Kalshi settlement or a raw
     snapshot by id.
   * player_team -- the feed has none, and home_team/away_team are blank on
-    most NFL rows. FILLED from board.db (see team_lookup), because without it
+    most NFL rows. FILLED from board.db (see team_lookup: board, then the
+    identity tables, then a sibling league such as NBASZN), because without it
     corr_bets builds NOTHING: every bucket pairs legs by team, a blank team
     equals every other blank team, and the 2026-10-14 20:52 run turned 14
     usable legs into 0 candidate entries for exactly that reason.
@@ -167,7 +168,15 @@ def team_lookup(db_path: Path | None = None) -> dict[tuple[str, str], str]:
          (23,500 players on 2026-10-14). Lowercased by identity.py, so
          uppercased back here; corr_bets only ever compares teams to each
          other, so the case just has to be consistent.
-    A player in neither keeps None, and corr_bets treats that leg as teamless.
+      3. the same player under a SIBLING league -- one whose name starts
+         with this one's (NBASZN, NBAP for NBA) -- only where the key has no
+         team from 1 or 2 and every sibling agrees. On 2026-10-15 the `NBA`
+         players rows for Chet Holmgren and V. Wembanyama had no team while
+         NBASZN and NBAP both named OKC and SAS: 39 NBA board rows teamless,
+         and every other teamless single-player row (CFB, NFL, NHL) had no
+         sibling to fill it. A disagreement leaves None: NBAP is last
+         season's playoffs, so a traded player's sibling teams can differ.
+    A player in none keeps None, and corr_bets treats that leg as teamless.
     """
     db_path = db_path or db.DB_PATH
     out: dict[tuple[str, str], str] = {}
@@ -176,16 +185,31 @@ def team_lookup(db_path: Path | None = None) -> dict[tuple[str, str], str]:
     try:
         con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10)
         try:
+            sibling: dict[tuple[str, str], set[str]] = {}
             for league, name, abbr in con.execute(
                     "SELECT p.league, p.name, t.abbr_key FROM players p "
                     "JOIN teams t ON t.team_id = p.team_id "
                     "WHERE t.abbr_key IS NOT NULL AND t.abbr_key != ''"):
                 out[(_base_league(league), name_key(name))] = abbr.upper()
+                sibling.setdefault((league, name_key(name)), set()).add(
+                    abbr.upper())
+            bases = {lg for lg, _ in sibling} | {
+                _base_league(lg) for (lg,) in con.execute(
+                    "SELECT DISTINCT league FROM players")}
+            fill: dict[tuple[str, str], set[str]] = {}
+            for (league, key), abbrs in sibling.items():
+                for base in bases:
+                    if league != base and league.startswith(base) \
+                            and _base_league(league) != base:
+                        fill.setdefault((base, key), set()).update(abbrs)
             # board last, so PrizePicks' own code wins where both exist
             for league, player, team in con.execute(
                     "SELECT league, player, team FROM board "
                     "WHERE team IS NOT NULL AND team != '' ORDER BY updated"):
                 out[(_base_league(league), name_key(player))] = team.upper()
+            for k, abbrs in fill.items():
+                if k not in out and len(abbrs) == 1:
+                    out[k] = next(iter(abbrs))
         finally:
             con.close()
     except sqlite3.Error as e:

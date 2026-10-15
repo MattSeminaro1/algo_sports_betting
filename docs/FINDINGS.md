@@ -335,6 +335,14 @@ Each is now guarded by a test, because each happened more than once.
   the 17:00 report's DAILY_BOOKS, so that report is unchanged -- it quoted
   no NHL props at all on 10-14 -- unless bet365, draftkings or fanatics
   start quoting saves.
+- **Two NBA stars were teamless on the ParlayAPI board until 2026-10-15.**
+  The feed carries no team, so `parlay_board.team_lookup` fills one from
+  board.db; the `NBA` players rows for Chet Holmgren and V. Wembanyama had
+  none, though NBASZN and NBAP both did (OKC, SAS). 39 NBA rows went into
+  the 17:00 report teamless ("Chet Holmgren (, NBA)"). A teamless player now
+  takes the team every sibling league agrees on; a disagreement leaves the
+  player teamless. It filled those 39 rows and nothing else: the remaining teamless
+  single-player rows (CFB 20, NFL 70, NHL 17) have no sibling row at all.
 - **Two in five NBA team-days had no closing-line game until 2026-10-15.**
   ParlayAPI's `basketball_nba` `/events` lists events that are not games (a
   four-minute grid of start times that slides between calls; never a box

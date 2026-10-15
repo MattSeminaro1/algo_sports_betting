@@ -186,6 +186,52 @@ class TestTeams:
     def test_a_missing_database_is_teamless_not_a_crash(self, tmp_path):
         assert parlay_board.team_lookup(tmp_path / "nope.db") == {}
 
+    def _siblings(self, tmp_path, rows):
+        import sqlite3
+        p = tmp_path / "board.db"
+        con = sqlite3.connect(p)
+        con.executescript("""
+            CREATE TABLE teams (team_id TEXT, abbr_key TEXT);
+            CREATE TABLE players (league TEXT, name TEXT, team_id TEXT);
+            CREATE TABLE board (league TEXT, player TEXT, team TEXT, updated REAL);
+            INSERT INTO teams VALUES ('nbaszn:okc', 'okc'), ('nbap:thunder', 'okc'),
+                                     ('nbap:mil', 'mil'), ('nbaszn:bos', 'bos');
+        """)
+        con.executemany("INSERT INTO players VALUES (?,?,?)", rows)
+        con.commit(); con.close()
+        return p
+
+    def test_a_teamless_player_takes_the_team_its_sibling_leagues_agree_on(
+            self, tmp_path):
+        """2026-10-15: NBA's Chet Holmgren row had no team, NBASZN and NBAP
+        both said OKC, and 39 NBA board rows went teamless."""
+        t = parlay_board.team_lookup(self._siblings(tmp_path, [
+            ("NBA", "Chet Holmgren", None),
+            ("NBASZN", "Chet Holmgren", "nbaszn:okc"),
+            ("NBAP", "Chet Holmgren", "nbap:thunder")]))
+        assert t[("NBA", "chet holmgren")] == "OKC"
+
+    def test_siblings_that_disagree_leave_the_player_teamless(self, tmp_path):
+        """NBAP is last season's playoffs: a traded player differs."""
+        t = parlay_board.team_lookup(self._siblings(tmp_path, [
+            ("NBA", "Traded Guy", None),
+            ("NBASZN", "Traded Guy", "nbaszn:bos"),
+            ("NBAP", "Traded Guy", "nbap:mil")]))
+        assert ("NBA", "traded guy") not in t
+
+    def test_a_sibling_never_overrides_the_league_own_team(self, tmp_path):
+        t = parlay_board.team_lookup(self._siblings(tmp_path, [
+            ("NBA", "Moved Guy", "nbap:mil"),
+            ("NBASZN", "Moved Guy", "nbaszn:okc")]))
+        assert t[("NBA", "moved guy")] == "MIL"
+
+    def test_a_league_is_not_a_sibling_of_a_longer_unrelated_name(self, tmp_path):
+        """WNBA does not start with NBA, and NBA must not borrow from it."""
+        t = parlay_board.team_lookup(self._siblings(tmp_path, [
+            ("NBA", "Same Name", None),
+            ("WNBA", "Same Name", "nbaszn:okc")]))
+        assert ("NBA", "same name") not in t
+
     def test_base_league(self):
         assert parlay_board._base_league("NFL1Q") == "NFL"
         assert parlay_board._base_league("NHL1P") == "NHL"
