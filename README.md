@@ -429,7 +429,8 @@ as source `parlayapi` -- which brings the live app back, since
 moved and pulled in `pp_line_history`, re-matches against the books and
 refreshes `closing_lines`. ParlayAPI's PrizePicks feed is a rolling partial
 view (each pull misses 15-25% of lines, rotating), so a line counts as pulled
-only after 30 minutes unseen and every consumer reads the union. The 9AM
+only after 2 hours unseen (the collector refreshes parts of the feed roughly
+hourly) and every consumer reads the union. The 9AM
 account batch is disabled while the block stands -- it is the one job that
 still opens PrizePicks.
 

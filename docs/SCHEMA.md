@@ -164,7 +164,7 @@ Key columns:
   extension and websocket deltas, whatever was being watched), or `parlayapi`
   (`run.poll_board` every 10 minutes since 2026-10-14 -- the main source while
   DataDome blocks the scrape; `wager_sides` is always NULL on these). A
-  parlayapi row unseen for 30 minutes is set to `status = 'removed'` rather
+  parlayapi row unseen for 2 hours is set to `status = 'removed'` rather
   than deleted, so it can still be graded; `materialize_graded` skips one when
   a scrape/live row holds the same line
 - `updated` — unix seconds, when this row was last refreshed
@@ -177,9 +177,17 @@ Written by `run.poll_board` (`shared/pplinestore.py`), insert-only: `event` is
 `open`, `move` (with `prev_line`) or `pulled`; a state lasts until the next row
 for the same `projection_id`. Because standard-line ids survive a move, one
 `projection_id` is one line's whole life on the board. A pull is only logged
-after 30 minutes unseen -- ParlayAPI's feed rotates 15-25% of lines minute to
-minute, so a single missing poll is not news. Started 2026-10-14 22:00, with a
-baseline `open` for every line live at that moment.
+after 2 hours unseen -- ParlayAPI's feed rotates 15-25% of lines minute to
+minute and refreshes parts of itself roughly hourly, so a missing poll is not
+news. Started 2026-10-14 22:00, with a baseline `open` for every line live at
+that moment.
+
+**Pull and open rows before `pplinestore.RELIABLE_FROM_TS` (2026-10-15 02:00
+CDT) are not trustworthy.** The window was 30 minutes then, which turned the
+feed's hourly cycle into fake pull + re-open pairs: 5,849 of the first 9,557
+pulls re-opened, and the wrongly removed lines kept re-opening for ~90
+minutes after the fix. Filter `observed_ts >= RELIABLE_FROM_TS` for any pull
+or open analysis; `move` rows from that period are fine.
 
 ```sql
 -- the standard lines that moved most before their games

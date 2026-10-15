@@ -25,6 +25,14 @@ import time
 
 from shared import db
 
+# The first moment pull/re-open events can be trusted: 2026-10-15 02:00 CDT.
+# parlay_board.PULL_AFTER_S went from 30 minutes to 2 hours at 00:04, and the
+# lines the old window had wrongly removed kept coming back as `open` for up
+# to ~90 minutes after that. Before it, the feed's roughly hourly refresh logged as fake pulls and
+# re-opens (5,849 of the first 9,557 pulls re-opened). `move` rows are fine
+# either side of it; filter pull and re-open analysis on observed_ts >= this.
+RELIABLE_FROM_TS = 1792047600.0
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS pp_line_history(
     hist_id        INTEGER PRIMARY KEY AUTOINCREMENT,

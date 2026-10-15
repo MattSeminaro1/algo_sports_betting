@@ -328,7 +328,16 @@ def save(rows: list[dict], raw: dict | None) -> None:
 #
 # So a line is live until it has been UNSEEN for PULL_AFTER_S, and the board
 # every consumer reads is the union of what was seen inside that window.
-PULL_AFTER_S = 1800
+#
+# TWO HOURS, NOT THIRTY MINUTES -- the first value was too short, by measurement.
+# With 1800 the first 1.9h of pp_line_history logged 9,557 pulls, and 5,849 of
+# them re-opened later: absent a median 50 minutes, p99 61-80, max 90. That is
+# the collector refreshing parts of the feed on a roughly hourly cycle (rows up
+# to ~3,500s old arrive in one response), and a 30-minute window turned every
+# cycle into a fake pull + re-open. 7200 sits above the longest absence seen.
+# The cost: a line PrizePicks genuinely pulls stays live up to two hours
+# (leaving at kickoff is handled separately and is immediate).
+PULL_AFTER_S = 7200
 
 # Rows can be up to an hour old inside one response, so an older copy of a line
 # can arrive after a newer one. A row whose feed `last_update` predates the

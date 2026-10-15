@@ -220,9 +220,17 @@ class TestTonightOnly:
 
         now = datetime.datetime.now(datetime.timezone.utc)
         hours_left = (d._tonight_cutoff() - now).total_seconds() / 3600.0
-        # Half the remaining window is comfortably inside tonight; the cutoff
-        # plus an hour is comfortably outside it.
-        return [hours_left * 0.5, hours_left + 1.0]
+        # Half the remaining window is comfortably inside tonight. The second
+        # leg must be AFTER tonight but still INSIDE the betting horizon, or it
+        # is dropped for the horizon instead of for --tonight and the test
+        # checks the wrong rule. "cutoff + 1h" broke this just after midnight:
+        # run at 00:15 on 2026-10-15, 23.75h were left, +1h landed at 24.75h,
+        # past BET_HORIZON_H = 24, and both tests failed on working code.
+        room = d.BET_HORIZON_H - hours_left
+        if room <= 0.02:
+            import pytest
+            pytest.skip("tonight's cutoff coincides with the horizon this minute")
+        return [hours_left * 0.5, hours_left + min(1.0, room / 2)]
 
     # THE REGRESSION. One leg tonight, one tomorrow -- this used to survive.
     def test_a_leg_tomorrow_disqualifies_the_whole_entry(self, monkeypatch):

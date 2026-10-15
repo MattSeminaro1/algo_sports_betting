@@ -245,9 +245,13 @@ Each is now guarded by a test, because each happened more than once.
   them swapped out per minute with no PrizePicks change behind it. Back-to-back
   pulls seconds apart are identical, so it is the collector, not sampling.
   Consequences built into `batch_pickem/parlay_board.py`: a line is pulled only
-  after 30 minutes unseen, consumers read the union of that window (15,685
-  lines against ~11,500 in any one pull), and an older straggler cannot move a
-  line back. Any analysis of `pp_line_history` should treat a move that
+  after 2 hours unseen, consumers read the union of that window, and an older
+  straggler cannot move a line back. The window started at 30 minutes and was
+  wrong: over the first 1.9 hours, 5,849 of 9,557 logged pulls re-opened after
+  a median 50 minutes absent (p99 61-80, max 90) -- the collector refreshes
+  parts of the feed on a roughly hourly cycle. Pull and open rows before
+  2026-10-15 02:00 CDT (`pplinestore.RELIABLE_FROM_TS`) are unreliable for that
+  reason. Any analysis of `pp_line_history` should treat a move that
   reverses within ~10 minutes as suspect.
 - **NHL shots on goal were all 0.0 until 2026-10-14** -- `shared/feeds/espn.py`
   read ESPN's `SOG` column, which is empty; `S` is the real one (it sums to

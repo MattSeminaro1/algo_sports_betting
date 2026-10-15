@@ -184,7 +184,8 @@ def run_sql(query: str) -> str:
                        10 min (run.poll_board). One projection_id = one
                        standard line's whole life. The feed rotates 15-25% of
                        lines a minute, so a move that reverses within ~10
-                       minutes is suspect.
+                       minutes is suspect, and pull/open rows before
+                       pplinestore.RELIABLE_FROM_TS are mostly fake.
       closing_lines.shift_prob_over / shift_guard  P(over) AT the PrizePicks
                        line when the books quoted another one -- graded by
                        `python -m batch_pickem.line_shift --calibration`.

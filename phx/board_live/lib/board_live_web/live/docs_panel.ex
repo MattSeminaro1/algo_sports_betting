@@ -732,8 +732,9 @@ defmodule BoardLiveWeb.DocsPanel do
         upserts ParlayAPI's copy of the board as source
         <code>parlayapi</code>, with synthetic <code>pa:</code> ids and no
         wager_sides, and writes board_latest.jsonl as the union of every line
-        seen in the last 30 minutes -- so board.db is still the superset. A line
-        unseen for 30 minutes is set to status <code>removed</code> (which
+        seen in the last 2 hours -- so board.db is still the superset. A line
+        unseen for 2 hours (the feed refreshes parts of itself roughly hourly)
+        is set to status <code>removed</code> (which
         this view already filters out) rather than deleted, so it can still be
         graded after its game.
         Verified on this box, not assumed: switching to board.db took the

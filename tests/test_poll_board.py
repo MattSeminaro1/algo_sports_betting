@@ -165,3 +165,14 @@ class TestPlan:
             {"active_sports": ["americanfootball_nfl"],
              "last_full_ts": now - poll_board.FULL_SWEEP_EVERY_S}, now)
         assert full
+
+
+class TestTheWindowCoversTheFeedCycle:
+    def test_the_pull_window_exceeds_the_longest_measured_absence(self):
+        """2026-10-15: with a 30-minute window, 5,849 of 9,557 logged pulls
+        re-opened after a median 50 minutes absent, max 90. A window below
+        that turns the collector's ~hourly refresh into fake pulls."""
+        assert parlay_board.PULL_AFTER_S >= 90 * 60
+
+    def test_history_before_the_fix_is_flagged(self):
+        assert pplinestore.RELIABLE_FROM_TS > 1792000000
