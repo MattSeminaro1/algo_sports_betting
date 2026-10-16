@@ -208,7 +208,10 @@ defmodule BoardLiveWeb.DocsPanel do
             db preferred when populated
           </text>
           <rect x="590" y="270" width="190" height="44" rx="6" fill="#f0fdf4" stroke="#86efac" />
-          <text x="685" y="297" text-anchor="middle">BoardLive.Board</text>
+          <text x="685" y="290" text-anchor="middle">BoardLive.Board</text>
+          <text x="685" y="305" text-anchor="middle" font-size="9" fill="#6b7280">
+            standard also live as goblin/demon: dropped
+          </text>
           <%!-- board:ticks topic --%>
           <rect x="60" y="290" width="330" height="40" rx="20" fill="#f3f4f6" stroke="#9ca3af" />
           <text x="225" y="315" text-anchor="middle" font-weight="bold">"board:ticks" (PubSub)</text>
@@ -467,7 +470,8 @@ defmodule BoardLiveWeb.DocsPanel do
             <td class="py-1 pr-3">
               The PrizePicks board data BoardLive.Board actually reads --
               board.db preferred whenever it has rows (it includes live
-              extension updates), the plain scrape file as a fallback.
+              extension updates), the plain scrape file as a fallback. A
+              ParlayAPI standard line also live as goblin or demon is left out.
             </td>
           </tr>
           <tr class="border-b border-gray-100">
@@ -744,6 +748,15 @@ defmodule BoardLiveWeb.DocsPanel do
         is set to status <code>removed</code> (which
         this view already filters out) rather than deleted, so it can still be
         graded after its game.
+        <strong>Since 2026-10-15 a ParlayAPI standard line that the feed
+        also lists as goblin or demon is dropped</strong> -- here and in the
+        Python report's <code>parlay_board.live_rows</code>, by one SQL rule
+        (<code>NOT_TIER_CONFLICT_SQL</code>) held equal by a test. The feed
+        puts one line under two tiers (Shane Drohan's Hits Allowed 2.5 was
+        standard, then goblin, then demon in one afternoon, and the 17:00
+        report played the stale standard copy); 92 of the live lines at
+        18:25 were dropped. A goblin pays less than standard, so the line is
+        dropped rather than guessed at.
         Verified on this box, not assumed: switching to board.db took the
         indexed player count from ~1,846 (jsonl only) to 2,487 the moment
         it was preferred.

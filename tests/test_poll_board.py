@@ -147,6 +147,53 @@ class TestStore:
         assert got == {a["projection_id"], b["projection_id"]}
 
 
+class TestOneLineOneTier:
+    """2026-10-15: Shane Drohan's Hits Allowed 2.5 was standard at 13:14,
+    goblin at 15:44 and demon at 16:44; the standard copy lived on in the
+    union and the 17:00 report played it as a standard leg."""
+
+    def test_a_standard_line_also_live_as_goblin_is_not_offered(self):
+        std = _row(sport_key="baseball_mlb", player="Shane Drohan",
+                   market="Hits Allowed", market_key="pitcher_hits_allowed",
+                   line=2.5)
+        gob = _row(sport_key="baseball_mlb", player="Shane Drohan",
+                   market="Hits Allowed", market_key="pitcher_hits_allowed",
+                   line=2.5, odds_type="goblin")
+        parlay_board.store([std, gob], ["baseball_mlb"])
+        live = {(r["projection_id"], r["tier"]) for r in parlay_board.live_rows()}
+        assert live == {(gob["projection_id"], "goblin")}
+
+    def test_the_conflict_is_the_same_line_not_the_same_ladder(self):
+        std = _row(line=24.5)
+        gob = _row(line=19.5, odds_type="goblin")
+        parlay_board.store([std, gob], SPORTS)
+        tiers = sorted(r["tier"] for r in parlay_board.live_rows())
+        assert tiers == ["goblin", "standard"]
+
+    def test_a_pulled_goblin_no_longer_blocks_the_standard(self):
+        std, gob = _row(line=24.5), _row(line=24.5, odds_type="goblin")
+        parlay_board.store([std, gob], SPORTS)
+        con = db.connect()
+        with db.write_lock:
+            con.execute("UPDATE board SET status = 'removed' "
+                        "WHERE projection_id = ?", (gob["projection_id"],))
+            con.commit()
+        assert [r["tier"] for r in parlay_board.live_rows()] == ["standard"]
+
+    def test_another_player_at_the_same_line_does_not_block(self):
+        std = _row(line=24.5)
+        gob = _row(line=24.5, odds_type="goblin", player="Bo Melton")
+        parlay_board.store([std, gob], SPORTS)
+        assert len(parlay_board.live_rows()) == 2
+
+    def test_boardlive_runs_the_same_rule(self):
+        from pathlib import Path
+        ex = (Path(__file__).resolve().parent.parent / "phx" / "board_live" /
+              "lib" / "board_live" / "matching" / "board.ex").read_text(
+                  encoding="utf-8")
+        assert "FROM board b WHERE " + parlay_board.NOT_TIER_CONFLICT_SQL in ex
+
+
 class TestOneLineOneLeg:
     def test_a_scraped_row_wins_over_the_same_parlayapi_line(self):
         con = db.connect()

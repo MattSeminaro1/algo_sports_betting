@@ -335,6 +335,21 @@ Each is now guarded by a test, because each happened more than once.
   the 17:00 report's DAILY_BOOKS, so that report is unchanged -- it quoted
   no NHL props at all on 10-14 -- unless bet365, draftkings or fanatics
   start quoting saves.
+- **The 17:00 report played demon and goblin lines as standard until
+  2026-10-15.** ParlayAPI lists one PrizePicks line under more than one
+  tier: Shane Drohan's Hits Allowed 2.5 opened standard at 13:14, goblin at
+  15:44 and demon at 16:44, and the standard copy stayed in the two-hour
+  union, so that evening's #1 play had two legs (Drohan 2.5, Junior
+  Caminero's H+R+RBI 1.5, demon from 15:34) that were not standard lines.
+  Not only staleness: one 18:25 response listed Chet Holmgren Points 11.5 as
+  standard and as goblin under two event ids for the same game, three
+  minutes apart, and Gilgeous-Alexander's 3-PT 1.5 the other way round, so
+  the feed's timestamps cannot pick the true tier. Both readers -- the
+  report's `parlay_board.live_rows` and BoardLive.Board -- now drop a
+  standard line also live under another tier (`NOT_TIER_CONFLICT_SQL`, one
+  text held equal by a test): 92 of 4,149 standard lines at 18:25. Grading
+  is unchanged, so the graded archive still holds those rows as standard;
+  a tier-rate analysis should drop them the same way.
 - **Two NBA stars were teamless on the ParlayAPI board until 2026-10-15.**
   The feed carries no team, so `parlay_board.team_lookup` fills one from
   board.db; the `NBA` players rows for Chet Holmgren and V. Wembanyama had

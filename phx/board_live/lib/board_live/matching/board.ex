@@ -209,7 +209,11 @@ defmodule BoardLive.Board do
   defp load_from_db do
     db_path()
     |> Sqlite.query(
-      "SELECT player, team, league, stat, stat_key, line, tier, wager_sides, is_promo, flash_line, status, start_time, projection_id, player_id, source FROM board",
+      # A ParlayAPI standard line the feed also lists as goblin or demon is
+      # dropped: the feed puts one line under two tiers, and a goblin pays
+      # less than standard. Same text as batch_pickem/parlay_board.py's
+      # NOT_TIER_CONFLICT_SQL, which tests/test_parlay_board.py holds equal.
+      "SELECT player, team, league, stat, stat_key, line, tier, wager_sides, is_promo, flash_line, status, start_time, projection_id, player_id, source FROM board b WHERE NOT (b.source = 'parlayapi' AND COALESCE(b.tier, 'standard') = 'standard' AND EXISTS (SELECT 1 FROM board o WHERE o.source = 'parlayapi' AND COALESCE(o.tier, 'standard') != 'standard' AND COALESCE(o.status, '') != 'removed' AND o.player_key = b.player_key AND o.stat_key = b.stat_key AND o.line = b.line AND o.league = b.league))",
       [],
       @db_columns
     )

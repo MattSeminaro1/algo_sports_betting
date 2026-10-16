@@ -45,7 +45,8 @@ WHERE IT WRITES.
     whenever a scrape or extension row holds the same line, so the day the
     scrape returns nothing is counted twice.
   * board.db `pp_line_history` -- every open / move / pull (shared/pplinestore).
-  * board_latest.jsonl/.csv -- the LIVE UNION (live_rows()), which daily.py,
+  * board_latest.jsonl/.csv -- the LIVE UNION (live_rows(), less a standard
+    line also live as goblin or demon -- NOT_TIER_CONFLICT_SQL), which daily.py,
     match.py and the free scan read.
   * data/raw/parlay_pp_board_<stamp>.json -- the raw response. Deliberately
     NOT a pp_board_* name: run.backfill replays those through parse.py, which
@@ -485,10 +486,32 @@ def store(rows: list[dict], sports: list[str]) -> dict:
             "returned": moves.get("return", 0), "history_ts": now}
 
 
+# A standard line the feed ALSO lists as goblin or demon is not offered as
+# standard. PrizePicks shows one line under one tier, but the feed does not:
+# on 2026-10-15 Shane Drohan's Hits Allowed 2.5 opened standard at 13:14,
+# goblin at 15:44 and demon at 16:44, the standard copy lived on in the
+# two-hour union, and the 17:00 report played it as a standard leg (as it did
+# Junior Caminero's H+R+RBI 1.5, demon from 15:34). It is not just staleness:
+# one 18:25 response listed Chet Holmgren Points 11.5 as standard under one
+# event id and goblin under a second id for the same game, three minutes
+# apart, and Gilgeous-Alexander's 3-PT 1.5 the other way round -- 91 of 4,149
+# live standard lines shared their line with another tier at 18:25, and the
+# feed's own timestamps cannot say which is true. A goblin pays less than the
+# standard multiplier, so the line is dropped rather than guessed at.
+# BoardLive.Board's load query carries this exact text (a test holds it).
+NOT_TIER_CONFLICT_SQL = (
+    "NOT (b.source = 'parlayapi' AND COALESCE(b.tier, 'standard') = 'standard' "
+    "AND EXISTS (SELECT 1 FROM board o WHERE o.source = 'parlayapi' "
+    "AND COALESCE(o.tier, 'standard') != 'standard' "
+    "AND COALESCE(o.status, '') != 'removed' AND o.player_key = b.player_key "
+    "AND o.stat_key = b.stat_key AND o.line = b.line AND o.league = b.league))")
+
+
 def live_rows() -> list[dict]:
     """Every parlayapi board row still live (seen within PULL_AFTER_S), in
     board_latest's schema -- the union the matcher and the report should read,
-    since any single poll misses 15-25% of the board.
+    since any single poll misses 15-25% of the board -- less any standard row
+    whose line is also live under another tier (NOT_TIER_CONFLICT_SQL).
 
     Rebuilt from board.db's columns, so fields the table does not keep come
     back as None; match_board and corr_bets read none of them.
@@ -498,8 +521,9 @@ def live_rows() -> list[dict]:
     for (pid, player, team, league, stat, line, tier, status, start,
          wager) in con.execute(
             "SELECT projection_id, player, team, league, stat, line, tier, "
-            "status, start_time, wager_sides FROM board "
+            "status, start_time, wager_sides FROM board b "
             "WHERE source = 'parlayapi' AND COALESCE(status, '') != 'removed' "
+            f"AND {NOT_TIER_CONFLICT_SQL} "
             "ORDER BY league, player"):
         out.append({
             "projection_id": pid, "league": league, "stat_type": stat,
