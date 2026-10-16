@@ -277,8 +277,12 @@ defmodule BoardLive.Recommendations.Shortlist do
         flashes = play.legs |> Enum.filter(&Map.get(&1, :flash?)) |> MapSet.new(& &1.player)
 
         cond do
-          not MapSet.disjoint?(names, players) -> {kept, players, flash}
-          not MapSet.disjoint?(flashes, flash) -> {kept, players, flash}
+          not MapSet.disjoint?(names, players) ->
+            {kept, players, flash}
+
+          not MapSet.disjoint?(flashes, flash) ->
+            {kept, players, flash}
+
           true ->
             {[play | kept], MapSet.union(players, names), MapSet.union(flash, flashes)}
         end
@@ -419,6 +423,38 @@ defmodule BoardLive.Recommendations.Shortlist do
   """
   def reject_moved_rows(legs, tiers \\ nil) do
     Enum.reject(legs, &moved?(&1, tiers || live_tiers()))
+  end
+
+  @doc """
+  reject_moved_rows/2 for raw MATCHES rather than built legs -- what the
+  Recommendations TAB ranks.
+
+  The push ran this check and the tab did not, so the two disagreed in the
+  worst direction: the screen kept offering the row the phone had already
+  dropped. 2026-10-15, George Kittle Receptions 5.5 was the tab's top pick as
+  standard after PrizePicks last listed it standard at 20:25 and relisted that
+  number as a demon at 21:04 -- held for up to Universe's 3 hours.
+
+  A match names its side `pp_side` and its promo flag `pp_flash`, where a leg
+  says `side` and `flash?`; the side falls back the way top_recommendations
+  does, so the side checked is the side shown.
+  """
+  def reject_moved_matches(matches, tiers \\ nil) do
+    tiers = tiers || live_tiers()
+    Enum.reject(matches, &moved?(as_leg(&1), tiers))
+  end
+
+  defp as_leg(m) do
+    side =
+      Map.get(m, :pp_side) ||
+        if((Map.get(m, :fair_prob_over) || 0) >= (Map.get(m, :fair_prob_under) || 0),
+          do: "Over",
+          else: "Under"
+        )
+
+    m
+    |> Map.put(:side, side)
+    |> Map.put(:flash?, Map.get(m, :pp_flash, false))
   end
 
   # The filter the matcher is ACTUALLY running, not the compiled-in default --
@@ -562,7 +598,7 @@ defmodule BoardLive.Recommendations.Shortlist do
       (scope ++
          header ++
          blocks ++
-         (if single, do: ["" | single], else: []) ++
+         if(single, do: ["" | single], else: []) ++
          [
            "",
            quote_note(plays),
@@ -635,10 +671,17 @@ defmodule BoardLive.Recommendations.Shortlist do
         m = div(Enum.min(secs), 60)
 
         cond do
-          m <= 0 -> "   [!! STARTED]"
-          m <= 15 -> "   [!! LOCKS IN #{m}m -- verify the line is still live]"
-          m < 180 -> "   [locks in #{m}m]"
-          true -> "   [locks in #{div(m, 60)}h#{String.pad_leading(to_string(rem(m, 60)), 2, "0")}m]"
+          m <= 0 ->
+            "   [!! STARTED]"
+
+          m <= 15 ->
+            "   [!! LOCKS IN #{m}m -- verify the line is still live]"
+
+          m < 180 ->
+            "   [locks in #{m}m]"
+
+          true ->
+            "   [locks in #{div(m, 60)}h#{String.pad_leading(to_string(rem(m, 60)), 2, "0")}m]"
         end
     end
   end

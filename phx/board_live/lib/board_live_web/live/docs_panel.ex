@@ -239,7 +239,7 @@ defmodule BoardLiveWeb.DocsPanel do
             name_key + market map + devig
           </text>
           <text x="400" y="432" text-anchor="middle" font-size="10" fill="#6b7280">
-            tier filter (Control tab), re-checked before each push
+            tier filter (Control tab), re-checked by push and tab
           </text>
           <%!-- board:matched topic --%>
           <rect x="285" y="480" width="230" height="40" rx="20" fill="#f3f4f6" stroke="#9ca3af" />
@@ -940,7 +940,11 @@ defmodule BoardLiveWeb.DocsPanel do
         sides for three days. So
         <code>BoardLive.Recommendations.Shortlist.reject_moved_rows/2</code>
         re-checks the live filter against the live board before anything is
-        pushed; it reads <code>BoardLive.Matcher.tier_filter()</code> rather than
+        pushed, and its match-shaped twin
+        <code>BoardLive.Recommendations.Shortlist.reject_moved_matches/2</code>
+        does the same for the Recommendations tab's pool (the tab skipped it until
+        2026-10-15 and kept George Kittle Receptions 5.5 as its top standard pick
+        after that number had become a demon); it reads <code>BoardLive.Matcher.tier_filter()</code> rather than
         the compiled-in default, so switching Demon on here still works and is
         not quietly vetoed downstream.
       </p>
@@ -1165,6 +1169,10 @@ defmodule BoardLiveWeb.DocsPanel do
         not configured to accept, or no longer takes that side. It is applied in
         BOTH the parlay pipeline and <code>best_single/1</code>, which are
         separate paths; screening only the first left the headline bet exposed.
+        The TAB ranks raw matches, not legs, so it went unchecked: it kept
+        showing a row the push had already dropped, for up to the pool's three
+        hours. <code>reject_moved_matches/2</code> now screens the tab's pool on
+        every five-second refresh.
       </p>
       <p>
         The tab recomputes on a five-second timer rather than per render.

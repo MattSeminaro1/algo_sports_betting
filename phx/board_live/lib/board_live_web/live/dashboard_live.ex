@@ -30,6 +30,7 @@ defmodule BoardLiveWeb.DashboardLive do
   # in a test, "eventually" is a flake.
   defp rec_refresh_ms,
     do: Application.get_env(:board_live, :rec_refresh_ms, @rec_refresh_ms)
+
   # How often buffered stream messages are actually rendered. See the
   # handle_info({:tick, ...}) clause for why this exists at all.
   @flush_interval_ms 250
@@ -192,8 +193,12 @@ defmodule BoardLiveWeb.DashboardLive do
     q = String.trim(q)
 
     cond do
-      q == "" -> {:noreply, socket}
-      not BoardLive.Agents.known?(name) -> {:noreply, put_flash(socket, :error, "unknown agent")}
+      q == "" ->
+        {:noreply, socket}
+
+      not BoardLive.Agents.known?(name) ->
+        {:noreply, put_flash(socket, :error, "unknown agent")}
+
       true ->
         BoardLive.Agents.ask(name, q, self())
         {:noreply, assign(socket, :agent_busy, name)}
@@ -371,10 +376,12 @@ defmodule BoardLiveWeb.DashboardLive do
         # down with it. Notify.push/3 already returns tagged tuples rather than
         # raising, so there is nothing to trap -- this is belt and braces.
         parent = self()
-        Task.start(fn -> send(parent, {:push_result, title, BoardLive.Notify.push(title, body)}) end)
 
-        {:noreply,
-         socket |> assign(:push_result, "sending…") |> assign(:push_at, now)}
+        Task.start(fn ->
+          send(parent, {:push_result, title, BoardLive.Notify.push(title, body)})
+        end)
+
+        {:noreply, socket |> assign(:push_result, "sending…") |> assign(:push_at, now)}
     end
   end
 
@@ -552,7 +559,6 @@ defmodule BoardLiveWeb.DashboardLive do
     end
   end
 
-
   # One render per @flush_interval_ms instead of one per message. 250ms is
   # four updates a second: past the point a human can read a scrolling table,
   # and ~38x fewer diffs than before.
@@ -671,13 +677,17 @@ defmodule BoardLiveWeb.DashboardLive do
   # keeps the newest -- a prop present in both collapses to one quote rather
   # than counting as two books agreeing.
   defp refresh_recommendations(socket) do
-    pool = BoardLive.Recommendations.Universe.all() ++ socket.assigns.matches
+    # RE-CHECKED AGAINST THE BOARD, as the push already was: a pool entry can
+    # describe a row PrizePicks has since retiered or pulled, and the tab must
+    # not offer what the phone has dropped. See Shortlist.reject_moved_matches/2.
+    pool =
+      (BoardLive.Recommendations.Universe.all() ++ socket.assigns.matches)
+      |> BoardLive.Recommendations.Shortlist.reject_moved_matches()
 
     socket
     |> assign(:rec_universe, pool)
     |> assign(:rec_refreshed_at, now_ms())
   end
-
 
   defp poll_sport_stats do
     for sport <- BoardLive.ParlaySupervisor.sports() do
@@ -809,12 +819,13 @@ defmodule BoardLiveWeb.DashboardLive do
     ~H"""
     <div class="mx-auto max-w-4xl p-6">
       <h1 class="text-2xl font-bold mb-1">Board Live</h1>
+      
       <p class="text-sm text-gray-500 mb-4">
         Rows below are live ParlayAPI quotes over a real websocket
         (BoardLive.ParlaySocket, {length(BoardLive.ParlaySupervisor.sports())} sports).
         See the Docs tab for details.
       </p>
-
+      
       <div class="flex gap-1 border-b mb-4 flex-wrap">
         <.tab_button tab="live" current={@tab} label={"Live Board (#{@tick_count})"} />
         <.tab_button tab="matched" current={@tab} label={"Matched Props (#{@match_count})"} />
@@ -827,41 +838,55 @@ defmodule BoardLiveWeb.DashboardLive do
         <.tab_button tab="agents" current={@tab} label="Agents" />
         <.tab_button tab="docs" current={@tab} label="Docs" />
       </div>
-
+      
       <div :if={@tab == "live"}>
         <.stream_filter selected={@live_sport_filter} event="filter_live_sport" />
         <table class="w-full text-sm">
           <thead>
             <tr class="text-left border-b">
               <th class="py-1 pr-3">Sport</th>
+              
               <th class="py-1 pr-3">Player</th>
+              
               <th class="py-1 pr-3">Market</th>
+              
               <th class="py-1 pr-3">Line</th>
+              
               <th class="py-1 pr-3">Odds (O/U)</th>
+              
               <th class="py-1 pr-3">Book</th>
+              
               <th class="py-1 pr-3">At (CT)</th>
             </tr>
           </thead>
+          
           <tbody>
             <tr
               :for={r <- filter_by_sport(@rows, @live_sport_filter)}
               class="border-b border-gray-100"
             >
               <td class="py-1 pr-3 font-mono text-xs">{r.sport}</td>
+              
               <td class="py-1 pr-3">{r.player}</td>
+              
               <td class="py-1 pr-3">{r.market}</td>
+              
               <td class="py-1 pr-3">{r.line}</td>
+              
               <td class="py-1 pr-3 font-mono">
                 {format_odds(r.over_american)} / {format_odds(r.under_american)}
               </td>
+              
               <td class="py-1 pr-3">{r.book}</td>
+              
               <td class="py-1 pr-3 text-gray-400">{BoardLive.LocalTime.format(r.at, "%H:%M:%S")}</td>
             </tr>
           </tbody>
         </table>
+        
         <p :if={@rows == []} class="text-gray-400 italic">waiting for the first tick...</p>
       </div>
-
+      
       <div :if={@tab == "matched"}>
         <p class="text-xs text-gray-500 mb-2">
           A live quote joined to a real PrizePicks board row by player + mapped
@@ -869,52 +894,70 @@ defmodule BoardLiveWeb.DashboardLive do
           with BoardLive.Devig. <code>line_match</code> is false when PrizePicks' line
           differs from the book's -- itself a signal, not an error.
         </p>
-        <.stream_filter selected={@matched_sport_filter} event="filter_matched_sport" />
+         <.stream_filter selected={@matched_sport_filter} event="filter_matched_sport" />
         <table class="w-full text-sm">
           <thead>
             <tr class="text-left border-b">
               <th class="py-1 pr-3">Sport</th>
+              
               <th class="py-1 pr-3">Player</th>
+              
               <th class="py-1 pr-3">Market</th>
+              
               <th class="py-1 pr-3">PP Line</th>
+              
               <th class="py-1 pr-3">Book Line</th>
+              
               <th class="py-1 pr-3">Fair P(Over)</th>
+              
               <th class="py-1 pr-3">Tier</th>
+              
               <th class="py-1 pr-3">Book</th>
             </tr>
           </thead>
+          
           <tbody>
             <tr
               :for={m <- filter_by_sport(@matches, @matched_sport_filter)}
               class="border-b border-gray-100"
             >
               <td class="py-1 pr-3 font-mono text-xs">{m.sport}</td>
+              
               <td class="py-1 pr-3">{m.player}</td>
+              
               <td class="py-1 pr-3">{m.market}</td>
+              
               <td class="py-1 pr-3">{m.pp_line}</td>
+              
               <td class="py-1 pr-3">
                 {m.book_line}
                 <span :if={!m.line_match} class="text-amber-600" title="line differs from PrizePicks">
                   *
                 </span>
               </td>
+              
               <td class="py-1 pr-3 font-mono">{m.fair_prob_over}</td>
+              
               <td class="py-1 pr-3">{m.pp_tier}</td>
+              
               <td class="py-1 pr-3">{m.book}</td>
             </tr>
           </tbody>
         </table>
+        
         <p :if={@matches == []} class="text-gray-400 italic">
           waiting for a live quote to match against the board...
         </p>
       </div>
+      
       <div :if={@tab == "recommendations"}>
         <p class="text-xs text-gray-500 mb-2">
           <strong>Side is the PrizePicks line's direction, not the book's.</strong>
           The books quote one number and PrizePicks offers another 45% of the
           time, so a row is ranked by how much SOFTER the PrizePicks line is:
           books saying 52% to clear 40 while PrizePicks offers 20 means
-          clearing 20 is <em>at least</em> 52% -- guaranteed, because a lower
+          clearing 20 is <em>at least</em>
+          52% -- guaranteed, because a lower
           line is always easier. That is why those rows show &ge; and why
           Fair Prob is a floor, not an estimate. Turning the floor into a point
           estimate needs a distribution model calibrated against graded
@@ -926,13 +969,12 @@ defmodule BoardLiveWeb.DashboardLive do
           probability curve, not ported here). A real edge signal, a
           simplified one -- see Docs.
         </p>
-
+        
         <.stream_filter selected={@recommendations_sport_filter} event="filter_recommendations_sport" />
         <.rec_filter_bar filters={@rec_filters} /> <% rec_matches =
           @rec_universe
           |> filter_by_sport(@recommendations_sport_filter)
           |> BoardLive.Recommendations.Filters.legs(@rec_filters) %>
-
         <div class="flex items-center gap-3 my-2">
           <button
             phx-click="push_shortlist"
@@ -941,60 +983,86 @@ defmodule BoardLiveWeb.DashboardLive do
           >
             Push top 3 to phone
           </button>
-          <span :if={@push_result} class="text-xs text-gray-500">{@push_result}</span>
+           <span :if={@push_result} class="text-xs text-gray-500">{@push_result}</span>
         </div>
+        
         <table class="w-full text-sm">
           <thead>
             <tr class="text-left border-b">
               <th class="py-1 pr-3">Player</th>
+              
               <th class="py-1 pr-3">Sport</th>
+              
               <th class="py-1 pr-3">Market</th>
+              
               <th class="py-1 pr-3">Tier</th>
+              
               <th class="py-1 pr-3">Side</th>
+              
               <th class="py-1 pr-3">PP Line</th>
+              
               <th class="py-1 pr-3">Book Line</th>
+              
               <th class="py-1 pr-3">Book(s)</th>
+              
               <th class="py-1 pr-3">Fair Prob</th>
+              
               <th class="py-1 pr-3">Edge</th>
+              
               <th class="py-1 pr-3">PP line</th>
+              
               <th class="py-1 pr-3">To game</th>
             </tr>
           </thead>
+          
           <tbody>
             <tr :for={r <- top_recommendations(rec_matches)} class="border-b border-gray-100">
               <td class="py-1 pr-3">{r.player}</td>
+              
               <td class="py-1 pr-3 font-mono text-xs">{r.sport}</td>
+              
               <td class="py-1 pr-3">{r.market}</td>
+              
               <td class="py-1 pr-3 capitalize">{r.tier}</td>
+              
               <td class="py-1 pr-3 font-medium">{r.side}</td>
+              
               <td class="py-1 pr-3">
                 {r.pp_line}
                 <span :if={r.flash} class="text-orange-600 text-xs font-semibold">
                   FLASH from {r.base_line}
                 </span>
               </td>
+              
               <td class="py-1 pr-3">{r.book_line}</td>
+              
               <td class="py-1 pr-3 text-xs">{Enum.join(r.books, ", ")}</td>
+              
               <td class="py-1 pr-3 font-mono">
                 <span :if={!r.line_match} class="text-gray-400">&ge;</span>{r.prob}
               </td>
+              
               <td class="py-1 pr-3 font-mono text-green-600">+{r.edge}</td>
+              
               <td class="py-1 pr-3 font-mono">
                 <span :if={r.line_edge > 0} class="text-blue-600">
                   {Float.round(r.line_edge * 100, 1)}% softer
                 </span>
-                <span :if={r.line_edge == 0.0} class="text-gray-400">exact</span>
+                 <span :if={r.line_edge == 0.0} class="text-gray-400">exact</span>
               </td>
+              
               <td class="py-1 pr-3 font-mono text-xs">{format_countdown(r.secs_to_game)}</td>
             </tr>
           </tbody>
         </table>
+        
         <p :if={rec_matches == []} class="text-gray-400 italic">
           no matches yet -- Recommendations ranks Matched Props, nothing to rank
           until that tab has rows.
         </p>
-
+        
         <h3 class="text-sm font-semibold mt-6 mb-1">Possible parlays (same-team pairs)</h3>
+        
         <p class="text-xs text-gray-500 mb-2">
           NOT a measured correlation study -- same team is a CANDIDATE signal
           (what research/correlation.py exists to verify empirically
@@ -1005,31 +1073,44 @@ defmodule BoardLiveWeb.DashboardLive do
           Docs for why this is directionally conservative, not optimistic,
           if teammates really are positively correlated.
         </p>
-        <% pairs = BoardLive.Correlation.candidate_pairs(rec_matches) %>
+         <% pairs = BoardLive.Correlation.candidate_pairs(rec_matches) %>
         <table class="w-full text-sm">
           <thead>
             <tr class="text-left border-b">
               <th class="py-1 pr-3">Team</th>
+              
               <th class="py-1 pr-3">Leg 1</th>
+              
               <th class="py-1 pr-3">Leg 2</th>
+              
               <th class="py-1 pr-3">Joint Prob</th>
+              
               <th class="py-1 pr-3">Multiplier</th>
+              
               <th class="py-1 pr-3">Breakeven</th>
+              
               <th class="py-1 pr-3">EV</th>
             </tr>
           </thead>
+          
           <tbody>
             <tr :for={p <- pairs} class="border-b border-gray-100">
               <td class="py-1 pr-3 font-mono text-xs">{p.team}</td>
+              
               <td class="py-1 pr-3">
                 {p.leg_a.side} {p.leg_a.player} {p.leg_a.market} {p.leg_a.pp_line}
               </td>
+              
               <td class="py-1 pr-3">
                 {p.leg_b.side} {p.leg_b.player} {p.leg_b.market} {p.leg_b.pp_line}
               </td>
+              
               <td class="py-1 pr-3 font-mono">{p.joint_prob_independent}</td>
+              
               <td class="py-1 pr-3 font-mono">{p.multiplier}x</td>
+              
               <td class="py-1 pr-3 font-mono">{p.breakeven_prob}</td>
+              
               <td class={[
                 "py-1 pr-3 font-mono",
                 if(p.ev > 0, do: "text-green-600", else: "text-gray-400")
@@ -1039,11 +1120,13 @@ defmodule BoardLiveWeb.DashboardLive do
             </tr>
           </tbody>
         </table>
+        
         <p :if={pairs == []} class="text-gray-400 italic">
           no same-team pairs among current matches yet
         </p>
-
+        
         <h3 class="text-sm font-semibold mt-6 mb-1">Possible legs (2-6 leg parlays)</h3>
+        
         <p class="text-xs text-gray-500 mb-2">
           General parlay construction, not a correlation candidate list --
           the opposite requirement from the table above: every parlay here
@@ -1057,7 +1140,7 @@ defmodule BoardLiveWeb.DashboardLive do
           the same unverified assumption. Multiplier/Breakeven are the real
           PrizePicks Power numbers for that many legs.
         </p>
-        <% parlays =
+         <% parlays =
           BoardLive.ParlayBuilder.possible_parlays(rec_matches,
             sizes: BoardLive.Recommendations.Filters.sizes(@rec_filters, 2..6)
           )
@@ -1066,24 +1149,37 @@ defmodule BoardLiveWeb.DashboardLive do
           <thead>
             <tr class="text-left border-b">
               <th class="py-1 pr-3">Legs</th>
+              
               <th class="py-1 pr-3">Teams</th>
+              
               <th class="py-1 pr-3">Picks</th>
+              
               <th class="py-1 pr-3">Joint Prob</th>
+              
               <th class="py-1 pr-3">Multiplier</th>
+              
               <th class="py-1 pr-3">Breakeven</th>
+              
               <th class="py-1 pr-3">EV</th>
             </tr>
           </thead>
+          
           <tbody>
             <tr :for={p <- parlays} class="border-b border-gray-100">
               <td class="py-1 pr-3">{p.size}</td>
+              
               <td class="py-1 pr-3 font-mono text-xs">{Enum.join(p.teams, ", ")}</td>
+              
               <td class="py-1 pr-3 text-xs">
                 <div :for={leg <- p.legs}>{leg.side} {leg.player} {leg.market} {leg.pp_line}</div>
               </td>
+              
               <td class="py-1 pr-3 font-mono">{p.joint_prob_independent}</td>
+              
               <td class="py-1 pr-3 font-mono">{p.multiplier}x</td>
+              
               <td class="py-1 pr-3 font-mono">{p.breakeven_prob}</td>
+              
               <td class={[
                 "py-1 pr-3 font-mono",
                 if(p.ev > 0, do: "text-green-600", else: "text-gray-400")
@@ -1093,22 +1189,27 @@ defmodule BoardLiveWeb.DashboardLive do
             </tr>
           </tbody>
         </table>
+        
         <p :if={parlays == []} class="text-gray-400 italic">
           need at least 2 different teams among current matches to build a parlay
         </p>
       </div>
+      
       <div :if={@tab == "performance"}>
         <% s = @perf_summary %> <% this_month = List.first(@perf_months) %>
         <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
           <.stat_tile label="Deposited" value={format_cents(s.deposited_cents)}>
             {s.n_deposits} deposits since {format_date(s.first_at)}
           </.stat_tile>
+          
           <.stat_tile label="Withdrawn" value={format_cents(s.withdrawn_cents)}>
             {s.n_withdrawals} withdrawals
           </.stat_tile>
+          
           <.stat_tile label="Net" value={format_signed_cents(s.net_cents)} tone={s.net_cents}>
             withdrawn minus deposited
           </.stat_tile>
+          
           <.stat_tile
             label={if this_month, do: this_month.label, else: "This month"}
             value={format_signed_cents(this_month && this_month.net_cents)}
@@ -1120,74 +1221,94 @@ defmodule BoardLiveWeb.DashboardLive do
               else: "nothing yet"}
           </.stat_tile>
         </div>
-
+        
         <div class="border rounded p-3 mb-4">
           <div class="flex flex-wrap items-baseline justify-between gap-2 mb-1">
             <h3 class="text-sm font-semibold">Net over time</h3>
+            
             <span class="text-xs text-gray-500">
               withdrawn minus deposited after every transaction; hover for each one
             </span>
           </div>
-          <.cash_chart points={@perf_curve} />
+           <.cash_chart points={@perf_curve} />
         </div>
-
+        
         <h3 class="text-sm font-semibold mb-1">By month</h3>
+        
         <div class="overflow-x-auto mb-4">
           <table class="w-full text-sm">
             <thead>
               <tr class="text-left border-b">
                 <th class="py-1 pr-3">Month (CT)</th>
+                
                 <th class="py-1 pr-3 text-right">Deposited</th>
+                
                 <th class="py-1 pr-3 text-right">Withdrawn</th>
+                
                 <th class="py-1 pr-3 text-right">Net</th>
+                
                 <th class="py-1 pr-3 text-right"># deposits</th>
+                
                 <th class="py-1 pr-3 text-right"># withdrawals</th>
               </tr>
             </thead>
+            
             <tbody>
               <tr :for={m <- @perf_months} class="border-b border-gray-100">
                 <td class="py-1 pr-3 whitespace-nowrap">{m.label}</td>
+                
                 <td class="py-1 pr-3 text-right font-mono">{format_cents(m.deposited_cents)}</td>
+                
                 <td class="py-1 pr-3 text-right font-mono">{format_cents(m.withdrawn_cents)}</td>
+                
                 <td class={["py-1 pr-3 text-right font-mono", tone_class(m.net_cents)]}>
                   {format_signed_cents(m.net_cents)}
                 </td>
+                
                 <td class="py-1 pr-3 text-right">{m.n_deposits}</td>
+                
                 <td class="py-1 pr-3 text-right">{m.n_withdrawals}</td>
               </tr>
             </tbody>
           </table>
         </div>
+        
         <p :if={@perf_months == []} class="text-gray-400 italic mb-4">
           no deposits or withdrawals recorded yet
         </p>
-
+        
         <h3 class="text-sm font-semibold mb-1">Recent deposits &amp; withdrawals</h3>
+        
         <div class="overflow-x-auto mb-4">
           <table class="w-full text-sm">
             <thead>
               <tr class="text-left border-b">
                 <th class="py-1 pr-3">When (CT)</th>
+                
                 <th class="py-1 pr-3">Type</th>
+                
                 <th class="py-1 pr-3 text-right">Amount</th>
+                
                 <th class="py-1 pr-3">Method</th>
               </tr>
             </thead>
+            
             <tbody>
               <tr :for={t <- @perf_recent} class="border-b border-gray-100">
                 <td class="py-1 pr-3 text-gray-500 whitespace-nowrap">{format_iso(t.created_at)}</td>
+                
                 <td class="py-1 pr-3 capitalize">{t.kind}</td>
+                
                 <td class={["py-1 pr-3 text-right font-mono", tone_class(t.net_cents)]}>
                   {format_signed_cents(t.net_cents)}
                 </td>
+                
                 <td class="py-1 pr-3 text-xs text-gray-500">{t.method || "-"}</td>
               </tr>
             </tbody>
           </table>
         </div>
-
-        <.reconcile_panel run={@last_reconcile} request={@reconcile_request} />
-
+         <.reconcile_panel run={@last_reconcile} request={@reconcile_request} />
         <%!-- phx-mounted ignore_attributes("open"): this LiveView re-renders
         every second (:poll_control), and each patch reset a <details> the
         server never marked open back to closed -- a click opened it for
@@ -1197,6 +1318,7 @@ defmodule BoardLiveWeb.DashboardLive do
           <summary class="text-sm font-semibold cursor-pointer">
             How these numbers are computed
           </summary>
+          
           <div class="text-xs text-gray-600 space-y-2 mt-2">
             <p>
               Only money moving in and out of the account: every <code>deposit</code>
@@ -1206,12 +1328,14 @@ defmodule BoardLiveWeb.DashboardLive do
               Stakes, payouts and promos are not counted. Net is withdrawn minus
               deposited, so positive means more has come out than went in.
             </p>
+            
             <p>
               Months are Chicago calendar months. PrizePicks' ledger starts in
               January 2025; any deposits before that are not in these totals
               (the daily check reports the difference against the account's
               lifetime total).
             </p>
+            
             <p>
               <strong>Live:</strong>
               a deposit or withdrawal captured by the browser extension shows up
@@ -1223,6 +1347,7 @@ defmodule BoardLiveWeb.DashboardLive do
           </div>
         </details>
       </div>
+      
       <div :if={@tab == "coverage"}>
         <p class="text-xs text-gray-500 mb-3">
           <code>run/coverage_audit.py</code> is a DIFFERENT thing and stays Python
@@ -1235,32 +1360,35 @@ defmodule BoardLiveWeb.DashboardLive do
           a live quote actually get matched against it, and how much of the
           real board is even reachable that way.
         </p>
-
+        
         <h3 class="text-sm font-semibold mt-4 mb-1">How a quote gets matched, in order</h3>
+        
         <p class="text-xs text-gray-500 mb-2">
           <code>BoardLive.Matcher.match/3</code>, one <code>with</code> chain --
           every step below has to succeed, in this order, or the quote is
           simply not matched (never matched wrong; see BoardLive.MarketMap's
           own moduledoc for why a guess is worse than a miss).
         </p>
+        
         <ol class="list-decimal pl-5 text-sm space-y-1 mb-3">
           <li>
-            <strong>Name join.</strong>
-            <code>BoardLive.Names.name_key(quote.player)</code>
+            <strong>Name join.</strong> <code>BoardLive.Names.name_key(quote.player)</code>
             looks up <code>BoardLive.Board</code>'s
             in-memory index -- the same normalization <code>shared/names.py</code>
             uses, so "A. Judge" and "Aaron Judge"
             key identically. No board rows for this name at all -> no match.
           </li>
+          
           <li>
-            <strong>Market join.</strong>
-            <code>BoardLive.MarketMap.to_stat_type/1</code> converts the quote's ParlayAPI
+            <strong>Market join.</strong> <code>BoardLive.MarketMap.to_stat_type/1</code>
+            converts the quote's ParlayAPI
             market key (e.g. <code>player_home_runs</code>) to a PrizePicks
             stat_type string (e.g. <code>"Home Runs"</code>) -- the table
             below. A market key not in that table (see "Unmapped markets" on
             the Control tab for what's actually being missed live) fails
             here, before any board row is even filtered.
           </li>
+          
           <li>
             <strong>Stat + tier filter.</strong>
             Of the board rows for that player, keep only the ones whose <code>stat_type</code>
@@ -1270,33 +1398,36 @@ defmodule BoardLiveWeb.DashboardLive do
             Unchecking a tier here means a quote can satisfy every other
             step and still not match.
           </li>
+          
           <li>
             <strong>Takeable-side check.</strong>
             The side the step above chose has to be a side PrizePicks will
-            actually accept. <code>board.wager_sides</code> is
-            <code>over</code>, <code>under</code> or
-            <code>under_or_over</code>, and a match whose chosen side is not
+            actually accept. <code>board.wager_sides</code>
+            is <code>over</code>, <code>under</code>
+            or <code>under_or_over</code>, and a match whose chosen side is not
             offered is DROPPED rather than switched -- if the under is the
             value side then the over is a bet the model thinks is bad, so
             offering it instead would recommend a negative-EV leg to fill a
-            slot. Added 2026-09-30 after the push recommended
-            <em>Under 1.5 shots on goal</em> on an over-only demon: a demon's
+            slot. Added 2026-09-30 after the push recommended <em>Under 1.5 shots on goal</em>
+            on an over-only demon: a demon's
             line is set above the true line by design, so the under is always
             the value side and its displacement is the largest on the board --
             the logic that found an edge was the logic that found unplaceable
             bets, and it ranked them first. The tier filter does not cover it
-            (1,061 <em>standard</em> rows are over-only, and a line can be
-            re-tiered after it was matched). A NULL
-            <code>wager_sides</code> is kept: the field is missing from some
+            (1,061 <em>standard</em>
+            rows are over-only, and a line can be
+            re-tiered after it was matched). A NULL <code>wager_sides</code>
+            is kept: the field is missing from some
             capture paths rather than false.
           </li>
+          
           <li>
-            <strong>Devig.</strong>
-            <code>BoardLive.Devig.devig_two_way/2</code> needs real American
+            <strong>Devig.</strong> <code>BoardLive.Devig.devig_two_way/2</code> needs real American
             odds on both sides of the quote. A quote with a missing or
             malformed price fails here regardless of how well everything
             else lines up -- it isn't a real two-way price.
           </li>
+          
           <li>
             <strong>Line selection.</strong>
             Among whatever board rows survive every step above, the CLOSEST
@@ -1310,22 +1441,25 @@ defmodule BoardLiveWeb.DashboardLive do
             point on the same real leg.
           </li>
         </ol>
-
+        
         <h3 class="text-sm font-semibold mt-4 mb-1">
           The {map_size(BoardLive.MarketMap.known_markets_map())} markets step 2 actually knows,
           by league
         </h3>
+        
         <p class="text-xs text-gray-500 mb-2">
           A deliberate subset of <code>batch_pickem/league_markets.py</code>'s
           full,
-          hand-curated table -- just the markets observed live across the
-          {length(BoardLive.ParlaySupervisor.sports())} streamed sports
+          hand-curated table -- just the markets observed live across the {length(
+            BoardLive.ParlaySupervisor.sports()
+          )} streamed sports
           ({Enum.join(BoardLive.ParlaySupervisor.sports(), ", ")}), verified against real
           stat_type strings pulled from the board. Anything not listed here
           is real, narrower coverage, not a bug -- see the Docs tab's
           BoardLive.MarketMap section for the full reasoning and its one
           known ambiguity (<code>player_strikeouts</code>).
         </p>
+        
         <p class="text-xs text-gray-500 mb-2">
           Grouped by <code>board.league</code> (the board row's own field --
           PrizePicks' spelling, e.g. "CFB" for college football, not
@@ -1338,25 +1472,31 @@ defmodule BoardLiveWeb.DashboardLive do
           BoardLive.Matcher.match/3 checks league/sport at all -- name +
           stat_type + tier is the entire join, see step 1 above).
         </p>
+        
         <div :for={{league, rows} <- known_markets_by_league()} class="mb-4">
           <h4 class="text-xs font-semibold text-gray-600 mb-1">
             {league} ({length(rows)})
           </h4>
+          
           <table class="w-full text-sm mb-1">
             <thead>
               <tr class="text-left border-b">
                 <th class="py-1 pr-3">ParlayAPI market key</th>
+                
                 <th class="py-1 pr-3">PrizePicks stat_type</th>
               </tr>
             </thead>
+            
             <tbody>
               <tr :for={{market_key, stat_type} <- rows} class="border-b border-gray-100">
                 <td class="py-1 pr-3 font-mono text-xs">{market_key}</td>
+                
                 <td class="py-1 pr-3">{stat_type}</td>
               </tr>
             </tbody>
           </table>
         </div>
+        
         <p class="text-xs text-gray-500">
           The real-time gap in step 2 -- market keys actually seen live that
           aren't in this table yet -- is the Control tab's "Unmapped
@@ -1365,6 +1505,7 @@ defmodule BoardLiveWeb.DashboardLive do
           controls already are.
         </p>
       </div>
+      
       <div :if={@tab == "control"}>
         <p class="text-xs text-gray-500 mb-3">
           Rates are computed over a 1s poll window, not a running average --
@@ -1373,10 +1514,11 @@ defmodule BoardLiveWeb.DashboardLive do
           it back up calls Supervisor.restart_child/2 -- the connection
           reopens fresh (session_frames and delay_ms both reset), not resumed.
         </p>
-
+        
         <div class="border rounded p-3 mb-4">
           <div class="flex items-center justify-between mb-1">
             <div class="font-medium text-sm">Scheduled push to phone</div>
+            
             <button
               phx-click="toggle_push_paused"
               class={[
@@ -1390,11 +1532,13 @@ defmodule BoardLiveWeb.DashboardLive do
               {if @pusher.paused, do: "PAUSED -- resume", else: "pause"}
             </button>
           </div>
+          
           <p :if={@pusher.paused} class="text-xs text-amber-700 mb-1">
             Paused. The schedule below is kept, and nothing is sent -- a time
             that comes round while paused is skipped, not queued, so resuming
             will not fire one you already silenced.
           </p>
+          
           <p class="text-xs text-gray-500 mb-2">
             Sends the same top-3 shortlist the Recommendations tab pushes, on a
             timer, with no browser open -- it keeps its own match window rather
@@ -1402,6 +1546,7 @@ defmodule BoardLiveWeb.DashboardLive do
             shortlist sends nothing instead</strong>, so an unchanged board stays
             quiet. The manual button still works and is unaffected.
           </p>
+          
           <form id="push-interval" phx-change="set_push_interval" class="flex items-center gap-3">
             <label class="text-xs text-gray-500 w-20">Every</label>
             <select name="minutes" class="border rounded px-2 py-1 text-sm">
@@ -1413,11 +1558,12 @@ defmodule BoardLiveWeb.DashboardLive do
                 {label}
               </option>
             </select>
+            
             <span class="text-xs text-gray-500">
               {@pusher.window} matches held · {@pusher.sent_count} sent · {@pusher.suppressed_count} suppressed
             </span>
           </form>
-
+          
           <form id="push-at" phx-submit="set_push_times" class="flex items-center gap-3 mt-2">
             <label class="text-xs text-gray-500 w-20">At</label>
             <input
@@ -1426,67 +1572,83 @@ defmodule BoardLiveWeb.DashboardLive do
               value={Enum.join(@pusher.at_times, ", ")}
               placeholder="17:00, 09:30"
               class="border rounded px-2 py-1 text-sm font-mono w-40"
-            />
-            <button type="submit" class="px-2 py-1 rounded border text-xs">set</button>
+            /> <button type="submit" class="px-2 py-1 rounded border text-xs">set</button>
             <span :if={@pusher.next_at} class="text-xs text-gray-500">
               next at {@pusher.next_at} local
             </span>
+            
             <span :if={@pusher.at_times == []} class="text-xs text-gray-400">
               no fixed times
             </span>
           </form>
+          
           <p class="text-xs text-gray-500 mt-1">
             <strong>"Every" answers how often; "At" answers when.</strong>
             An interval drifts with whenever the service last restarted, so it
             cannot land beside the 17:00 batch -- set a time for that. Both may
-            be on at once, times are LOCAL, and a time more than
-            {BoardLive.Recommendations.Pusher.grace_minutes()}m late (service
+            be on at once, times are LOCAL, and a time more than {BoardLive.Recommendations.Pusher.grace_minutes()}m late (service
             was down) is skipped rather than sent for a slate that has moved on.
           </p>
+          
           <div :if={@push_times_error} class="text-xs text-red-600 mt-1">
             {if @push_times_error == "scheduler is not running",
               do: "the scheduler is not running -- nothing was changed",
               else: "not a 24h HH:MM time: #{@push_times_error}"}
           </div>
+          
           <div :if={@pusher.last_result} class="text-xs text-gray-500 mt-1">
             last: {@pusher.last_result}
           </div>
         </div>
-
+        
         <div class="flex gap-6 mb-4">
           <div>
             <div class="text-2xl font-mono">{@tick_rate}/s</div>
+            
             <div class="text-xs text-gray-500">quotes reaching the matcher</div>
           </div>
+          
           <div>
             <div class="text-2xl font-mono">{@match_rate}/s</div>
+            
             <div class="text-xs text-gray-500">matched against the board</div>
           </div>
         </div>
-
+        
         <table class="w-full text-sm">
           <thead>
             <tr class="text-left border-b">
               <th class="py-1 pr-3">Sport</th>
+              
               <th class="py-1 pr-3">On</th>
+              
               <th class="py-1 pr-3">Connected</th>
+              
               <th class="py-1 pr-3">Published</th>
+              
               <th class="py-1 pr-3">Backoff</th>
+              
               <th class="py-1 pr-3"></th>
             </tr>
           </thead>
+          
           <tbody>
             <tr :for={s <- @sport_stats} class="border-b border-gray-100">
               <td class="py-1 pr-3 font-mono">{s.sport}</td>
+              
               <td class="py-1 pr-3">
                 <span :if={s.running?} class="text-green-600">on</span>
                 <span :if={!s.running?} class="text-gray-400">off</span>
               </td>
+              
               <td class="py-1 pr-3">
                 {if is_map(s.stats) and s.stats.connected?, do: "yes", else: "no"}
               </td>
+              
               <td class="py-1 pr-3">{if is_map(s.stats), do: s.stats.published_count, else: "-"}</td>
+              
               <td class="py-1 pr-3">{if is_map(s.stats), do: "#{s.stats.delay_ms}ms", else: "-"}</td>
+              
               <td class="py-1 pr-3">
                 <button
                   phx-click="toggle_sport"
@@ -1499,8 +1661,9 @@ defmodule BoardLiveWeb.DashboardLive do
             </tr>
           </tbody>
         </table>
-
+        
         <h3 class="text-sm font-semibold mt-5 mb-1">Tier filter (matching, not the stream)</h3>
+        
         <p class="text-xs text-gray-500 mb-2">
           Restricts which PrizePicks tiers BoardLive.Matcher will match
           against -- a book quote for a tier you've unchecked here is simply
@@ -1511,6 +1674,7 @@ defmodule BoardLiveWeb.DashboardLive do
           Unchecking every tier stops matching (and therefore match-driven
           streaming output) entirely without stopping a single connection.
         </p>
+        
         <div class="flex gap-4">
           <label
             :for={tier <- BoardLive.Matcher.all_tiers()}
@@ -1524,8 +1688,9 @@ defmodule BoardLiveWeb.DashboardLive do
             /> {tier}
           </label>
         </div>
-
+        
         <h3 class="text-sm font-semibold mt-6 mb-1">Unmapped markets</h3>
+        
         <p class="text-xs text-gray-500 mb-2">
           ParlayAPI market keys seen live that BoardLive.MarketMap has no
           stat_type for -- the same gap run/coverage_audit.py surfaces for
@@ -1535,29 +1700,34 @@ defmodule BoardLiveWeb.DashboardLive do
           failure mode, so this is for a human to check against the real
           board and decide, not something this page fills in on its own.
         </p>
+        
         <p :if={@unmapped_markets == %{}} class="text-gray-400 italic">
           none seen this run
         </p>
+        
         <table :if={@unmapped_markets != %{}} class="w-full text-sm">
           <thead>
             <tr class="text-left border-b">
               <th class="py-1 pr-3">Market key</th>
+              
               <th class="py-1 pr-3">Times seen</th>
             </tr>
           </thead>
+          
           <tbody>
             <tr
               :for={{market, count} <- Enum.sort_by(@unmapped_markets, fn {_k, v} -> -v end)}
               class="border-b border-gray-100"
             >
               <td class="py-1 pr-3 font-mono">{market}</td>
+              
               <td class="py-1 pr-3">{count}</td>
             </tr>
           </tbody>
         </table>
-
+        
         <h3 class="text-sm font-semibold mt-6 mb-1">Data lake</h3>
-
+        
         <p class="text-xs text-gray-500 mb-2">
           BoardLive.Lake.Monitor scans data/events every 5 minutes;
           BoardLive.Lake.Compactor gzips finished (non-today) partitions
@@ -1567,7 +1737,7 @@ defmodule BoardLiveWeb.DashboardLive do
           safety story. Numbers below are from those cached scans, not
           recomputed on every click.
         </p>
-
+        
         <div :if={@lake_stats} class="flex flex-wrap gap-6 mb-3">
           <div>
             <div class={[
@@ -1576,39 +1746,42 @@ defmodule BoardLiveWeb.DashboardLive do
             ]}>
               {format_bytes(@lake_stats.total_bytes)}
             </div>
-
+            
             <div class="text-xs text-gray-500">
               total on disk (warn at {format_bytes(@lake_stats.warn_bytes)})
             </div>
           </div>
-
+          
           <div>
             <div class="text-2xl font-mono">{@lake_stats.raw_files}</div>
+            
             <div class="text-xs text-gray-500">raw .jsonl partitions</div>
           </div>
-
+          
           <div>
             <div class="text-2xl font-mono">{@lake_stats.compressed_files}</div>
+            
             <div class="text-xs text-gray-500">compressed .jsonl.gz partitions</div>
           </div>
-
+          
           <div>
             <div class="text-2xl font-mono">{@lake_stats.days}</div>
+            
             <div class="text-xs text-gray-500">
               days on disk ({@lake_stats.oldest_date || "-"} to {@lake_stats.newest_date || "-"})
             </div>
           </div>
         </div>
-
+        
         <p :if={@lake_stats && @lake_stats.over_warn?} class="text-sm text-red-600 mb-3">
           Over the configured warn threshold -- consider purging old partitions below.
         </p>
-
+        
         <p :if={!@lake_stats} class="text-gray-400 italic mb-3">
           BoardLive.Lake.Monitor isn't running (normal with :start_archive
           false, e.g. under `mix test`).
         </p>
-
+        
         <div class="flex items-center gap-3 mb-4">
           <button
             phx-click="compact_lake_now"
@@ -1616,17 +1789,17 @@ defmodule BoardLiveWeb.DashboardLive do
           >
             Compact now
           </button>
-
+          
           <span :if={@compactor_stats} class="text-xs text-gray-500">
             last run {format_epoch_dt(@compactor_stats.at)}: compacted {@compactor_stats.partitions},
             failed {@compactor_stats.failed}, saved {format_bytes(@compactor_stats.saved)}
           </span>
-
+          
           <span :if={!@compactor_stats} class="text-xs text-gray-400 italic">
             no compaction run yet this boot
           </span>
         </div>
-
+        
         <form
           id="purge-lake-form"
           phx-change="set_purge_days"
@@ -1643,7 +1816,7 @@ defmodule BoardLiveWeb.DashboardLive do
               class="border rounded px-2 py-1 w-24"
             />
           </div>
-
+          
           <button
             type="submit"
             data-confirm={"Permanently delete every data/events partition older than #{@purge_days} day(s)? This cannot be undone."}
@@ -1652,14 +1825,15 @@ defmodule BoardLiveWeb.DashboardLive do
             Purge
           </button>
         </form>
-
+        
         <p :if={@purge_result} class="text-xs text-gray-500 mt-2">
           Last purge: deleted {@purge_result.deleted_dirs} partition(s), freed {format_bytes(
             @purge_result.freed_bytes
           )}.
         </p>
-
+        
         <h3 class="text-sm font-semibold mt-6 mb-1">PrizePicks extension relay</h3>
+        
         <p class="text-xs text-gray-500 mb-2">
           BoardLive.Relay listens on 127.0.0.1:{Application.get_env(
             :board_live,
@@ -1672,33 +1846,45 @@ defmodule BoardLiveWeb.DashboardLive do
           same data/board.db tables Python's bridge used -- a labeled
           subset, see Docs for exactly what's still nil going forward.
         </p>
+        
         <div :if={@relay_stats} class="flex flex-wrap gap-6 mb-3">
           <div>
             <div class="text-2xl font-mono">{@relay_stats.clients}</div>
+            
             <div class="text-xs text-gray-500">extension tab(s) connected</div>
           </div>
+          
           <div>
             <div class="text-2xl font-mono">{@relay_stats.frames}</div>
+            
             <div class="text-xs text-gray-500">frames received this run</div>
           </div>
+          
           <div>
             <div class="text-2xl font-mono">{@relay_stats.slips}</div>
+            
             <div class="text-xs text-gray-500">slip snapshots</div>
           </div>
+          
           <div>
             <div class="text-2xl font-mono">{@relay_stats.api_frames}</div>
+            
             <div class="text-xs text-gray-500">PrizePicks API frames seen (board/account parsed)</div>
           </div>
+          
           <div>
             <div class="text-2xl font-mono">{format_bytes(@relay_stats.capture_bytes)}</div>
+            
             <div class="text-xs text-gray-500">raw capture written this run</div>
           </div>
         </div>
+        
         <p :if={!@relay_stats} class="text-gray-400 italic mb-3">
           BoardLive.Relay isn't running (normal with :start_archive false,
           e.g. under `mix test`).
         </p>
       </div>
+      
       <div :if={@tab == "history"}>
         <p class="text-xs text-gray-500 mb-2">
           Queries BoardLive.Archive's own output directly --
@@ -1706,6 +1892,7 @@ defmodule BoardLiveWeb.DashboardLive do
           separate copy of it. Player is a substring match; market and tier
           are exact. Capped at 200 rows, most recent first.
         </p>
+        
         <form
           id="history-form"
           phx-change="history_query"
@@ -1717,6 +1904,7 @@ defmodule BoardLiveWeb.DashboardLive do
               <option :for={d <- @history_dates} value={d} selected={d == @history_date}>{d}</option>
             </select>
           </div>
+          
           <div>
             <label class="block text-xs text-gray-500">Player</label>
             <input
@@ -1727,6 +1915,7 @@ defmodule BoardLiveWeb.DashboardLive do
               class="border rounded px-2 py-1"
             />
           </div>
+          
           <div>
             <label class="block text-xs text-gray-500">Market</label>
             <input
@@ -1737,10 +1926,12 @@ defmodule BoardLiveWeb.DashboardLive do
               class="border rounded px-2 py-1"
             />
           </div>
+          
           <div>
             <label class="block text-xs text-gray-500">Tier</label>
             <select name="tier" class="border rounded px-2 py-1">
               <option value="" selected={@history_tier == ""}>any</option>
+              
               <option
                 :for={t <- BoardLive.Matcher.all_tiers()}
                 value={t}
@@ -1750,10 +1941,12 @@ defmodule BoardLiveWeb.DashboardLive do
               </option>
             </select>
           </div>
+          
           <div>
             <label class="block text-xs text-gray-500">Sport</label>
             <select name="sport" class="border rounded px-2 py-1">
               <option value="" selected={@history_sport == ""}>any</option>
+              
               <option
                 :for={s <- BoardLive.ParlaySupervisor.sports()}
                 value={s}
@@ -1764,43 +1957,63 @@ defmodule BoardLiveWeb.DashboardLive do
             </select>
           </div>
         </form>
-
+        
         <p :if={@history_dates == []} class="text-gray-400 italic">
           no archive yet -- BoardLive.Archive writes the first row the moment
           a real match happens.
         </p>
+        
         <table :if={@history_dates != []} class="w-full text-sm">
           <thead>
             <tr class="text-left border-b">
               <th class="py-1 pr-3">At (CT)</th>
+              
               <th class="py-1 pr-3">Sport</th>
+              
               <th class="py-1 pr-3">Player</th>
+              
               <th class="py-1 pr-3">Market</th>
+              
               <th class="py-1 pr-3">Tier</th>
+              
               <th class="py-1 pr-3">PP Line</th>
+              
               <th class="py-1 pr-3">Book Line</th>
+              
               <th class="py-1 pr-3">Book</th>
+              
               <th class="py-1 pr-3">Fair P(Over)</th>
             </tr>
           </thead>
+          
           <tbody>
             <tr :for={r <- @history_rows} class="border-b border-gray-100">
               <td class="py-1 pr-3 text-gray-400">{BoardLive.LocalTime.format(r["at"])}</td>
+              
               <td class="py-1 pr-3 font-mono text-xs">{r["sport"]}</td>
+              
               <td class="py-1 pr-3">{r["player"]}</td>
+              
               <td class="py-1 pr-3">{r["market"]}</td>
+              
               <td class="py-1 pr-3 capitalize">{r["pp_tier"]}</td>
+              
               <td class="py-1 pr-3">{r["pp_line"]}</td>
+              
               <td class="py-1 pr-3">{r["book_line"]}</td>
+              
               <td class="py-1 pr-3">{r["book"]}</td>
+              
               <td class="py-1 pr-3 font-mono">{r["fair_prob_over"]}</td>
             </tr>
           </tbody>
         </table>
+        
         <p :if={@history_dates != [] and @history_rows == []} class="text-gray-400 italic">
           no rows for that date and filter combination
         </p>
       </div>
+      
       <BoardLiveWeb.PaperPanel.panel
         :if={@tab == "paper" and @paper_summary != nil}
         summary={@paper_summary}
@@ -1810,7 +2023,6 @@ defmodule BoardLiveWeb.DashboardLive do
         entries={@paper_entries}
         open_entry={@paper_open}
       />
-
       <BoardLiveWeb.AgentsPanel.panel
         :if={@tab == "agents"}
         agents={@agents}
@@ -1818,13 +2030,10 @@ defmodule BoardLiveWeb.DashboardLive do
         busy={@agent_busy}
         open_report={@agent_open_report}
         report_body={@agent_report_body}
-      />
-
-      <BoardLiveWeb.DocsPanel.panel :if={@tab == "docs"} />
+      /> <BoardLiveWeb.DocsPanel.panel :if={@tab == "docs"} />
     </div>
     """
   end
-
 
   @doc false
   # Public so it's directly testable without mounting the LiveView. Groups
@@ -1964,9 +2173,11 @@ defmodule BoardLiveWeb.DashboardLive do
     ~H"""
     <div class="border rounded p-3">
       <div class="text-xs text-gray-500">{@label}</div>
+      
       <div class={["text-2xl font-semibold font-mono", tone_class(@tone) || "text-gray-900"]}>
         {@value}
       </div>
+      
       <div class="text-xs text-gray-500 mt-1">{render_slot(@inner_block)}</div>
     </div>
     """
@@ -1986,6 +2197,7 @@ defmodule BoardLiveWeb.DashboardLive do
     <p :if={@points == []} class="text-gray-400 italic text-sm">
       no deposits or withdrawals yet
     </p>
+
     <div :if={@points != []} class="overflow-x-auto">
       <svg
         viewBox={"0 0 #{@geo.w} #{@geo.h}"}
@@ -2005,6 +2217,7 @@ defmodule BoardLiveWeb.DashboardLive do
             />
             <text x={@geo.left - 6} y={t.y + 4} text-anchor="end">{format_dollars(t.cents)}</text>
           </g>
+          
           <text
             :for={x <- @geo.x_labels}
             x={x.x}
@@ -2014,6 +2227,7 @@ defmodule BoardLiveWeb.DashboardLive do
             {x.label}
           </text>
         </g>
+        
         <polyline
           points={@geo.polyline}
           fill="none"
@@ -2043,6 +2257,7 @@ defmodule BoardLiveWeb.DashboardLive do
         >
           {format_signed_cents(@geo.last.cum_cents)}
         </text>
+        
         <g fill="transparent">
           <rect
             :for={p <- @geo.hits}
@@ -2171,6 +2386,7 @@ defmodule BoardLiveWeb.DashboardLive do
     <div class="border rounded p-3 mb-4 text-sm">
       <div class="flex flex-wrap items-center gap-3 mb-1">
         <h3 class="font-semibold">Daily check</h3>
+        
         <button
           phx-click="run_reconcile"
           disabled={@running}
@@ -2185,6 +2401,7 @@ defmodule BoardLiveWeb.DashboardLive do
           {if @running, do: "Check running...", else: "Run check now"}
         </button>
       </div>
+      
       <p class="text-xs text-gray-500 mb-2">
         Every day at 09:00 (<code>algo - account batch</code>, <code>pp_account --daily</code>)
         re-fetches this and last month's ledger from PrizePicks, compares
@@ -2195,7 +2412,7 @@ defmodule BoardLiveWeb.DashboardLive do
         the same scheduled task; it needs the Windows user logged in, since
         the fetch opens the signed-in Chrome.
       </p>
-
+      
       <p :if={@request} class="text-xs mb-2">
         <%= case @request.result do %>
           <% {:ok, _} -> %>
@@ -2206,9 +2423,9 @@ defmodule BoardLiveWeb.DashboardLive do
             <span class="text-red-600">Could not start the check: {msg}</span>
         <% end %>
       </p>
-
+      
       <p :if={is_nil(@run)} class="text-gray-400 italic">no check has run yet</p>
-
+      
       <div :if={@run}>
         <div class="mb-1">
           Last run {format_epoch(@run.started_ts)}:
@@ -2222,14 +2439,14 @@ defmodule BoardLiveWeb.DashboardLive do
           ]}>
             {@run.status}
           </span>
-          <span :if={@run.error} class="text-red-600 text-xs">-- {@run.error}</span>
+           <span :if={@run.error} class="text-red-600 text-xs">-- {@run.error}</span>
         </div>
-
+        
         <p :if={@run.status != "running" and is_nil(@rec)} class="text-gray-400 italic text-xs">
           no reconciliation recorded for this run {if @run.metrics["fetch_failed"],
             do: "(fetch failed: #{@run.metrics["fetch_failed"]})"}
         </p>
-
+        
         <ul :if={@rec} class="text-xs space-y-0.5">
           <li>
             <span class={if @rec["ok"], do: "text-green-600", else: "text-amber-600"}>
@@ -2238,15 +2455,19 @@ defmodule BoardLiveWeb.DashboardLive do
             -- {@rec["months_checked"]} month(s) checked{if @rec["deep_walk"],
               do: " (walked further back: lifetime deposits disagreed)"}
           </li>
+          
           <li>
             Corrected {@rec["corrected"]}: {@rec["missing"]} missing row(s) added, {@rec["changed"]} stale row(s) updated
           </li>
+          
           <li :if={@rec["extra"] > 0} class="text-amber-600">
             {@rec["extra"]} stored row(s) PrizePicks no longer lists (kept, not deleted)
           </li>
+          
           <li :if={@rec["failed_months"] != []} class="text-red-600">
             Could not fetch: {Enum.join(@rec["failed_months"], ", ")}
           </li>
+          
           <li :if={@gap}>
             Lifetime deposits: account {format_cents(@gap["account_cents"])},
             ledger {format_cents(@gap["ledger_cents"])}
@@ -2322,7 +2543,6 @@ defmodule BoardLiveWeb.DashboardLive do
           current={@filters.correlation}
           options={BoardLive.Recommendations.Filters.options(:correlation)}
         />
-
         <button
           :if={@active}
           type="button"
@@ -2332,11 +2552,12 @@ defmodule BoardLiveWeb.DashboardLive do
           reset
         </button>
       </form>
-
+      
       <p :if={@active} class="mt-2 text-amber-800">
         Showing a NARROWED board: {BoardLive.Recommendations.Filters.describe(@filters)}. Plays
         outside this are hidden, and the phone push will send what you see here.
       </p>
+      
       <p :if={!@active} class="mt-2 text-gray-400">
         No filters applied -- this is the whole board.
       </p>
@@ -2389,6 +2610,7 @@ defmodule BoardLiveWeb.DashboardLive do
       >
         all streams
       </button>
+      
       <button
         :for={sport <- @sports}
         phx-click={@event}

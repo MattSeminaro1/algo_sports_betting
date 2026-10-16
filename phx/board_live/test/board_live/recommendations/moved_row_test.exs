@@ -80,7 +80,8 @@ defmodule BoardLive.Recommendations.MovedRowTest do
     try do
       fun.()
     after
-      if had == [], do: :ets.delete(BoardLive.Board, key),
+      if had == [],
+        do: :ets.delete(BoardLive.Board, key),
         else: :ets.insert(BoardLive.Board, {key, had})
     end
   end
@@ -169,5 +170,68 @@ defmodule BoardLive.Recommendations.MovedRowTest do
       kept = leg(%{pp_line: nil})
       assert Shortlist.reject_moved_rows([kept], @tiers) == [kept]
     end)
+  end
+
+  # ------------------------------------------------- the Recommendations tab
+
+  # The tab ranks raw matches, which say pp_side / pp_flash where a leg says
+  # side / flash?. George Kittle Receptions 5.5, 2026-10-15: standard last seen
+  # 20:25, demon at the same number 21:04, still the tab's top pick.
+  defp match(over \\ %{}) do
+    Map.merge(
+      %{
+        player: @player,
+        market: "Points",
+        pp_line: 0.5,
+        pp_tier: "standard",
+        pp_side: "Under",
+        fair_prob_over: 0.42,
+        fair_prob_under: 0.58,
+        book: "draftkings"
+      },
+      over
+    )
+  end
+
+  describe "reject_moved_matches/2" do
+    test "drops a match whose row is now a demon" do
+      with_board([board_row(%{tier: "demon", wager_sides: "over"})], fn ->
+        assert Shortlist.reject_moved_matches([match()], @tiers) == []
+      end)
+    end
+
+    test "drops a match whose number has left the board" do
+      with_board([board_row(%{line_score: 1.5})], fn ->
+        assert Shortlist.reject_moved_matches([match()], @tiers) == []
+      end)
+    end
+
+    test "keeps a match whose row is still standard" do
+      with_board([board_row()], fn ->
+        assert Shortlist.reject_moved_matches([match()], @tiers) == [match()]
+      end)
+    end
+
+    test "checks the side top_recommendations would show when pp_side is absent" do
+      # fair under 0.58 -> shown as Under; an over-only row refuses it.
+      m = Map.delete(match(), :pp_side)
+
+      with_board([board_row(%{wager_sides: "over"})], fn ->
+        assert Shortlist.reject_moved_matches([m], @tiers) == []
+      end)
+    end
+
+    test "a flash match is exempt, as a flash leg is" do
+      m = match(%{pp_flash: true, pp_side: "Over"})
+
+      with_board([board_row(%{tier: "demon", wager_sides: "over"})], fn ->
+        assert Shortlist.reject_moved_matches([m], @tiers) == [m]
+      end)
+    end
+
+    test "an unknown player is kept" do
+      m = match(%{player: "Nobody On This Board"})
+      assert Shortlist.reject_moved_matches([m], @tiers) == [m]
+    end
   end
 end

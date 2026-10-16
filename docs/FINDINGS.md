@@ -351,6 +351,18 @@ Each is now guarded by a test, because each happened more than once.
   same 20:02 sample, pregame only: 312 props priced by both apps differ by
   a median 0.002 in P(over) (p90 0.015); the two pick lists still differ
   because the books, the line handling and the entry building differ.
+  After the 20:42 deploy, against Python's 21:06 matches: 125 props priced
+  at the exact line from the same books differ by a median 0.000 (max
+  0.010), and of 290 exact-line props both price, the two pick the same
+  side on 28 of the 29 where both say over 52%.
+- **The live app's Recommendations tab offered retiered lines until
+  2026-10-15.** The phone push re-checks every leg against the current
+  board (Shortlist.reject_moved_rows/2) but the tab ranked the raw pool
+  unchecked, so a pool entry outlived its row for up to three hours: George
+  Kittle Receptions 5.5 was the tab's top standard pick after PrizePicks
+  last listed it standard at 20:25 and relisted 5.5 as a demon at 21:04.
+  The tab's pool now goes through Shortlist.reject_moved_matches/2 on each
+  refresh.
 - **The 17:00 report played demon and goblin lines as standard until
   2026-10-15.** ParlayAPI lists one PrizePicks line under more than one
   tier: Shane Drohan's Hits Allowed 2.5 opened standard at 13:14, goblin at
