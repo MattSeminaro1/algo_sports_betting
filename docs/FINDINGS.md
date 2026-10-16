@@ -335,6 +335,22 @@ Each is now guarded by a test, because each happened more than once.
   the 17:00 report's DAILY_BOOKS, so that report is unchanged -- it quoted
   no NHL props at all on 10-14 -- unless bet365, draftkings or fanatics
   start quoting saves.
+- **The live app ranked in-game quotes against pregame lines until
+  2026-10-15.** BoardLive's pick pool kept a prop 30 minutes past kickoff,
+  but ParlayAPI's PrizePicks feed drops a line at kickoff, so a parlayapi
+  row still on the board is the pregame line. Measured on the Elixir match
+  archive 20:02-20:05 that night: the 10 largest edges among all matches
+  were Seahawks-Broncos props matched after kickoff (novig's live Cooper
+  Kupp alternates at 49.5 / 69.5 / 79.5 against PrizePicks' 22.5, "fair"
+  0.06). Those were 49 minutes in, past the 30-minute window, so the tab
+  had already dropped them; in a game's first 30 minutes the same kind of
+  match would have ranked first.
+  A parlayapi row now leaves the pool at kickoff, and time to game is
+  counted from when the pool is read -- it was stamped once at match time,
+  so a prop no book re-quoted read as upcoming after it started. On the
+  same 20:02 sample, pregame only: 312 props priced by both apps differ by
+  a median 0.002 in P(over) (p90 0.015); the two pick lists still differ
+  because the books, the line handling and the entry building differ.
 - **The 17:00 report played demon and goblin lines as standard until
   2026-10-15.** ParlayAPI lists one PrizePicks line under more than one
   tier: Shane Drohan's Hits Allowed 2.5 opened standard at 13:14, goblin at

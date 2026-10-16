@@ -769,6 +769,7 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     assert html =~ "NOT_TIER_CONFLICT_SQL"
     assert html =~ "deploy_stale"
     assert html =~ "Agents deploy it now:"
+    assert html =~ "A ParlayAPI board row leaves at kickoff itself"
     assert html =~ "deploy/register_deploy_task.ps1"
     # The ParlayAPI poller (2026-10-14, DataDome IP block): the diagram box
     # and both prose passages -- and the refute guards the earlier, now-false

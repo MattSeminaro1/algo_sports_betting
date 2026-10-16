@@ -1136,6 +1136,15 @@ defmodule BoardLiveWeb.DocsPanel do
         because it must: a game that has started, a quote over three hours old,
         and -- since 2026-10-02 -- a leg whose board row has
         MOVED TO ANOTHER TIER since the match was made.
+        <strong>A ParlayAPI board row leaves at kickoff itself</strong>
+        (since 2026-10-15; scraped and extension rows keep 30 minutes): that
+        feed drops a PrizePicks line when its game starts, so a row still
+        there is the pregame line, and the quotes it matched were in-game --
+        novig's live Cooper Kupp alternates against PrizePicks' pregame 22.5
+        were that night's largest edges, and in a game's first 30 minutes
+        such a match would have ranked first. Time to game is also counted from the
+        moment the pool is read, not from when the quote was matched, so a
+        prop no book re-quoted cannot read as upcoming after it started.
       </p>
       <p>
         That last one is the price of a pool instead of a queue, and it was
