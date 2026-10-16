@@ -19,7 +19,7 @@ def _feed_row(**kw) -> dict:
         "event_id": "7df166d5", "sport_key": "americanfootball_nfl",
         "game_date": "2026-10-15", "home_team": "", "away_team": "",
         "canonical_event_id": "57ee8a16f0ba4cd5",
-        "commence_time": "2026-10-15T20:15:00.000-04:00",
+        "commence_time": "2099-10-15T20:15:00.000-04:00",
         "bookmaker": "prizepicks", "player": "AJ Barner",
         "market_key": "player_receiving_yards", "period": "FULL",
         "market": "Receiving Yards", "line": 24.5, "over_price": 100,

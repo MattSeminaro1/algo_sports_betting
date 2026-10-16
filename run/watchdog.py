@@ -950,11 +950,73 @@ def check_flatlined() -> dict | None:
                      f"Archive growth panel in Grafana.")}
 
 
+# THE LIVE APP RUNS A BUILD, NOT THE CODE. board_live is a release installed as
+# a Windows service (deploy/board_live_service.ps1, elevated), so a commit to
+# phx/board_live changes nothing live until someone redeploys. On 2026-10-15
+# the service was still the 10-07 21:33 build, 12 lib/ commits behind:
+# Underdog and Sleeper still priced as sportsbooks, the 10-11 market aliases
+# missing, and that evening's goblin fix undeployed. The streaming agent had
+# written exactly that at 06:30 -- into a report file no alert reads. Not an
+# SRE finding: deploying needs admin, and ships pricing changes a person signs.
+DEPLOY_GRACE_H = 6.0
+BOARD_LIVE = ROOT / "phx" / "board_live"
+RELEASE_STAMP = BOARD_LIVE / "_build" / "prod" / "rel" / "board_live" / \
+    "releases" / "start_erl.data"
+DEPLOY_PATHS = ("phx/board_live/lib", "phx/board_live/config",
+                "phx/board_live/mix.exs", "phx/board_live/mix.lock")
+
+
+def _git_commits_since(ts: float) -> list[tuple[float, str]]:
+    """(commit time, subject) of commits after `ts` touching DEPLOY_PATHS."""
+    out = subprocess.run(
+        ["git", "log", f"--since=@{int(ts)}", "--format=%ct %s", "--",
+         *DEPLOY_PATHS], cwd=str(ROOT), capture_output=True, text=True,
+        timeout=30, check=True).stdout
+    rows = []
+    for line in out.splitlines():
+        stamp, _, subject = line.partition(" ")
+        if stamp.isdigit() and int(stamp) > ts:
+            rows.append((float(stamp), subject))
+    return rows
+
+
+def check_deploy_stale(now: float | None = None,
+                       stamp: Path | None = None) -> dict | None:
+    """Is the running board_live build older than its committed code?
+
+    None when there is no release to compare (never deployed) or git cannot
+    be asked -- an unanswerable question is not a finding."""
+    stamp = stamp or RELEASE_STAMP
+    if not stamp.exists():
+        return None
+    built = stamp.stat().st_mtime
+    try:
+        pending = _git_commits_since(built)
+    except Exception:  # noqa: BLE001 -- no git, no finding
+        return None
+    if not pending:
+        return None
+    now = now if now is not None else time.time()
+    oldest = min(t for t, _ in pending)
+    waited_h = (now - oldest) / 3600
+    if waited_h < DEPLOY_GRACE_H:
+        return None
+    built_at = datetime.datetime.fromtimestamp(built).strftime("%m-%d %H:%M")
+    return {"issue": "deploy_stale", "action": "none",
+            "title": f"Live app is {len(pending)} commit(s) behind its code",
+            "body": (f"board_live is still the {built_at} build; "
+                     f"{len(pending)} commit(s) to phx/board_live since, the "
+                     f"oldest {waited_h / 24:.1f} days ago (latest: "
+                     f"{max(pending)[1][:90]}). Nothing committed there is "
+                     f"live until a redeploy, from an ELEVATED PowerShell: "
+                     f".\\deploy\\board_live_service.ps1")}
+
+
 CHECKS = (check_task_ran, check_board, check_settlement, check_credits,
           check_account, check_outcomes, check_identity_conflicts,
           check_closing_lines, check_live_feeds, check_orphan_runs,
           check_job_failures, check_jobs_declined, check_missing_jobs,
-          check_flatlined)
+          check_flatlined, check_deploy_stale)
 
 
 def run_checks() -> list[dict]:

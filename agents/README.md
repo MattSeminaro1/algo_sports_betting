@@ -153,7 +153,9 @@ identical from outside the code.
 Excluded: `job_missing` and `task_not_run` (Task Scheduler; cannot clear),
 `credits_*` (a quota, clears on a billing cycle), `board_*` (needs a headed
 Chrome for DataDome; a scrape broken by code surfaces as `job_failing` anyway),
-and account polling freshness (the phone `rerun` button fixes it in seconds).
+account polling freshness (the phone `rerun` button fixes it in seconds), and
+`deploy_stale` (the live board_live build is older than commits to its code:
+a redeploy needs an elevated shell and ships pricing changes a person signs).
 `test_every_dispatchable_issue_can_actually_clear` enforces the rule.
 
 **Only what was worth paging you about.** The watchdog passes the

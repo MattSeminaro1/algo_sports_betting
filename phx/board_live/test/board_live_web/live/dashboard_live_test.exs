@@ -767,6 +767,7 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     assert html =~ "db preferred when populated"
     assert html =~ "standard also live as goblin/demon: dropped"
     assert html =~ "NOT_TIER_CONFLICT_SQL"
+    assert html =~ "deploy_stale"
     # The ParlayAPI poller (2026-10-14, DataDome IP block): the diagram box
     # and both prose passages -- and the refute guards the earlier, now-false
     # "jsonl only" version of the same paragraph from coming back.

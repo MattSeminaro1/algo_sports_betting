@@ -50,7 +50,7 @@ this table and that list ever disagree, the list is right.
 | 11:00, every 30 min | sync lineups | confirmed MLB batting orders and probable pitchers |
 | 17:10 | **snapshot lines** | book consensus. **Must be pre-game** |
 | 17:20 | push compare | diffs what batch_pickem recommended against what the live app would push |
-| 18:30 | watchdog | alerts if anything has gone quiet |
+| 18:30 | watchdog | alerts if anything has gone quiet, and if the live app's build is over 6 h behind commits to `phx/board_live` (`deploy_stale`) |
 
 The 17:00 board scan is scheduled too, as `PrizePicks Daily 5PM CT`, but it was
 registered before `install_tasks.ps1` existed and that script leaves it alone —

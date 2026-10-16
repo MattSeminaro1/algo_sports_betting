@@ -129,6 +129,14 @@ defmodule BoardLiveWeb.DocsPanel do
         (<code>watchdog_missed</code> after 30 hours) -- a once-a-day job
         cannot report its own missed day, and after the 2026-10-14 reboot
         every daily task skipped without a word.
+        <strong>This app can also be live and wrong:</strong> it runs a
+        release build, not the code, so since 2026-10-15 the daily watchdog
+        raises <code>deploy_stale</code> when a commit to
+        <code>phx/board_live</code> has waited over 6 hours undeployed. It
+        found this service on the 10-07 build, 13 commits behind -- something
+        the streaming agent had written that morning in a report nothing
+        pushed. It alerts a person and never the SRE agent: a redeploy needs
+        an elevated shell.
       </p>
       <p>
         <strong>The dead man's switch is pinged from HERE, not from Python,

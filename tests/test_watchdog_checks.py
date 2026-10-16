@@ -373,3 +373,50 @@ class TestBoardLiveHealth:
 
         # Untouched, still outstanding, still the daily job's business.
         assert alertstate.should_send("settlement_stale")[0] is False
+
+
+class TestDeployStale:
+    """2026-10-15: the live app was the 10-07 build, 12 lib/ commits behind,
+    and the only place that said so was an agent report nobody is pushed."""
+
+    def _stamp(self, tmp_path, built):
+        import os
+        p = tmp_path / "start_erl.data"
+        p.write_text("x")
+        os.utime(p, (built, built))
+        return p
+
+    def test_commits_waiting_past_the_grace_alert(self, tmp_path, monkeypatch):
+        built, now = 1_000_000.0, 1_000_000.0 + 8 * 86400
+        monkeypatch.setattr(watchdog, "_git_commits_since", lambda ts: [
+            (built + 3600, "an old fix"), (now - 60, "the goblin fix")])
+        f = watchdog.check_deploy_stale(now=now, stamp=self._stamp(tmp_path, built))
+        assert f["issue"] == "deploy_stale" and f["action"] == "none"
+        assert "2 commit(s)" in f["title"]
+        assert "the goblin fix" in f["body"] and "ELEVATED" in f["body"]
+
+    def test_a_commit_inside_the_grace_is_not_yet_a_finding(self, tmp_path,
+                                                            monkeypatch):
+        built, now = 1_000_000.0, 1_000_000.0 + 86400
+        monkeypatch.setattr(watchdog, "_git_commits_since",
+                            lambda ts: [(now - 3600, "just committed")])
+        assert watchdog.check_deploy_stale(
+            now=now, stamp=self._stamp(tmp_path, built)) is None
+
+    def test_up_to_date_never_deployed_or_no_git_is_silent(self, tmp_path,
+                                                           monkeypatch):
+        monkeypatch.setattr(watchdog, "_git_commits_since", lambda ts: [])
+        assert watchdog.check_deploy_stale(
+            stamp=self._stamp(tmp_path, 1.0)) is None
+        assert watchdog.check_deploy_stale(stamp=tmp_path / "nope") is None
+
+        def _no_git(ts):
+            raise FileNotFoundError("git")
+        monkeypatch.setattr(watchdog, "_git_commits_since", _no_git)
+        assert watchdog.check_deploy_stale(
+            stamp=self._stamp(tmp_path, 1.0)) is None
+
+    def test_wired_in_and_kept_from_the_sre(self):
+        """A deploy needs admin and ships pricing changes a person signs."""
+        assert watchdog.check_deploy_stale in watchdog.CHECKS
+        assert "deploy_stale" not in watchdog.SRE_DISPATCH_ISSUES
