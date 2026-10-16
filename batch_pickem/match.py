@@ -388,6 +388,17 @@ def run_all(cheap: bool = True, limit_events: int | None = None) -> list[Matched
 # didn't already have one, which is the only thing extra books buy us.
 DAILY_BOOKS = ["bet365", "draftkings", "fanatics"]
 
+# The rest of the sportsbooks the live app (phx/board_live) streams, for
+# `daily.py --more-books`. OFF BY DEFAULT: the scheduled 17:00 report keeps
+# DAILY_BOOKS until someone opts in, because more books changes its plays.
+# Measured 2026-10-15: the two apps agreed to within 0.01 at the exact line
+# when they used the SAME books, and most of their disagreement came from
+# Python seeing 3 books where Elixir saw up to 11. These are the non-DFS
+# books in that night's Elixir match archive (DFS apps are dropped by
+# index_props anyway). 8 x 3 credits per league: ~120 credits a run.
+EXTRA_DAILY_BOOKS = ["fanduel", "caesars", "pinnacle", "parx", "novig",
+                     "betmgm", "betrivers", "fliff"]
+
 
 def feed_markets_for(client, league: str, sport_key: str) -> list[str]:
     """The feed's OWN market keys for everything this league prices.
@@ -476,7 +487,8 @@ def fallback_books(client, sport_key: str, league: str, exclude: list[str],
 
 
 def run_all_parlay(books: list[str] | None = None,
-                   fallback: bool = False) -> list[MatchedProp]:
+                   fallback: bool = False,
+                   out: Path | None = None) -> list[MatchedProp]:
     """Match every league using ParlayAPI instead of The Odds API.
 
     Same output file and same MatchedProp rows as run_all() -- only the source
@@ -497,7 +509,11 @@ def run_all_parlay(books: list[str] | None = None,
     per split, and it has not been needed since: 15 markets came back at a fifth
     of the cap).
 
-    Adds one free /props/markets listing per league, shared by all three books.
+    Adds one free /props/markets listing per league, shared by every book.
+
+    `out` defaults to data/matched_latest.jsonl, which the report and the
+    closing-line snapshot read; a side-by-side comparison of two book sets
+    passes its own path so it cannot replace the real match.
     """
     from shared.feeds.parlayapi import ParlayClient, index_props
 
@@ -604,7 +620,7 @@ def run_all_parlay(books: list[str] | None = None,
               f"(credits remaining: {client.quota})")
         all_matched.extend(matched)
 
-    out = ROOT / "data" / "matched_latest.jsonl"
+    out = out or ROOT / "data" / "matched_latest.jsonl"
     write_lines_atomic(out, (json.dumps(asdict(m)) for m in all_matched))
     print(f"\nTotal matched: {len(all_matched)} -> {out}")
     return all_matched

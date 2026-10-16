@@ -372,7 +372,16 @@ out-of-sample record on later games is `python -m shared.correlations
 ## Daily job
 
 `python -m batch_pickem.daily` (add `--no-scrape` to reuse existing data) produces a
-four-section report saved to `data/reports/daily_<date>.txt`:
+four-section report saved to `data/reports/daily_<date>.txt`.
+
+It prices against three books (`match.DAILY_BOOKS`: bet365, draftkings,
+fanatics). `--more-books` adds the eight other sportsbooks the live app
+streams (`match.EXTRA_DAILY_BOOKS`: fanduel, caesars, pinnacle, parx, novig,
+betmgm, betrivers, fliff) for about 120 more credits a run. It is **off by
+default** and the scheduled task does not pass it, because it changes the
+report's plays. Measured 2026-10-15 at 23:00 on one board: 880 exact-line
+standard props instead of 364, 556 of them priced by two or more books instead
+of 77, and NHL and WNBA priced at all; see docs/FINDINGS.md.
 
 1. **Edges + correlation rundown** — same-game pairs, team stacks, cross-game
    mispricing with EV and breakeven multipliers (compare vs app display).

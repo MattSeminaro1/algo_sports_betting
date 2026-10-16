@@ -1498,6 +1498,14 @@ def _board_step(board_source: str) -> tuple[str, str]:
             "[1/3] Scraping full board (Chrome window will open)...")
 
 
+def report_books(more_books: bool = False) -> list[str]:
+    """The books the 17:00 match prices against: DAILY_BOOKS, plus
+    EXTRA_DAILY_BOOKS under --more-books."""
+    from batch_pickem.match import DAILY_BOOKS, EXTRA_DAILY_BOOKS
+
+    return DAILY_BOOKS + (EXTRA_DAILY_BOOKS if more_books else [])
+
+
 def main(rec=None) -> None:
     # `rec` is the runlog row opened at the entry point below, or None
     # when main() is called directly from a test or the REPL. Nothing
@@ -1507,6 +1515,10 @@ def main(rec=None) -> None:
     # Parsed once here so the override is visible next to the other flags,
     # rather than being re-derived from sys.argv deep inside the match branch.
     force_match = "--force-match" in sys.argv
+    # --more-books: price against match.EXTRA_DAILY_BOOKS as well as
+    # DAILY_BOOKS (~120 more credits a run). Opt-in because it changes the
+    # report's plays; the scheduled task does not pass it unless told to.
+    more_books = "--more-books" in sys.argv
     quota_floor = DEFAULT_QUOTA_FLOOR
     if "--min-quota" in sys.argv:
         quota_floor = int(sys.argv[sys.argv.index("--min-quota") + 1])
@@ -1601,12 +1613,15 @@ def main(rec=None) -> None:
             else:
                 print("[2/3] Matching all leagues via ParlayAPI...")
                 try:
-                    client_credits = run_all_parlay()
+                    books = report_books(more_books)
+                    client_credits = run_all_parlay(books)
                     _QUOTA_NOTE["text"] = (
-                        "Source: ParlayAPI (3 credits/book/league); "
+                        f"Source: ParlayAPI, {len(books)} books "
+                        "(3 credits/book/league); "
                         f"{len(client_credits)} props matched")
                     if rec:
-                        rec.update(matched_props=len(client_credits))
+                        rec.update(matched_props=len(client_credits),
+                                   match_books=len(books))
                 except RuntimeError as e:
                     print(f"match failed: {e}", file=sys.stderr)
                     _QUOTA_NOTE["text"] = f"ParlayAPI: match FAILED ({e})"

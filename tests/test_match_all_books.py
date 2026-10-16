@@ -204,3 +204,45 @@ def test_a_league_whose_listing_is_unreadable_still_gets_fetched(one_league,
 
     assert c.asked_markets == [[]], "it did not fall back to an unnarrowed call"
     assert out, "the league was lost because its market listing failed"
+
+
+# ------------------------------------------------ daily.py --more-books
+
+def test_more_books_is_off_by_default():
+    """The scheduled 17:00 report keeps DAILY_BOOKS unless told otherwise --
+    more books changes its plays, so it is opt-in."""
+    from batch_pickem import daily
+
+    assert daily.report_books() == match.DAILY_BOOKS
+    assert daily.report_books(False) == match.DAILY_BOOKS
+
+
+def test_more_books_adds_the_extra_sportsbooks():
+    from batch_pickem import daily
+
+    books = daily.report_books(True)
+    assert books[:3] == match.DAILY_BOOKS
+    assert set(match.EXTRA_DAILY_BOOKS) <= set(books)
+    assert len(books) == len(set(books)), "a book would be asked (and billed) twice"
+
+
+def test_extra_books_are_not_dfs_apps():
+    """index_props drops DFS apps as circular references, so asking for one
+    would spend 3 credits a league on rows that are thrown away."""
+    from shared.feeds.parlayapi import DFS_BOOKS
+
+    assert not set(match.EXTRA_DAILY_BOOKS) & DFS_BOOKS
+    assert not set(match.EXTRA_DAILY_BOOKS) & set(match.DAILY_BOOKS)
+
+
+def test_out_writes_elsewhere_and_leaves_matched_latest_alone(one_league, monkeypatch):
+    """A side-by-side comparison of two book sets must not replace the match
+    the report and the closing-line snapshot read."""
+    c = FakeClient({"bet365": [_row()]})
+    monkeypatch.setattr("shared.feeds.parlayapi.ParlayClient", lambda: c)
+    other = one_league / "cmp.jsonl"
+
+    match.run_all_parlay(books=["bet365"], out=other)
+
+    assert other.exists() and other.read_text().strip()
+    assert not (one_league / "data" / "matched_latest.jsonl").exists()

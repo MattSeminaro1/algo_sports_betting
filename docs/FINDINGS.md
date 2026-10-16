@@ -355,6 +355,18 @@ Each is now guarded by a test, because each happened more than once.
   at the exact line from the same books differ by a median 0.000 (max
   0.010), and of 290 exact-line props both price, the two pick the same
   side on 28 of the 29 where both say over 52%.
+- **The 17:00 report sees three books; `daily.py --more-books` gives it
+  eleven (2026-10-15, opt-in, not yet on the scheduled task).** Matched at
+  23:00 into scratch files, same board, same minute (about 255 credits for both):
+  three books matched 6,210 props, 364 standard at the exact line, of which
+  287 rested on one book and 77 on two or more; NHL and WNBA got nothing.
+  Eleven books matched 8,746, 880 at the exact line, 556 on two or more books,
+  NHL 250 and WNBA 236. Against the live app's quotes since 21:00: props both
+  price at the exact line went 290 -> 630, same side where both say over 52%
+  23/26 -> 36/36, and with the live app averaged across its books, top-20 overlap
+  went 3 -> 10. The report itself built one entry each way late at night (no
+  +EV entry either way: -11.7% at three books, -1.5% at eleven, sharing one
+  leg), too thin a slate to judge the plays; the comparison needs a 17:00 board.
 - **The live app's Recommendations tab offered retiered lines until
   2026-10-15.** The phone push re-checks every leg against the current
   board (Shortlist.reject_moved_rows/2) but the tab ranked the raw pool
