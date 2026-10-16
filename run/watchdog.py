@@ -249,14 +249,29 @@ def check_account() -> dict | None:
                 "body": "Balances are being captured but no entries exist. "
                         "Run `python -m prediction.pp_account --login` once."}
     if e_age > ACCOUNT_MAX_H * 3600:
+        # SAY WHAT THE BATCH ACTUALLY DIED OF, not the cause this branch was
+        # written for. On 2026-10-16 it read "Balances are fresh (94h) ... is
+        # failing with NOT SIGNED IN. Fix: --login" while both 10-13 failures
+        # were a DataDome block on the network -- and the --login it prescribed
+        # opens PrizePicks again, which extends that block (docs/USER_GUIDE.md).
+        from shared import runlog
+        last = next((r for r in runlog.recent(limit=20, job="account_batch")
+                     if r.get("status") != runlog.RUNNING), {})
+        err = last.get("error") or ""
+        if last.get("status") == runlog.FAILED and "SIGNED IN" not in err:
+            why = (f"The daily batch's last run failed with: {err[:160]}. "
+                   f"Not a sign-in problem, so --login is not the fix")
+        else:
+            why = ("The daily batch needs a SIGNED-IN Chrome profile and is "
+                   "failing with NOT SIGNED IN. Fix: "
+                   "python -m prediction.pp_account --login")
+        bal = (f"Balances are fresh ({age/3600:.0f}h) because the live "
+               f"bridge writes those, but the" if age <= ACCOUNT_MAX_H * 3600
+               else f"Balances are stale too ({age/3600:.0f}h), and the")
         return {"issue": "account_ledger_stale", "action": "account",
                 "title": f"Entry history {e_age/86400:.1f} days stale",
-                "body": (f"Balances are fresh ({age/3600:.0f}h) because the "
-                         f"live bridge writes those, but the entry ledger is "
-                         f"{e_age/3600:.0f}h old (limit {ACCOUNT_MAX_H:.0f}h). "
-                         f"The daily batch needs a SIGNED-IN Chrome profile and "
-                         f"is failing with NOT SIGNED IN. Fix: "
-                         f"python -m prediction.pp_account --login")}
+                "body": (f"{bal} entry ledger is {e_age/3600:.0f}h old (limit "
+                         f"{ACCOUNT_MAX_H:.0f}h). {why}.")}
     if age > ACCOUNT_MAX_H * 3600:
         return {"issue": "account_stale", "action": "account",
                 "title": f"Account not polled in {age/3600:.0f}h",

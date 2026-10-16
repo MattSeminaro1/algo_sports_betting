@@ -51,6 +51,25 @@ class TestAccountLedger:
         self._account(snapshot_age_h=1, entries_age_h=48)
         assert "bridge" in watchdog.check_account()["body"]
 
+    def test_it_quotes_the_real_failure_instead_of_prescribing_login(self):
+        """2026-10-16: both stale, and the batch died on DataDome -- yet the
+        push said balances were fresh and to run --login, which re-opens
+        PrizePicks into the block."""
+        self._account(snapshot_age_h=94, entries_age_h=58)
+        con = db.connect()
+        with db.write_lock:
+            con.execute(
+                "INSERT INTO runs(job, started_ts, status, error) "
+                "VALUES('account_batch', ?, 'failed', ?)",
+                (time.time() - 3600,
+                 "RuntimeError: DataDome check failed 3 times: TimeoutError"))
+            con.commit()
+        body = watchdog.check_account()["body"]
+        assert "DataDome" in body
+        assert "stale too (94h)" in body
+        assert "fresh" not in body
+        assert "NOT SIGNED IN" not in body
+
     def test_both_fresh_is_quiet(self):
         self._account(snapshot_age_h=1, entries_age_h=1)
         assert watchdog.check_account() is None
