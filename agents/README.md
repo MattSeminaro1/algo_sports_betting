@@ -137,7 +137,7 @@ is worked on without anyone tapping anything. This is the only path in the repo
 where a machine decision leads to an unattended commit to main, so the gates are
 worth knowing:
 
-**Only allowlisted issues** — 13 of them, and two conditions decide membership:
+**Only allowlisted issues** — 14 of them, and two conditions decide membership:
 code must be a plausible cause, AND the finding must be able to CLEAR. The
 second is the SRE agent's own rule, earned when it pointed out that
 `job_missing` can never clear without a human registering a task, so dispatching
@@ -146,16 +146,20 @@ told the same thing. It was removed from the set on that argument.
 
 Included: `job_failing`, `orphan_runs`, `metrics_flatlined`,
 `identity_conflicts`, `account_store_error`, `live_feed_stalled`,
-`task_unknown`, and the missing/stale variants of settlement, outcomes and
+`task_unknown`, the missing/stale variants of settlement, outcomes and
 closing lines — where an upstream delay and a genuinely broken capture path look
-identical from outside the code.
+identical from outside the code — and `deploy_stale`: commits to
+`phx/board_live` waiting 6 h although `run.pulse` auto-deploys after 30 quiet
+minutes, so `run.deploy` refused (a red `mix test`, a prod compile error) or
+the deploy failed. **Agents deploy** (operator, 2026-10-15): the SRE fixes the
+cause and runs `python -m run.deploy` itself.
 
 Excluded: `job_missing` and `task_not_run` (Task Scheduler; cannot clear),
 `credits_*` (a quota, clears on a billing cycle), `board_*` (needs a headed
 Chrome for DataDome; a scrape broken by code surfaces as `job_failing` anyway),
 account polling freshness (the phone `rerun` button fixes it in seconds), and
-`deploy_stale` (the live board_live build is older than commits to its code:
-a redeploy needs an elevated shell and ships pricing changes a person signs).
+`deploy_unregistered` (the elevated deploy task was never registered; only a
+person can run `deploy/register_deploy_task.ps1`).
 `test_every_dispatchable_issue_can_actually_clear` enforces the rule.
 
 **Only what was worth paging you about.** The watchdog passes the

@@ -387,13 +387,28 @@ class TestDeployStale:
         return p
 
     def test_commits_waiting_past_the_grace_alert(self, tmp_path, monkeypatch):
+        from run import deploy
+        monkeypatch.setattr(deploy, "task_registered", lambda: True)
         built, now = 1_000_000.0, 1_000_000.0 + 8 * 86400
         monkeypatch.setattr(watchdog, "_git_commits_since", lambda ts: [
             (built + 3600, "an old fix"), (now - 60, "the goblin fix")])
         f = watchdog.check_deploy_stale(now=now, stamp=self._stamp(tmp_path, built))
         assert f["issue"] == "deploy_stale" and f["action"] == "none"
         assert "2 commit(s)" in f["title"]
-        assert "the goblin fix" in f["body"] and "ELEVATED" in f["body"]
+        assert "the goblin fix" in f["body"] and "run.deploy" in f["body"]
+
+    def test_no_deploy_task_is_its_own_issue(self, tmp_path, monkeypatch):
+        """Only a person can register the elevated task, so that case must
+        not dispatch the SRE every cooldown to be told so."""
+        from run import deploy
+        monkeypatch.setattr(deploy, "task_registered", lambda: False)
+        built, now = 1_000_000.0, 1_000_000.0 + 8 * 86400
+        monkeypatch.setattr(watchdog, "_git_commits_since",
+                            lambda ts: [(built + 3600, "a fix")])
+        f = watchdog.check_deploy_stale(now=now, stamp=self._stamp(tmp_path, built))
+        assert f["issue"] == "deploy_unregistered"
+        assert "register_deploy_task.ps1" in f["body"]
+        assert "deploy_unregistered" not in watchdog.SRE_DISPATCH_ISSUES
 
     def test_a_commit_inside_the_grace_is_not_yet_a_finding(self, tmp_path,
                                                             monkeypatch):
@@ -416,7 +431,7 @@ class TestDeployStale:
         assert watchdog.check_deploy_stale(
             stamp=self._stamp(tmp_path, 1.0)) is None
 
-    def test_wired_in_and_kept_from_the_sre(self):
-        """A deploy needs admin and ships pricing changes a person signs."""
+    def test_wired_in_and_dispatched_to_the_sre(self):
+        """2026-10-15, the operator: "let agents deploy"."""
         assert watchdog.check_deploy_stale in watchdog.CHECKS
-        assert "deploy_stale" not in watchdog.SRE_DISPATCH_ISSUES
+        assert "deploy_stale" in watchdog.SRE_DISPATCH_ISSUES

@@ -728,6 +728,13 @@ SRE_DISPATCH_ISSUES = frozenset({
     # The check itself could not read Task Scheduler. That is as likely to be
     # this module's PowerShell parsing as it is the scheduler.
     "task_unknown",
+    # Commits to phx/board_live waiting past DEPLOY_GRACE_H although run.pulse
+    # auto-deploys after 30 quiet minutes: run.deploy refused (a failing mix
+    # test, a prod compile error) or the deploy failed. Clears on the next
+    # good deploy, which the SRE can run itself (`python -m run.deploy`). The
+    # one cause it cannot clear -- the elevated task never registered -- is a
+    # separate issue, deploy_unregistered, and is not here.
+    "deploy_stale",
 })
 
 # Where the watchdog leaves findings for the agent. A FILE rather than an
@@ -956,8 +963,10 @@ def check_flatlined() -> dict | None:
 # the service was still the 10-07 21:33 build, 12 lib/ commits behind:
 # Underdog and Sleeper still priced as sportsbooks, the 10-11 market aliases
 # missing, and that evening's goblin fix undeployed. The streaming agent had
-# written exactly that at 06:30 -- into a report file no alert reads. Not an
-# SRE finding: deploying needs admin, and ships pricing changes a person signs.
+# written exactly that at 06:30 -- into a report file no alert reads. Since
+# the same evening run.pulse auto-deploys (run/deploy.py) after 30 quiet
+# minutes, so this firing at 6 hours means auto-deploy is blocked or broken,
+# and the SRE is dispatched for it (operator, 2026-10-15: "let agents deploy").
 DEPLOY_GRACE_H = 6.0
 BOARD_LIVE = ROOT / "phx" / "board_live"
 RELEASE_STAMP = BOARD_LIVE / "_build" / "prod" / "rel" / "board_live" / \
@@ -1002,14 +1011,27 @@ def check_deploy_stale(now: float | None = None,
     if waited_h < DEPLOY_GRACE_H:
         return None
     built_at = datetime.datetime.fromtimestamp(built).strftime("%m-%d %H:%M")
+    from run import deploy
+    if not deploy.task_registered():
+        return {"issue": "deploy_unregistered", "action": "none",
+                "title": f"Live app is {len(pending)} commit(s) behind; "
+                         f"auto-deploy is not set up",
+                "body": (f"board_live is still the {built_at} build. Agents "
+                         f"and the pulse deploy through the elevated task "
+                         f"'{deploy.TASK_NAME}', which is not registered. "
+                         f"Once, from an ELEVATED PowerShell: "
+                         f".\\deploy\\register_deploy_task.ps1")}
     return {"issue": "deploy_stale", "action": "none",
             "title": f"Live app is {len(pending)} commit(s) behind its code",
             "body": (f"board_live is still the {built_at} build; "
                      f"{len(pending)} commit(s) to phx/board_live since, the "
                      f"oldest {waited_h / 24:.1f} days ago (latest: "
-                     f"{max(pending)[1][:90]}). Nothing committed there is "
-                     f"live until a redeploy, from an ELEVATED PowerShell: "
-                     f".\\deploy\\board_live_service.ps1")}
+                     f"{max(pending)[1][:90]}). run.pulse auto-deploys after "
+                     f"30 quiet minutes, so this means it could not: see "
+                     f"data/deploy_blocked.json and data/logs/deploy_*.log, "
+                     f"or register the task once, ELEVATED: "
+                     f".\\deploy\\register_deploy_task.ps1. Deploy now with: "
+                     f"python -m run.deploy")}
 
 
 CHECKS = (check_task_ran, check_board, check_settlement, check_credits,

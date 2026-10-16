@@ -22,6 +22,12 @@ hours. watchdog.check_poller raises `poller_stale` after 45 minutes without a
 finished poll, from the run log; it is in FEED_ISSUES so only this job raises
 and clears it.
 
+AND AUTO-DEPLOY, since 2026-10-15 (run.deploy.maybe_start). Once a commit to
+phx/board_live has been quiet for 30 minutes it starts a detached
+`run.deploy --if-stale`, which tests the code before the elevated task
+restarts the service; while that deploy holds data/deploy.lock, the live-feed
+check is skipped rather than paging a restart as an outage.
+
 AND THE DAILY WATCHDOG, since 2026-10-15. A once-a-day job cannot report its
 own missed day, and on 2026-10-14 a reboot made every daily task skip with no
 alert. watchdog.check_watchdog_ran raises `watchdog_missed` when run.watchdog
@@ -56,12 +62,19 @@ def main() -> None:
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
 
+    from run import deploy
+
+    # A deploy restarts board_live (~4 min dark); that is not the feed failing.
+    live = None if deploy.deploying() else watchdog.check_live_feeds()
     # Every fast check, each owning its own issue in watchdog.FEED_ISSUES.
-    findings = [f for f in (watchdog.check_live_feeds(), watchdog.check_poller(),
+    findings = [f for f in (live, watchdog.check_poller(),
                             watchdog.check_watchdog_ran())
                 if f]
     print("feed: " + ("ok" if not findings
                       else "; ".join(f["title"] for f in findings)))
+    # Auto-deploy: commits to phx/board_live, quiet 30 min, ship them.
+    if not args.dry_run:
+        print("deploy: " + deploy.maybe_start())
     if not args.dry_run:
         for r in alertstate.take_resolved(present={f["issue"] for f in findings},
                                           only=watchdog.FEED_ISSUES):

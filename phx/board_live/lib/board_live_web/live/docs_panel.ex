@@ -44,7 +44,8 @@ defmodule BoardLiveWeb.DocsPanel do
         restarted on failure by SCM policy rather than by a person. It is NOT
         in <code>install_tasks.ps1</code>; everything there drives a browser
         and genuinely needs a desktop session, while this needs a port and a
-        disk.
+        disk. A new build ships through <code>run/deploy.py</code>, which
+        the pulse runs automatically (see below).
       </p>
       <p>
         That is a fix, not a default. Until 2026-09-15 nothing started this app
@@ -135,8 +136,16 @@ defmodule BoardLiveWeb.DocsPanel do
         <code>phx/board_live</code> has waited over 6 hours undeployed. It
         found this service on the 10-07 build, 13 commits behind -- something
         the streaming agent had written that morning in a report nothing
-        pushed. It alerts a person and never the SRE agent: a redeploy needs
-        an elevated shell.
+        pushed. <strong>Agents deploy it now:</strong>
+        <code>python -m run.deploy</code> starts the elevated task
+        <code>algo - deploy board_live</code> (registered once by
+        <code>deploy/register_deploy_task.ps1</code>), but only for committed
+        code whose <code>mix test</code> and prod compile pass while the old
+        build still serves, then checks <code>/api/health</code> and pushes
+        the result. <code>run/pulse.py</code> starts it once a commit has
+        been quiet 30 minutes and does not page the ~4-minute restart as an
+        outage; <code>deploy_stale</code> therefore means auto-deploy is
+        stuck, and dispatches the SRE agent.
       </p>
       <p>
         <strong>The dead man's switch is pinged from HERE, not from Python,

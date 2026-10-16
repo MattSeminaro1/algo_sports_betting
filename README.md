@@ -157,7 +157,11 @@ Nothing here is started by hand. Two mechanisms, and the difference matters:
   elevated), registered through **erlsrv** -- Erlang's own service wrapper --
   from a `MIX_ENV=prod` release. It starts at boot with nobody logged in.
   This is the one piece that does not need a desktop session, because it
-  drives no browser.
+  drives no browser. **It redeploys itself:** `run.pulse` runs
+  `python -m run.deploy` once a commit to `phx/board_live` has been quiet 30
+  minutes, through the elevated on-demand task `algo - deploy board_live`
+  (`deploy/register_deploy_task.ps1`, run once, elevated) -- and only for
+  committed code whose `mix test` and prod compile pass.
 * **Everything Python is a scheduled task** (`install_tasks.ps1`), running
   `-LogonType Interactive` on purpose: the scrape drives a headed Chrome to
   clear DataDome, and a headless-looking visit poisons the browser profile.

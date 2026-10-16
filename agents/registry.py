@@ -225,6 +225,15 @@ SRE = Agent(
 Read v_job_health, v_runs and the recent watchdog findings. For each failure,
 orphan or absent job: find the ROOT CAUSE and fix it.
 
+YOU MAY DEPLOY board_live (operator, 2026-10-15). On `deploy_stale`, read
+data/deploy_blocked.json and the tail of data/logs/deploy_*.log for why the
+automatic deploy did not happen. A red `mix test` or prod compile error is a
+code fault: fix it like any other, and run.pulse ships it 30 minutes after
+your commit lands. If nothing in code is wrong (a transient failure, a tree
+that is clean again), run `python -m run.deploy` yourself and report its
+output. It refuses uncommitted or failing code by design -- never work around
+that refusal, and never run deploy/board_live_service.ps1 directly.
+
 Rules that are not negotiable:
   * Change the minimum necessary to fix the failure.
   * NEVER weaken, skip or delete a check, an assertion or a test to make an

@@ -142,7 +142,12 @@ on 8788) is a Windows service, installed separately:
 
 ```powershell
 .\deploy\board_live_service.ps1   # elevated
+.\deploy\register_deploy_task.ps1 # elevated, once: lets agents redeploy it
 ```
+
+After the second, later builds ship without an admin shell: `run.pulse`
+deploys committed, tested `phx/board_live` code on its own, and
+`.\.venv\Scripts\python -m run.deploy` does it on demand.
 
 ### 9. Prove the pipeline end to end
 
