@@ -172,7 +172,11 @@ class TestDeploy:
                 returncode = 0
                 stderr = ""
             if rebuild:
-                os.utime(watchdog.RELEASE_STAMP, None)
+                # A real build lands minutes after deploy()'s t0. utime(None)
+                # can read as BEFORE t0 on NTFS (100ns mtime truncation),
+                # which failed ~1 suite in 5 and rejected three agent runs.
+                built = time.time() + 1
+                os.utime(watchdog.RELEASE_STAMP, (built, built))
             deploy.RESULT.write_text(json.dumps(
                 {"started": time.time(), "ended": time.time(), **result}))
             return R()
