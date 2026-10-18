@@ -4423,6 +4423,7 @@ class TestFifteenStatsThatWereAbsentRatherThanRejected:
         ("NHL", "Goalie Fantasy Score"),
         ("NHL", "Goals (Combo)"),
         ("NHL", "Goalie Saves (Combo)"),
+        ("NHL", "Shots On Goal (Combo)"),
     ])
     def test_each_is_an_explicit_none_now(self, league, stat):
         """`.get()` cannot tell absent from rejected, which is the whole
@@ -4454,6 +4455,8 @@ class TestFifteenStatsThatWereAbsentRatherThanRejected:
         assert map_stat_for("NHL", "Goals (Combo)") is None
         assert map_stat_for("NHL", "Goalie Saves") == "player_total_saves"
         assert map_stat_for("NHL", "Goalie Saves (Combo)") is None
+        assert map_stat_for("NHL", "Shots On Goal") == "player_shots_on_goal"
+        assert map_stat_for("NHL", "Shots On Goal (Combo)") is None
 
     def test_the_two_nfl_one_offs_are_rejected_on_books_not_absence(self):
         """player_consecutive_pass_completions and player_passer_rating both

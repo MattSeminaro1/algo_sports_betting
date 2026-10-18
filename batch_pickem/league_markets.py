@@ -2072,6 +2072,17 @@ NHL_MAP: dict[str, str | None] = {
     "goalie fantasy score": None,
     "goals (combo)": None,
     "goalie saves (combo)": None,
+    # --- added 2026-10-18 ---
+    #
+    #   * Shots On Goal (Combo) (33 rows) -- two players' shots summed, so
+    #     match_board() has no single player to join it to, the rejection the
+    #     two NHL combos above already carry. Unlike them, a combined market
+    #     DOES exist: draftkings' `player_combined_player_shots_on_goal_milestones`
+    #     (16,365 snapshots). It is a milestone ladder ("X+"), one-sided and
+    #     not devigable (rule 2), on one book (rule 5), and does not
+    #     normalise. The trap is the mapped single-player
+    #     `player_shots_on_goal`; the combo may not borrow it.
+    "shots on goal (combo)": None,
 }
 
 # ---------------------------------------------------------------------------
