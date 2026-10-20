@@ -7,12 +7,19 @@ a board row on the other graded nothing. The player decides it.
 
 from __future__ import annotations
 
+import datetime as dt
 import time
 
 from shared import boardstore, db, identity, outcomestore  # noqa: F401 -- registers tables
 
-KICK = "2026-10-17T19:30:00Z"
-START = "2026-10-17T15:30:00.000-04:00"   # the same instant, as the feed says it
+# Kickoff two hours ago, not a fixed date: _row() prices the line a day before
+# NOW, which has to fall before kickoff (graded_legs' lookahead) and inside
+# RELINK_LOOKBACK_S. A fixed 2026-10-17 kickoff stopped grading on 10-18.
+_K = (dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+      - dt.timedelta(hours=2))
+KICK = _K.strftime("%Y-%m-%dT%H:%M:%SZ")
+START = _K.astimezone(dt.timezone(dt.timedelta(hours=-4))).isoformat(
+    timespec="milliseconds")   # the same instant, as the feed says it
 
 
 def _game(gid, when=KICK, league="CFB"):
@@ -93,7 +100,8 @@ def test_two_candidates_is_not_ours_to_pick():
 
 def test_a_game_outside_the_window_is_a_different_game():
     """A doubleheader: same player, a later kickoff."""
-    _game("late", when="2026-10-17T23:30:00Z")
+    _game("late", when=(_K + dt.timedelta(hours=4)).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"))
     _row(game=None)
     _result("late")
     outcomestore.materialize_graded()
