@@ -355,6 +355,19 @@ Each is now guarded by a test, because each happened more than once.
   at the exact line from the same books differ by a median 0.000 (max
   0.010), and of 290 exact-line props both price, the two pick the same
   side on 28 of the 29 where both say over 52%.
+- **One reset connection killed the whole 17:00 report on 2026-10-20.**
+  Section 2's lineup fetch got "curl: (35) Recv failure: Connection was
+  reset" from statsapi.mlb.com at 17:04, after the match (3,284 props) had
+  been paid for; the exception left _build_report, so no report file and no
+  push, and section 1's book-priced plays -- which need no lineups -- went
+  with it. The same call succeeded when retried by hand that evening.
+  fetch_lineups now retries a transport error twice, and each section runs
+  isolated: a failure is named in the report and counted as
+  `sections_failed`, not fatal. The same weekend, ParlayAPI returned no
+  PrizePicks rows from 10:54 to 20:14 on 10-18 (the live app's sockets were
+  silent on 6/6 sports at the same time) and timed out or answered 502/503
+  on 16 polls on 10-19; those are upstream, and the 72 poll_board failures
+  dispatched the SRE agent on 10-18, 10-19 and 10-20.
 - **The 17:00 report sees three books; `daily.py --more-books` gives it
   eleven (2026-10-15, opt-in, not yet on the scheduled task).** Matched at
   23:00 into scratch files, same board, same minute (about 255 credits for both):

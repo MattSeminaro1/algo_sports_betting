@@ -1693,6 +1693,29 @@ def main(rec=None) -> None:
     _build_report()
 
 
+_SECTION_ERRORS: list[tuple[str, str]] = []
+
+
+def _section(name: str, fn, *args) -> str:
+    """One report section, isolated: a section that raises is named in the
+    report and the run log instead of killing the report.
+
+    2026-10-20 17:00: a single reset connection to statsapi.mlb.com inside
+    section 2's lineup fetch raised out of _build_report, so the match (already
+    paid for) produced no report and no push, and section 1's book-priced
+    plays -- which need no lineups at all -- were lost with it. Every section
+    reaches a different upstream (MLB stats, lineups, the promo board, the
+    line-shift model), so one bad dependency must cost one section.
+    """
+    try:
+        return fn(*args)
+    except Exception as e:                          # noqa: BLE001
+        err = f"{type(e).__name__}: {str(e)[:200]}"
+        print(f"!! section {name} failed: {err}", file=sys.stderr)
+        _SECTION_ERRORS.append((name, err))
+        return f"  (section failed: {err})"
+
+
 def _build_report() -> None:
     """Sections -> report file -> phone push. Split out of main() so both the
     ParlayAPI and legacy Odds API paths end the same way."""
@@ -1702,11 +1725,12 @@ def _build_report() -> None:
     _PLAYS.clear()
     _POOL_CACHE.clear()
     _MODEL_NOTE["text"] = ""
-    s1 = section_edges()
-    s2a = section_fair_line_correlation(today)
-    s2b = section_provider_correlation(today)
-    s3 = section_promos(today)
-    s4 = section_line_shift_watchlist()
+    _SECTION_ERRORS.clear()
+    s1 = _section("1. edges", section_edges)
+    s2a = _section("2. fair-line correlation", section_fair_line_correlation, today)
+    s2b = _section("2. provider correlation", section_provider_correlation, today)
+    s3 = _section("3. promos", section_promos, today)
+    s4 = _section("4. line-shift watchlist", section_line_shift_watchlist)
 
     _apply_locks(tonight_only="--tonight" in sys.argv)  # drop locked (and,
     # with --tonight, tomorrow's) plays; annotate minutes-to-lock
@@ -1719,6 +1743,8 @@ def _build_report() -> None:
         *([_board_stale_banner()] if not _board_fresh() else []),
         _QUOTA_NOTE["text"],
         *([_MODEL_NOTE["text"]] if _MODEL_NOTE["text"] else []),
+        *(f"!! SECTION {name} FAILED ({err}) -- its plays are missing from "
+          f"this report" for name, err in _SECTION_ERRORS),
         top_block,
         "\n== 1. EDGES + CORRELATION RUNDOWN ==", s1,
         "\n== 2. FAIR-LINE CORRELATION PICKS ==", s2a, s2b,
@@ -2028,6 +2054,10 @@ def cli() -> None:
         # number that would have told that story at a glance: this file is
         # what run/snapshot_lines.py reads ten minutes later, and a run that
         # does not move it leaves that job re-reading yesterday's slate.
+        # A METRIC, not a failure -- same convention as match_failed: the
+        # report was built and pushed, minus a section an upstream broke.
+        if _SECTION_ERRORS:
+            _rec.update(sections_failed=len(_SECTION_ERRORS))
         if MATCHED.exists():
             _rec.update(matched_age_h=round(
                 (time.time() - MATCHED.stat().st_mtime) / 3600, 2))

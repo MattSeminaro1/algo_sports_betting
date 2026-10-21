@@ -372,7 +372,10 @@ out-of-sample record on later games is `python -m shared.correlations
 ## Daily job
 
 `python -m batch_pickem.daily` (add `--no-scrape` to reuse existing data) produces a
-four-section report saved to `data/reports/daily_<date>.txt`.
+four-section report saved to `data/reports/daily_<date>.txt`. Each section
+runs isolated (`daily._section`): one that raises is named at the top of the
+report (`!! SECTION ... FAILED`) and counted as `sections_failed` on the
+`daily` run, and the rest of the report is still written and pushed.
 
 It prices against three books (`match.DAILY_BOOKS`: bet365, draftkings,
 fanatics). `--more-books` adds the eight other sportsbooks the live app

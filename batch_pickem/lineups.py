@@ -55,13 +55,30 @@ class Lineups:
         return None
 
 
+# A dropped connection is retried, not fatal. 2026-10-20 17:00: one
+# "curl: (35) Recv failure: Connection was reset" from statsapi.mlb.com killed
+# the whole daily report at section 2, after the match had already been paid
+# for. The same call succeeded minutes later.
+ATTEMPTS = 3
+BACKOFF_S = 2.0
+
+
+def _get_schedule(params: dict):
+    import time
+
+    for attempt in range(1, ATTEMPTS + 1):
+        try:
+            return requests.get(f"{BASE}/schedule", params=params, timeout=30)
+        except requests.RequestsError:
+            if attempt == ATTEMPTS:
+                raise
+            time.sleep(BACKOFF_S * attempt)
+
+
 def fetch_lineups(date: str | None = None) -> Lineups:
     date = date or datetime.date.today().isoformat()
-    r = requests.get(
-        f"{BASE}/schedule",
-        params={"sportId": 1, "date": date, "hydrate": "probablePitcher,lineups,team"},
-        timeout=30,
-    )
+    r = _get_schedule(
+        {"sportId": 1, "date": date, "hydrate": "probablePitcher,lineups,team"})
     if r.status_code != 200:
         raise RuntimeError(f"MLB schedule {r.status_code}")
     data = r.json()
