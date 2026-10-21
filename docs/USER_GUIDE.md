@@ -50,7 +50,14 @@ this table and that list ever disagree, the list is right.
 | 11:00, every 30 min | sync lineups | confirmed MLB batting orders and probable pitchers |
 | 17:10 | **snapshot lines** | book consensus. **Must be pre-game** |
 | 17:20 | push compare | diffs what batch_pickem recommended against what the live app would push |
-| 18:30 | watchdog | alerts if anything has gone quiet, and if the live app's build is over 6 h behind commits to `phx/board_live` (`deploy_stale`: auto-deploy is stuck; `deploy_unregistered`: run `deploy/register_deploy_task.ps1` once, elevated) |
+| 18:30 | watchdog | alerts if anything has gone quiet, and if the live app's build is over 6 h behind commits to `phx/board_live` (`deploy_stale`: auto-deploy is stuck; `deploy_unregistered`: run `deploy/register_deploy_task.ps1` once, elevated). ParlayAPI timeouts, 5xx and empty polls are reported once as `upstream_failing` and do not count toward `job_failing` or send the SRE agent |
+
+**A ParlayAPI outage is one alert.** After three board polls in a row fail on
+ParlayAPI's side, the 5-minute pulse sends `parlayapi_down` ("ParlayAPI failing
+for N min"), repeated every 2 hours while it lasts, and folds the live-feed and
+board-poller alerts into it. There is nothing to fix locally; it clears on the
+next good poll. If the live app goes silent while the polls still succeed, that
+is a local fault and still alerts as `live_feed_stalled`.
 
 The 17:00 board scan is scheduled too, as `PrizePicks Daily 5PM CT`, but it was
 registered before `install_tasks.ps1` existed and that script leaves it alone —

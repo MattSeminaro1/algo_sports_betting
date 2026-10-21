@@ -28,6 +28,13 @@ phx/board_live has been quiet for 30 minutes it starts a detached
 restarts the service; while that deploy holds data/deploy.lock, the live-feed
 check is skipped rather than paging a restart as an outage.
 
+AND A ParlayAPI OUTAGE AS ONE ALERT, since 2026-10-20.
+watchdog.check_parlayapi_down raises `parlayapi_down` after three consecutive
+poll_board failures on ParlayAPI's side; while it is up, live_feed_stalled and
+poller_stale are folded into it (still present, so neither re-sent nor
+"resolved"). On 2026-10-18 a 9-hour outage paged live_feed_stalled every 30
+minutes.
+
 AND THE DAILY WATCHDOG, since 2026-10-15. A once-a-day job cannot report its
 own missed day, and on 2026-10-14 a reboot made every daily task skip with no
 alert. watchdog.check_watchdog_ran raises `watchdog_missed` when run.watchdog
@@ -68,15 +75,19 @@ def main() -> None:
     live = None if deploy.deploying() else watchdog.check_live_feeds()
     # Every fast check, each owning its own issue in watchdog.FEED_ISSUES.
     findings = [f for f in (live, watchdog.check_poller(),
-                            watchdog.check_watchdog_ran())
+                            watchdog.check_watchdog_ran(),
+                            watchdog.check_parlayapi_down())
                 if f]
+    # Still PRESENT (so not "resolved"), just not alerted on separately.
+    present = {f["issue"] for f in findings}
+    findings = watchdog.fold_outage(findings)
     print("feed: " + ("ok" if not findings
                       else "; ".join(f["title"] for f in findings)))
     # Auto-deploy: commits to phx/board_live, quiet 30 min, ship them.
     if not args.dry_run:
         print("deploy: " + deploy.maybe_start())
     if not args.dry_run:
-        for r in alertstate.take_resolved(present={f["issue"] for f in findings},
+        for r in alertstate.take_resolved(present=present,
                                           only=watchdog.FEED_ISSUES):
             if r["announce"]:
                 notify.push(

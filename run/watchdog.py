@@ -22,6 +22,7 @@ import argparse
 import datetime
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -429,7 +430,83 @@ def check_closing_lines() -> dict | None:
 # board_latest.jsonl on a daily cadence; this path reads board.db through the
 # app. Two owners for one condition, on two cadences, from two sources, is a
 # flap waiting to happen -- the fast job raising what the slow job clears.
-FEED_ISSUES = {"live_feed_stalled", "poller_stale", "watchdog_missed"}
+FEED_ISSUES = {"live_feed_stalled", "poller_stale", "watchdog_missed",
+               "parlayapi_down"}
+
+# AN OUTAGE AT ParlayAPI IS ONE FINDING, NOT FOUR. 2026-10-18 10:54-20:14 the
+# feed returned no PrizePicks rows and the live app's sockets went silent on
+# 6/6 sports; on 10-19 it timed out or answered 502/503 on 16 polls. Every
+# check that reads that feed fired on its own: live_feed_stalled every 30
+# minutes, poller_stale, and job_failing ("poll_board failed 72x") -- which
+# dispatched the SRE agent three nights running for something no code change
+# here can reach. These are the run-log errors that mean "upstream said no".
+UPSTREAM_ERROR_RE = re.compile(
+    r"ParlayAPI .*(timed out|-> HTTP 5\d\d)"
+    r"|poll returned no rows",
+)
+# Consecutive upstream poll failures before it is called an outage: three
+# 10-minute polls, so one blip does not page and a real outage pages inside
+# half an hour -- before poller_stale's 45 minutes would have.
+UPSTREAM_STREAK = 3
+
+
+def is_upstream_error(error: str | None) -> bool:
+    return bool(error and UPSTREAM_ERROR_RE.search(error))
+
+
+def check_parlayapi_down(now: float | None = None) -> dict | None:
+    """The newest poll_board runs all failed on ParlayAPI's side."""
+    import time as _time
+    try:
+        from shared import db as _db
+        rows = _db.connect().execute(
+            "SELECT status, error, started_ts FROM runs WHERE job = 'poll_board' "
+            "AND status != 'running' ORDER BY started_ts DESC LIMIT 200").fetchall()
+    except Exception:  # noqa: BLE001 -- an unreadable run log is not a finding
+        return None
+    streak = []
+    for status, error, ts in rows:
+        if status == "failed" and is_upstream_error(error):
+            streak.append((error, ts))
+        else:
+            break
+    if len(streak) < UPSTREAM_STREAK:
+        return None
+    now = now if now is not None else _time.time()
+    mins = (now - float(streak[-1][1])) / 60
+    latest = (streak[0][0] or "").splitlines()[0][:160]
+    return {"issue": "parlayapi_down", "action": "none",
+            "title": f"ParlayAPI failing for {mins:.0f} min ({len(streak)} polls)",
+            "body": (f"The last {len(streak)} board polls failed on ParlayAPI's "
+                     f"side -- latest: {latest}. Nothing here to fix: the live "
+                     f"feed and board poller alerts are folded into this one "
+                     f"while it lasts, and the SRE agent is not sent. Clears on "
+                     f"the next good poll.")}
+
+
+# What an upstream outage explains, so it is not alerted on separately.
+FOLDED_BY_OUTAGE = {"live_feed_stalled", "poller_stale"}
+
+
+def fold_outage(findings: list[dict],
+                outage: dict | None = None) -> list[dict]:
+    """Drop what a parlayapi_down finding (in `findings`, or passed as
+    `outage`) already explains.
+
+    run.pulse owns parlayapi_down, like every FEED_ISSUES finding; the daily
+    watchdog passes check_parlayapi_down() as `outage` only to fold with it,
+    so the 18:30 run cannot dispatch the SRE agent on live_feed_stalled
+    mid-outage, as it would have on 2026-10-18.
+
+    Callers keep the folded issues in their `present` set, so an alert already
+    open is neither re-sent nor announced "Resolved" while the outage lasts.
+    Folds only when the POLLER is failing upstream too: the live app's sockets
+    going quiet while the REST feed answers is a local fault and must still
+    page (and dispatch) on its own.
+    """
+    if not outage and not any(f["issue"] == "parlayapi_down" for f in findings):
+        return findings
+    return [f for f in findings if f["issue"] not in FOLDED_BY_OUTAGE]
 
 # THE POLLER IS THE BOARD NOW, and the board check above cannot see it stop.
 # run.poll_board refreshes board.db every 10 minutes (DataDome blocked the
@@ -888,17 +965,65 @@ def check_job_failures() -> dict | None:
     over a human's uncommitted work, which is not a fault and is not fixable by
     the SRE agent this check dispatches.
     """
-    from shared import runlog
-
-    bad = [s for s in runlog.summary(days=3.0)
-           if s["runs"] >= 2 and s["failures"] >= 2]
+    bad = [s for s in _failure_counts(days=3.0)
+           if s["runs"] >= 2 and s["local"] >= 2]
     if not bad:
         return None
-    worst = max(bad, key=lambda s: s["failures"])
+    worst = max(bad, key=lambda s: s["local"])
     return {"issue": "job_failing", "action": "none",
-            "title": f"{worst['job']} failed {worst['failures']}x in 3 days",
+            "title": f"{worst['job']} failed {worst['local']}x in 3 days",
             "body": (f"{len(bad)} job(s) failing repeatedly. See: "
                      f"python -m run.query --example failures")}
+
+
+def _failure_counts(days: float) -> list[dict]:
+    """Per job: runs, failures this repo owns (`local`), and upstream ones.
+
+    UPSTREAM ERRORS (is_upstream_error) are counted apart because
+    check_job_failures dispatches the SRE agent: 2026-10-18 to 10-20 it sent
+    one three nights running for "poll_board failed 72x", every failure a
+    ParlayAPI timeout, 5xx or empty poll. check_upstream_failing reports
+    those instead, without a dispatch.
+    """
+    from shared import db as _db
+
+    since = time.time() - days * 86400
+    out: dict[str, dict] = {}
+    for job, status, error in _db.connect().execute(
+            "SELECT job, status, error FROM runs WHERE started_ts >= ? "
+            "ORDER BY started_ts", (since,)):
+        d = out.setdefault(job, {"job": job, "runs": 0, "local": 0,
+                                 "upstream": 0, "last_upstream": None})
+        d["runs"] += 1
+        if status != "failed":
+            continue
+        if is_upstream_error(error):
+            d["upstream"] += 1
+            d["last_upstream"] = error
+        else:
+            d["local"] += 1
+    return list(out.values())
+
+
+def check_upstream_failing() -> dict | None:
+    """The daily summary of what check_job_failures no longer counts.
+
+    NOT in SRE_DISPATCH_ISSUES: an agent cannot fix ParlayAPI, and its brief
+    already says to report an upstream fault rather than patch around it.
+    Same 2-in-3-days threshold, so reclassifying cannot make anything quieter
+    than it was; what changes is that it says "upstream" and sends nobody.
+    """
+    bad = [s for s in _failure_counts(days=3.0) if s["upstream"] >= 2]
+    if not bad:
+        return None
+    worst = max(bad, key=lambda s: s["upstream"])
+    latest = (worst["last_upstream"] or "").splitlines()[0][:160]
+    return {"issue": "upstream_failing", "action": "none",
+            "title": (f"ParlayAPI errors: {worst['job']} {worst['upstream']}x "
+                      f"in 3 days"),
+            "body": (f"Upstream, not this repo -- timeouts, 5xx or empty polls "
+                     f"from ParlayAPI. Latest: {latest}. Nothing to fix here; "
+                     f"if it persists, check ParlayAPI's status.")}
 
 
 def check_jobs_declined() -> dict | None:
@@ -1052,8 +1177,8 @@ def check_deploy_stale(now: float | None = None,
 CHECKS = (check_task_ran, check_board, check_settlement, check_credits,
           check_account, check_outcomes, check_identity_conflicts,
           check_closing_lines, check_live_feeds, check_orphan_runs,
-          check_job_failures, check_jobs_declined, check_missing_jobs,
-          check_flatlined, check_deploy_stale)
+          check_job_failures, check_upstream_failing, check_jobs_declined,
+          check_missing_jobs, check_flatlined, check_deploy_stale)
 
 
 def run_checks() -> list[dict]:
@@ -1194,7 +1319,9 @@ def _main(args, rec=None):
 
     print(f"{len(found)} finding(s):")
     sent: list[dict] = []
-    for f in found:
+    # During a ParlayAPI outage the live-feed finding is a symptom; folding it
+    # here as well as in run.pulse keeps it from dispatching the SRE agent.
+    for f in fold_outage(found, check_parlayapi_down()):
         # SUPPRESSION IS THE POINT, not a nicety. Without it this pushes every
         # finding at high priority on every run, which at one run a day already
         # produced eleven consecutive nights of identical identity_conflicts

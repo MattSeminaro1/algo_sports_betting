@@ -435,3 +435,134 @@ class TestDeployStale:
         """2026-10-15, the operator: "let agents deploy"."""
         assert watchdog.check_deploy_stale in watchdog.CHECKS
         assert "deploy_stale" in watchdog.SRE_DISPATCH_ISSUES
+
+
+class TestUpstreamOutage:
+    """2026-10-18 to 10-20: a ParlayAPI outage, then a flaky day, read as
+    "poll_board failed 72x in 3 days" and dispatched the SRE agent three
+    nights running, while the pulse paged live_feed_stalled every 30 minutes.
+    """
+
+    NO_ROWS = "poll returned no rows; board.db left as it was"
+    TIMEOUT = ("RuntimeError: ParlayAPI /sports/baseball_mlb/events timed out: "
+               "The read operation timed out")
+    BAD_GATEWAY = ("RuntimeError: ParlayAPI /sports/basketball_wnba/events -> "
+                   "HTTP 502: error code: 502")
+
+    def _runs(self, job, *errors):
+        """One run per entry, oldest first: an error string fails it, None is ok."""
+        from shared import runlog
+
+        for err in errors:
+            with runlog.track(job) as run:
+                if err:
+                    run.fail(err)
+
+    @pytest.mark.parametrize("err", [NO_ROWS, TIMEOUT, BAD_GATEWAY])
+    def test_the_weekend_errors_are_upstream(self, err):
+        assert watchdog.is_upstream_error(err)
+
+    @pytest.mark.parametrize("err", [
+        "SystemExit: tests failed; reverted to 7e7d4f2.",
+        # A refused key is OUR configuration, not their outage.
+        "RuntimeError: ParlayAPI /sports/x/events -> HTTP 401: unauthorized",
+        "KeyError: 'line_score'",
+        None,
+    ])
+    def test_everything_else_is_not(self, err):
+        assert not watchdog.is_upstream_error(err)
+
+    def test_upstream_failures_do_not_make_job_failing(self):
+        self._runs("poll_board", self.NO_ROWS, self.TIMEOUT, self.BAD_GATEWAY)
+        assert watchdog.check_job_failures() is None
+
+    def test_they_are_reported_without_a_dispatch(self):
+        self._runs("poll_board", self.NO_ROWS, self.BAD_GATEWAY)
+        f = watchdog.check_upstream_failing()
+        assert f and f["issue"] == "upstream_failing"
+        assert "poll_board 2x" in f["title"] and "502" in f["body"]
+        assert "upstream_failing" not in watchdog.SRE_DISPATCH_ISSUES
+        assert "parlayapi_down" not in watchdog.SRE_DISPATCH_ISSUES
+
+    def test_a_local_failure_still_dispatches(self):
+        """Mixed in with an outage, a real bug must not be hidden by it."""
+        self._runs("poll_board", self.NO_ROWS, "KeyError: 'tier'",
+                   self.TIMEOUT, "KeyError: 'tier'")
+        f = watchdog.check_job_failures()
+        assert f and "poll_board failed 2x" in f["title"]
+
+    def test_three_upstream_polls_in_a_row_is_an_outage(self):
+        self._runs("poll_board", None, self.NO_ROWS, self.TIMEOUT, self.NO_ROWS)
+        f = watchdog.check_parlayapi_down()
+        assert f and f["issue"] == "parlayapi_down" and "3 polls" in f["title"]
+        assert f["issue"] in watchdog.FEED_ISSUES
+
+    def test_a_blip_is_not(self):
+        self._runs("poll_board", self.NO_ROWS, self.NO_ROWS, None)
+        assert watchdog.check_parlayapi_down() is None
+        self._runs("poll_board", self.TIMEOUT, self.TIMEOUT)
+        assert watchdog.check_parlayapi_down() is None
+
+    def test_a_local_failure_breaks_the_streak(self):
+        self._runs("poll_board", self.NO_ROWS, self.NO_ROWS, "KeyError: 'x'")
+        assert watchdog.check_parlayapi_down() is None
+
+    def test_an_outage_folds_the_feed_alerts(self):
+        down = {"issue": "parlayapi_down", "title": "t"}
+        feed = {"issue": "live_feed_stalled", "title": "t"}
+        poller = {"issue": "poller_stale", "title": "t"}
+        other = {"issue": "settlement_stale", "title": "t"}
+        assert watchdog.fold_outage([feed, poller, down, other]) == [down, other]
+
+    def test_no_outage_folds_nothing(self):
+        """Sockets silent while the REST feed answers is a LOCAL fault."""
+        feed = {"issue": "live_feed_stalled", "title": "t"}
+        assert watchdog.fold_outage([feed]) == [feed]
+
+    def test_the_daily_check_is_wired_in(self):
+        assert watchdog.check_upstream_failing in watchdog.CHECKS
+
+    def test_the_pulse_owns_the_outage(self):
+        """Like every FEED_ISSUES finding: only the pulse raises and clears
+        it; the daily run uses it to fold, never as a finding of its own."""
+        import inspect
+        from run import pulse
+        assert watchdog.check_parlayapi_down not in watchdog.CHECKS
+        assert "check_parlayapi_down()" in inspect.getsource(pulse)
+
+    def test_a_passed_outage_folds_too(self):
+        feed = {"issue": "live_feed_stalled", "title": "t"}
+        other = {"issue": "settlement_stale", "title": "t"}
+        assert watchdog.fold_outage([feed, other], {"issue": "parlayapi_down"}) == [other]
+
+    def test_the_pulse_sends_one_alert_and_resolves_nothing(self, monkeypatch):
+        """Mid-outage: one parlayapi_down push, and the live_feed_stalled
+        alert already open is neither re-sent nor announced Resolved."""
+        from run import deploy, pulse
+        from shared import notify
+
+        sent, pushed = [], []
+        alertstate.record_seen("live_feed_stalled", True)
+        monkeypatch.setattr(deploy, "deploying", lambda: False)
+        monkeypatch.setattr(deploy, "maybe_start", lambda: "idle")
+        monkeypatch.setattr(watchdog, "check_live_feeds",
+                            lambda: {"issue": "live_feed_stalled", "title": "silent"})
+        monkeypatch.setattr(watchdog, "check_poller",
+                            lambda: {"issue": "poller_stale", "title": "silent"})
+        monkeypatch.setattr(watchdog, "check_watchdog_ran", lambda: None)
+        monkeypatch.setattr(watchdog, "check_parlayapi_down",
+                            lambda: {"issue": "parlayapi_down", "title": "down",
+                                     "action": "none", "body": ""})
+        monkeypatch.setattr(watchdog, "alert", lambda f, dry: sent.append(f["issue"]))
+        monkeypatch.setattr(notify, "push", lambda *a, **k: pushed.append(a[0]))
+        monkeypatch.setattr("sys.argv", ["pulse"])
+
+        with pytest.raises(SystemExit):
+            pulse.main()
+
+        assert sent == ["parlayapi_down"]
+        assert not [p for p in pushed if p.startswith("Resolved")]
+        assert alertstate._row("live_feed_stalled") is not None
+
+    def test_the_outage_alert_does_not_nag_every_half_hour(self):
+        assert alertstate.cooldown_for("parlayapi_down") >= 2 * 3600

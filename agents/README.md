@@ -157,7 +157,12 @@ cause and runs `python -m run.deploy` itself.
 Excluded: `job_missing` and `task_not_run` (Task Scheduler; cannot clear),
 `credits_*` (a quota, clears on a billing cycle), `board_*` (needs a headed
 Chrome for DataDome; a scrape broken by code surfaces as `job_failing` anyway),
-account polling freshness (the phone `rerun` button fixes it in seconds), and
+account polling freshness (the phone `rerun` button fixes it in seconds),
+`upstream_failing` and `parlayapi_down` (ParlayAPI timeouts, 5xx and empty
+polls: no code change here reaches them, and since 2026-10-20 they no longer
+count toward `job_failing`, which dispatched the SRE three nights running on
+10-18 to 10-20 for "poll_board failed 72x"; mid-outage `live_feed_stalled` is
+folded into `parlayapi_down` and not dispatched either), and
 `deploy_unregistered` (the elevated deploy task was never registered; only a
 person can run `deploy/register_deploy_task.ps1`).
 `test_every_dispatchable_issue_can_actually_clear` enforces the rule.

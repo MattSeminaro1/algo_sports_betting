@@ -367,7 +367,13 @@ Each is now guarded by a test, because each happened more than once.
   PrizePicks rows from 10:54 to 20:14 on 10-18 (the live app's sockets were
   silent on 6/6 sports at the same time) and timed out or answered 502/503
   on 16 polls on 10-19; those are upstream, and the 72 poll_board failures
-  dispatched the SRE agent on 10-18, 10-19 and 10-20.
+  dispatched the SRE agent on 10-18, 10-19 and 10-20. Since 2026-10-20 the
+  watchdog counts those errors apart (`watchdog.is_upstream_error`): they
+  raise `upstream_failing` daily and, after three failed polls in a row,
+  `parlayapi_down` from the pulse, which folds live_feed_stalled and
+  poller_stale into itself -- neither dispatches. Replayed on that week's
+  run log, job_failing no longer fires and upstream_failing reports
+  "poll_board 72x".
 - **The 17:00 report sees three books; `daily.py --more-books` gives it
   eleven (2026-10-15, opt-in, not yet on the scheduled task).** Matched at
   23:00 into scratch files, same board, same minute (about 255 credits for both):

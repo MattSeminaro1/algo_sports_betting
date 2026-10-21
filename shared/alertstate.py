@@ -51,6 +51,9 @@ db.register(_SCHEMA)
 # nagging hourly about it is how you learn to swipe the app away.
 COOLDOWN_S = {
     "live_feed_stalled": 30 * 60,
+    # Upstream and unfixable from here: say so, then every 2 hours, so a long
+    # outage stays visible without a push every half hour.
+    "parlayapi_down": 2 * 3600,
     "board_live_down": 15 * 60,
     # The board moves once a day, so nagging hourly about a missed scrape says
     # nothing new -- but it is losing the freshness every match depends on, so
