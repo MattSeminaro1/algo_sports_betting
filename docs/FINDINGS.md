@@ -168,7 +168,11 @@ his running back split one game script, so they move AGAINST each other --
 the correlated play there is QB over with RB under, not both over. Receivers
 are a wash. **Measured, not priced**: nothing in the entry builder reads these
 yet, and BoardLive's pooled same_team lift (1.189) still applies to a
-QB × RB pair whose measured lift is below 1.
+QB × RB pair whose measured lift is below 1. *(2026-10-20: no longer for
+standard legs. The daily re-measure put standard same_team at 1.020 over
+~225k pairs, split halves 1.032 / 1.010, inside the 0.02 band BoardLive
+treats as independence, so a standard QB × RB pair now gets no boost;
+mixed-tier pairs still take the pooled 1.066.)*
 
 ---
 
@@ -265,7 +269,9 @@ Each is now guarded by a test, because each happened more than once.
   re-run cannot fold forward games into the prior. First read, 2026-10-15
   13:30: no NFL games yet, CFB 3 games -- nothing to read. Meanwhile the live
   app still gives a QB × RB pair the pooled same-team lift (1.189) though it
-  measures 0.93; that is a pricing decision, left to a person.
+  measures 0.93; that is a pricing decision, left to a person. (Since the
+  2026-10-20 re-measure, standard same_team is 1.020 and applied as 1.0, so
+  this now only affects mixed-tier pairs, at the pooled 1.066.)
 - **Line-shifted legs: measured, not yet trusted.** `batch_pickem/line_shift.py
   :: backtest()`, 2026-10-14, after the NHL fix below: 2,755 mismatched
   closing lines over 118 games (all tiers). Brier 0.195 against 0.267 for the

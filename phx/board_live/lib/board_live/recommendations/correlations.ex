@@ -17,6 +17,14 @@ defmodule BoardLive.Recommendations.Correlations do
       same_team        1.189    1.165     teammates share a scoring environment
       opponent         1.073    1.070     opposing sides of ONE game
 
+  RE-MEASURED EVERY MORNING (run/settle_outcomes.py calls
+  shared.correlations.refresh), so that table is history, not the numbers in
+  use. 2026-10-20, over ~23M same-team pairs once football and NBA had joined
+  the archive: same_team standard 1.020 (split halves 1.032 / 1.010),
+  pooled 1.066; same_player standard 1.395. A standard same-team lift that
+  close to 1 is inside @flat, so it is applied as independence -- standard
+  teammates get no boost today, which is the measurement, not a fault.
+
   PAIR-SPECIFIC LIFTS ARE NOT USED, and that is the finding the Python module
   already paid for: split-half r = 0.027 for player pairs. "Judge and Soto
   together on 120 shared games" is mostly noise, and reaching for its magnitude

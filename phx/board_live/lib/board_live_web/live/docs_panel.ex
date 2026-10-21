@@ -130,6 +130,13 @@ defmodule BoardLiveWeb.DocsPanel do
         (<code>watchdog_missed</code> after 30 hours) -- a once-a-day job
         cannot report its own missed day, and after the 2026-10-14 reboot
         every daily task skipped without a word.
+        <strong>An outage upstream is one alert, not four:</strong> since
+        2026-10-20, three polls in a row failing on ParlayAPI's side raise
+        <code>parlayapi_down</code>, which absorbs <code>live_feed_stalled</code>
+        and <code>poller_stale</code> while it lasts and sends no SRE agent --
+        on 2026-10-18 a nine-hour ParlayAPI outage paged the stalled feed every
+        30 minutes and dispatched the SRE three nights running. This app going
+        quiet while the polls succeed is still a local fault and still pages.
         <strong>This app can also be live and wrong:</strong> it runs a
         release build, not the code, so since 2026-10-15 the daily watchdog
         raises <code>deploy_stale</code> when a commit to
@@ -1396,7 +1403,11 @@ defmodule BoardLiveWeb.DocsPanel do
         <code>P(both hit) / (P(a) x P(b))</code>
         over ~1.5M pairs, pooled by RELATIONSHIP rather than by pair, because
         pair-specific lifts do not replicate (split-half r = 0.027).
-        same_player 1.33, same_team 1.189 (pooled across sports -- in
+        same_player 1.33, same_team 1.189 as first measured on 2026-09-21. It
+        is re-measured every morning, and once football and NBA filled the
+        archive standard same_team fell to 1.020 (2026-10-20, split halves
+        1.032 / 1.010), inside the 0.02 band treated as independence, so
+        standard teammates now get no boost at all (pooled across sports -- in
         football it hides two opposite effects: a QB with his own receiver
         measures ~1.15 and a QB with his own running back ~0.93, both
         replicating; see FINDINGS.md §4), and every entry now carries

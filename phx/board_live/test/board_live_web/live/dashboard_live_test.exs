@@ -833,6 +833,10 @@ defmodule BoardLiveWeb.DashboardLiveTest do
     assert html =~ "reject_moved_rows/2", "the Universe paragraph lost the fix"
     assert html =~ "MOVED TO ANOTHER TIER", "what ages out is listed incompletely"
     assert html =~ "It is enforced TWICE", "the tier-filter paragraph is stale"
+    assert html =~ "parlayapi_down",
+           "the Docs tab does not say a ParlayAPI outage is folded into one alert"
+    assert html =~ "standard same_team fell to 1.020",
+           "the Docs tab still quotes the 09-21 same-team lift as current"
     assert html =~ "reject_moved_matches/2",
            "the Docs tab does not say the Recommendations tab re-checks moved rows"
     assert html =~ "tier filter (Control tab), re-checked by push and tab",
