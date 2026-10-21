@@ -384,6 +384,18 @@ WNBA_MAP: dict[str, str | None] = {
     "quarters with 4+ points": None,
     "quarters with 5+ points": None,
     "minutes played": None,
+    # --- added 2026-10-21: the NBA's only unmapped stat in today's packet ---
+    # Personal Fouls (185 rows) -- `player_personal_fouls`, 1,173 snapshots,
+    # PRIZEPICKS AND NOBODY ELSE, which is the board priced against the board
+    # (rule 5: prizepicks never counts toward a consensus). Read from the FULL
+    # basketball_nba listing (272 markets, re-fetched via sport_markets(), not
+    # the packet's cut), and "foul" matches no other market in it. It does not
+    # normalise either, and there is no fouls key in _CANONICAL_MARKETS, so
+    # index_props would drop it before any map is read -- the two-change
+    # shape (new canonical key AND alias in parlayapi.py) even if a real book
+    # arrived. Soccer's "fouls" above is a different sport's stat, rejected on
+    # its own evidence, and none of its keys carry across (rule 4).
+    "personal fouls": None,
 }
 
 # HAZARD ON THIS MAP, CONFIRMED LIVE 2026-09-23 AND NOT ACTED ON.
