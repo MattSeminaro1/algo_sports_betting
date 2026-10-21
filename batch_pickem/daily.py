@@ -1516,8 +1516,9 @@ def main(rec=None) -> None:
     # rather than being re-derived from sys.argv deep inside the match branch.
     force_match = "--force-match" in sys.argv
     # --more-books: price against match.EXTRA_DAILY_BOOKS as well as
-    # DAILY_BOOKS (~120 more credits a run). Opt-in because it changes the
-    # report's plays; the scheduled task does not pass it unless told to.
+    # DAILY_BOOKS (~120 more credits a run). Opt-in here because it changes
+    # the report's plays; run_daily.cmd -- the scheduled 17:00 run -- passes
+    # it since 2026-10-20.
     more_books = "--more-books" in sys.argv
     quota_floor = DEFAULT_QUOTA_FLOOR
     if "--min-quota" in sys.argv:

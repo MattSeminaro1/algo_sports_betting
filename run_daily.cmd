@@ -47,7 +47,11 @@ echo RUN START %DATE% %TIME% >> "data\logs\daily_%DAY%.log"
 REM --force-match is hardcoded, not left to the scheduled task's arguments, so
 REM the freshness guarantee cannot be silently lost by someone editing the task
 REM action. %* still forwards extra args (e.g. --odds-api) for manual use.
-".venv\Scripts\python.exe" -u -m batch_pickem.daily --force-match %* >> "data\logs\daily_%DAY%.log" 2>&1
+REM --more-books (operator, 2026-10-20): price against all 11 sportsbooks the
+REM live app streams, not just bet365/draftkings/fanatics -- ~120 more credits
+REM a run. Measured on one board: 880 exact-line props instead of 364, and NHL
+REM and WNBA priced at all. See match.EXTRA_DAILY_BOOKS.
+".venv\Scripts\python.exe" -u -m batch_pickem.daily --force-match --more-books %* >> "data\logs\daily_%DAY%.log" 2>&1
 REM Capture BEFORE the echo, and exit with it -- a .cmd exits with the status
 REM of its last command, so ending on `echo` reports success for every failure.
 set RC=%ERRORLEVEL%

@@ -380,9 +380,10 @@ report (`!! SECTION ... FAILED`) and counted as `sections_failed` on the
 It prices against three books (`match.DAILY_BOOKS`: bet365, draftkings,
 fanatics). `--more-books` adds the eight other sportsbooks the live app
 streams (`match.EXTRA_DAILY_BOOKS`: fanduel, caesars, pinnacle, parx, novig,
-betmgm, betrivers, fliff) for about 120 more credits a run. It is **off by
-default** and the scheduled task does not pass it, because it changes the
-report's plays. Measured 2026-10-15 at 23:00 on one board: 880 exact-line
+betmgm, betrivers, fliff) for about 120 more credits a run. It is off by
+default in `batch_pickem.daily`, and **the scheduled 17:00 run passes it**
+(`run_daily.cmd`, since 2026-10-20), so the report's plays are priced off
+eleven books. Measured 2026-10-15 at 23:00 on one board: 880 exact-line
 standard props instead of 364, 556 of them priced by two or more books instead
 of 77, and NHL and WNBA priced at all; see docs/FINDINGS.md.
 

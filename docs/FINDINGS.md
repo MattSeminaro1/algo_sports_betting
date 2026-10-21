@@ -380,8 +380,9 @@ Each is now guarded by a test, because each happened more than once.
   poller_stale into itself -- neither dispatches. Replayed on that week's
   run log, job_failing no longer fires and upstream_failing reports
   "poll_board 72x".
-- **The 17:00 report sees three books; `daily.py --more-books` gives it
-  eleven (2026-10-15, opt-in, not yet on the scheduled task).** Matched at
+- **The 17:00 report saw three books; `daily.py --more-books` gives it
+  eleven (2026-10-15, opt-in; on the scheduled run via run_daily.cmd since
+  2026-10-20).** Matched at
   23:00 into scratch files, same board, same minute (about 255 credits for both):
   three books matched 6,210 props, 364 standard at the exact line, of which
   287 rested on one book and 77 on two or more; NHL and WNBA got nothing.

@@ -208,9 +208,19 @@ def test_a_league_whose_listing_is_unreadable_still_gets_fetched(one_league,
 
 # ------------------------------------------------ daily.py --more-books
 
+def test_the_scheduled_run_passes_more_books():
+    """Turned on for the 17:00 report by the operator on 2026-10-20. Pinned
+    here so it cannot be lost by an edit to the .cmd without a test noticing."""
+    from pathlib import Path
+
+    cmd = (Path(__file__).resolve().parent.parent / "run_daily.cmd").read_text()
+    line = next(l for l in cmd.splitlines() if "-m batch_pickem.daily" in l)
+    assert "--more-books" in line and "--force-match" in line
+
+
 def test_more_books_is_off_by_default():
-    """The scheduled 17:00 report keeps DAILY_BOOKS unless told otherwise --
-    more books changes its plays, so it is opt-in."""
+    """In daily.py itself: a manual run keeps DAILY_BOOKS unless asked --
+    more books changes the plays, so the flag is the opt-in."""
     from batch_pickem import daily
 
     assert daily.report_books() == match.DAILY_BOOKS

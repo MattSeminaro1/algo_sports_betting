@@ -389,8 +389,9 @@ def run_all(cheap: bool = True, limit_events: int | None = None) -> list[Matched
 DAILY_BOOKS = ["bet365", "draftkings", "fanatics"]
 
 # The rest of the sportsbooks the live app (phx/board_live) streams, for
-# `daily.py --more-books`. OFF BY DEFAULT: the scheduled 17:00 report keeps
-# DAILY_BOOKS until someone opts in, because more books changes its plays.
+# `daily.py --more-books`. Off by default in daily.py itself; the scheduled
+# 17:00 run passes it (run_daily.cmd, operator's call on 2026-10-20) because
+# more books changes the report's plays. The 10-minute poller does not.
 # Measured 2026-10-15: the two apps agreed to within 0.01 at the exact line
 # when they used the SAME books, and most of their disagreement came from
 # Python seeing 3 books where Elixir saw up to 11. These are the non-DFS
