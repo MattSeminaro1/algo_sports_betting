@@ -30,6 +30,7 @@ Self-test (live, ~6 credits):
 
 from __future__ import annotations
 
+import http.client
 import json
 import time
 import urllib.error
@@ -271,6 +272,16 @@ class ParlayClient:
                 # league is missing from today's match" instead of killing the
                 # process before any report is written.
                 last = RuntimeError(f"ParlayAPI {path} timed out: {e}")
+            except (http.client.HTTPException, ConnectionError) as e:
+                # THE SAME HOLE, ONE CLASS OVER. urlopen wraps errors while
+                # connecting in URLError, but r.read() raises whatever the
+                # socket does mid-body. 2026-10-21 13:34 poll_board died on a
+                # bare `http.client.IncompleteRead(0 bytes read)`: the server
+                # closed the connection after the headers, no attempt was
+                # retried, and the run log blamed our code. HTTPException
+                # (IncompleteRead, RemoteDisconnected) is not an OSError at all;
+                # a reset mid-read is a ConnectionError, not a URLError.
+                last = RuntimeError(f"ParlayAPI {path} connection dropped: {e!r}")
             except urllib.error.URLError as e:
                 last = RuntimeError(f"ParlayAPI {path} unreachable: {e.reason}")
 

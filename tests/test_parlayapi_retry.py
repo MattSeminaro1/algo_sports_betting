@@ -14,6 +14,7 @@ single transient failure at one instant discarded the whole sport for the day.
 The response asked to be retried; nothing did.
 """
 
+import http.client
 import urllib.error
 
 import pytest
@@ -212,6 +213,34 @@ def test_a_persistent_timeout_raises_RuntimeError_not_TimeoutError(client,
         client._get("/sports/baseball_mlb/props")
 
     assert calls["n"] == 4, "it gave up before exhausting its attempts"
+
+
+# 2026-10-21 13:34: poll_board died on a bare http.client.IncompleteRead -- the
+# server dropped the connection after the headers. Not an OSError at all, so
+# neither the URLError nor the TimeoutError clause saw it.
+@pytest.mark.parametrize("exc", [
+    http.client.IncompleteRead(b""),
+    http.client.RemoteDisconnected("Remote end closed connection"),
+    ConnectionResetError(10054, "connection reset by peer"),
+])
+def test_a_connection_dropped_mid_response_is_retried(client, monkeypatch, exc):
+    fake, calls = _urlopen_script([exc, b'[{"player":"X"}]'])
+    monkeypatch.setattr("urllib.request.urlopen", fake)
+
+    data, _ = client._get("/sports/baseball_mlb/events")
+
+    assert data == [{"player": "X"}]
+    assert calls["n"] == 2, f"{type(exc).__name__} was not retried"
+
+
+def test_a_persistent_dropped_connection_raises_RuntimeError(client, monkeypatch):
+    fake, calls = _urlopen_script([http.client.IncompleteRead(b"")])
+    monkeypatch.setattr("urllib.request.urlopen", fake)
+
+    with pytest.raises(RuntimeError, match="connection dropped"):
+        client._get("/sports/baseball_mlb/events")
+
+    assert calls["n"] == 4
 
 
 def test_one_slow_league_no_longer_takes_the_others_with_it(monkeypatch, tmp_path):
