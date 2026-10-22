@@ -396,6 +396,17 @@ WNBA_MAP: dict[str, str | None] = {
     # arrived. Soccer's "fouls" above is a different sport's stat, rejected on
     # its own evidence, and none of its keys carry across (rule 4).
     "personal fouls": None,
+    # --- added 2026-10-22: the NBA's only unmapped stat in today's packet ---
+    # Dunks (156 rows) -- `player_dunks`, 260 snapshots, PRIZEPICKS ALONE,
+    # the same shape as Personal Fouls above: the board priced against the
+    # board, 0 of 11 consensus books. Read from the FULL basketball_nba
+    # listing (197 markets, re-fetched via sport_markets()), and "dunk" and
+    # "slam" match no other market in it, so this is absence, not a volume
+    # cut. It does not normalise and there is no dunks key in
+    # _CANONICAL_MARKETS. The tempting neighbour is player_points, which
+    # counts points from every kind of basket -- a dunk count is a subset of
+    # made field goals, not a points line (rule 1).
+    "dunks": None,
 }
 
 # HAZARD ON THIS MAP, CONFIRMED LIVE 2026-09-23 AND NOT ACTED ON.

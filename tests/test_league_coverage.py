@@ -5416,3 +5416,30 @@ class TestNBAPersonalFoulsIsAnExplicitNone:
         row = {"stat_type": "Personal Fouls", "line_score": 2.5,
                "player_display_name": "Jalen Brunson", "league": "NBA"}
         assert match_board([row], index) == []
+
+
+class TestNBADunksIsAnExplicitNone:
+    """2026-10-22: Dunks (156 NBA rows) was the NBA's only unmapped stat. Its
+    one market, player_dunks, is quoted by prizepicks alone and does not
+    normalise, so it is recorded as None."""
+
+    def test_it_is_an_explicit_none_in_the_shared_basketball_map(self):
+        assert "dunks" in WNBA_MAP
+        assert map_stat_for("NBA", "Dunks") is None
+        assert map_stat_for("WNBA", "Dunks") is None
+
+    def test_the_feed_key_does_not_reach_any_canonical_market(self):
+        """If an alias for this key is ever added, the None above should be
+        re-decided against the books carrying it -- this fails to force that."""
+        assert normalize_market("player_dunks", None) is None
+
+    def test_a_dunks_row_does_not_price_off_a_points_line(self):
+        from batch_pickem.match import match_board
+        from shared.quotes import BookLine
+        index = {("jalen brunson", "player_points"): [
+            BookLine(book="draftkings", player="Jalen Brunson",
+                     market="player_points", point=1.5,
+                     over_american=-110, under_american=-110)]}
+        row = {"stat_type": "Dunks", "line_score": 1.5,
+               "player_display_name": "Jalen Brunson", "league": "NBA"}
+        assert match_board([row], index) == []
