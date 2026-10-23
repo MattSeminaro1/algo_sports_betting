@@ -264,7 +264,8 @@ WNBA_MAP: dict[str, str | None] = {
     # question does not reach the books, but for the record it would fail
     # there too: "double" appears nowhere in basketball_nba's 418-market
     # listing, and that listing runs down to 24-snapshot markets, so this is
-    # absence rather than a volume cut.
+    # absence rather than a volume cut. (Superseded 2026-10-23: the listing
+    # now has `player_double_double`, a yes/no market -- see Triple-Double.)
     #
     # Below MIN_ROWS=25 and recorded anyway, because 4 rows is the whole of
     # the NBA's gap: the league is 192 rows at 97.9% mapped, and leaving its
@@ -407,6 +408,19 @@ WNBA_MAP: dict[str, str | None] = {
     # counts points from every kind of basket -- a dunk count is a subset of
     # made field goals, not a points line (rule 1).
     "dunks": None,
+    # --- added 2026-10-23: the NBA's only unmapped stat in today's packet ---
+    # Triple-Double (33 rows) -- rule 2, the same objection as Double-Double
+    # above. basketball_nba now DOES list it: `player_triple_double` ("To
+    # Record a Triple Double", 477 snapshots; draftkings and fliff are the
+    # consensus books, plus novig/prizepicks/underdog) and prophetx's
+    # `prophetx_player_to_record_a_triple_double` (2,987, prophetx alone).
+    # Both are YES/NO on one event with no line to sit over or under, and
+    # neither normalises, so index_props drops them before any map is read.
+    # The same listing now carries `player_double_double` too (7,187
+    # snapshots, draftkings + fliff), which makes the 2026-09-23 note's
+    # "double appears nowhere" out of date -- the verdict there is unchanged,
+    # for the same yes/no reason, but it now rests on rule 2 alone.
+    "triple-double": None,
 }
 
 # HAZARD ON THIS MAP, CONFIRMED LIVE 2026-09-23 AND NOT ACTED ON.

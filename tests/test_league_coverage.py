@@ -5443,3 +5443,33 @@ class TestNBADunksIsAnExplicitNone:
         row = {"stat_type": "Dunks", "line_score": 1.5,
                "player_display_name": "Jalen Brunson", "league": "NBA"}
         assert match_board([row], index) == []
+
+
+class TestNBATripleDoubleIsAnExplicitNone:
+    """2026-10-23: Triple-Double (33 NBA rows) was the NBA's only unmapped
+    stat. Its markets, player_triple_double and prophetx's to-record variant,
+    are yes/no (rule 2) and do not normalise, so it is recorded as None."""
+
+    def test_it_is_an_explicit_none_in_the_shared_basketball_map(self):
+        assert "triple-double" in WNBA_MAP
+        assert map_stat_for("NBA", "Triple-Double") is None
+        assert map_stat_for("WNBA", "Triple-Double") is None
+
+    @pytest.mark.parametrize("key", [
+        "player_triple_double", "prophetx_player_to_record_a_triple_double",
+        "player_double_double"])
+    def test_the_yes_no_feed_keys_do_not_reach_any_canonical_market(self, key):
+        """If an alias for one of these is ever added, the None above (and
+        Double-Double's) should be re-decided -- this fails to force that."""
+        assert normalize_market(key, None) is None
+
+    def test_a_triple_double_row_does_not_price_off_the_yes_no_market(self):
+        from batch_pickem.match import match_board
+        from shared.quotes import BookLine
+        index = {("nikola jokic", "player_triple_double"): [
+            BookLine(book="draftkings", player="Nikola Jokic",
+                     market="player_triple_double", point=0.5,
+                     over_american=-110, under_american=-110)]}
+        row = {"stat_type": "Triple-Double", "line_score": 0.5,
+               "player_display_name": "Nikola Jokic", "league": "NBA"}
+        assert match_board([row], index) == []
