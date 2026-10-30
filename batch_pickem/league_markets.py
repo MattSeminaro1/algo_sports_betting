@@ -5004,6 +5004,27 @@ NO_BOOK_REFERENCE: dict[str, str] = {
            "SOCCER, EPL and LA LIGA; the _bookings and _corners sibling keys "
            "carry 3 and 2 team-level markets; soccer_uefa_europa_league and "
            "soccer_uefa_conference_league are tenbet one-sided only",
+    # Added 2026-10-30, CBB's first appearance in the packet. This is a
+    # PRESEASON verdict and is expected to be overturned: the stats and keys
+    # are already right, only the books are missing. When a re-probe finds
+    # consensus books, the fix is a LEAGUES entry (sport_key basketball_ncaab,
+    # stat_map WNBA_MAP -- the seven board stats are the same full-game
+    # basketball props under the same canonical keys), plus the
+    # set(LEAGUES) == {...} tests, a CHEAP_MARKETS entry and the Docs tab --
+    # which is why this unattended audit records it here instead of
+    # switching on a new priced league itself.
+    "CBB": "first probed 2026-10-30, 509 board rows (Points 115, Rebounds "
+           "103, Pts+Rebs+Asts 65, Assists 55, Pts+Rebs 54, Pts+Asts 52, 3-PT "
+           "Made 42), all full-game props, so rule 7 does not decide it; "
+           "basketball_ncaab lists 16 markets, all of them in the packet, and "
+           "every board stat has a two-sided market whose key normalises "
+           "(player_points, player_rebounds, player_points_rebounds_assists, "
+           "player_assists, player_points_rebounds, player_points_assists, "
+           "player_threes); but the only books on any of the 16 are "
+           "prizepicks, underdog, prophetx and pinnacle (one futures market), "
+           "0 of 11 consensus books, so there is nothing to devig against; "
+           "the men's regular season opens in the first week of November, so "
+           "re-probe then -- this is a wait, not a closed verdict",
 }
 
 

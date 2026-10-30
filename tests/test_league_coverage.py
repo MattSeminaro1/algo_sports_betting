@@ -4337,7 +4337,7 @@ class TestTheTwentyNinthOfSeptemberAudit:
         # The exact arrivals per day are pinned where they belong, by cohort, in
         # test_la_liga_is_the_only_new_key and each day-class's own tests.
         assert len(set(NO_BOOK_REFERENCE)
-                   - {"CFL", "F1", "SPECIALS", "NBAP", "UCL"}) >= 26
+                   - {"CFL", "F1", "SPECIALS", "NBAP", "UCL", "CBB"}) >= 26
 
     @pytest.mark.parametrize("league,stat", [
         # Every stat board_gaps() reported unmapped today for a configured
@@ -4788,7 +4788,7 @@ class TestTheThirtiethOfSeptemberAudit:
         # The exact arrivals per day are pinned where they belong, by cohort, in
         # test_la_liga_is_the_only_new_key and each day-class's own tests.
         assert len(set(NO_BOOK_REFERENCE)
-                   - {"CFL", "F1", "SPECIALS", "NBAP", "UCL"}) >= 26
+                   - {"CFL", "F1", "SPECIALS", "NBAP", "UCL", "CBB"}) >= 26
 
     def test_the_two_unreached_nhl_keys_are_argued_rather_than_ignored(self):
         """NHL is 5 of 7 on reachable, consensus-quoted canonical keys today
@@ -5473,3 +5473,45 @@ class TestNBATripleDoubleIsAnExplicitNone:
         row = {"stat_type": "Triple-Double", "line_score": 0.5,
                "player_display_name": "Nikola Jokic", "league": "NBA"}
         assert match_board([row], index) == []
+
+
+class TestCBBIsAPreseasonNoBookReference:
+    """2026-10-30: CBB's first appearance (509 rows). basketball_ncaab carries
+    every board stat under a normalising key, but 0 of 11 consensus books
+    quote any of its 16 markets yet, so it is rule 8 until the season opens."""
+
+    STATS = ["Points", "Rebounds", "Pts+Rebs+Asts", "Assists", "Pts+Rebs",
+             "Pts+Asts", "3-PT Made"]
+
+    def test_it_is_in_the_no_reference_pile_and_not_priced(self):
+        assert "CBB" in NO_BOOK_REFERENCE
+        assert "CBB" not in LEAGUES
+
+    @pytest.mark.parametrize("stat", STATS)
+    def test_no_board_stat_maps_while_unconfigured(self, stat):
+        assert map_stat_for("CBB", stat) is None
+
+    def test_the_feed_files_ncaab_rows_under_the_board_league_name(self):
+        """The reason assumes basketball_ncaab is CBB's key; if the feed's
+        league name drifts, the eventual LEAGUES entry would match nothing."""
+        from batch_pickem.parlay_board import SPORT_TO_LEAGUE
+        assert SPORT_TO_LEAGUE["basketball_ncaab"] == "CBB"
+
+    @pytest.mark.parametrize("feed_key,canonical", [
+        ("player_points", "player_points"),
+        ("player_rebounds", "player_rebounds"),
+        ("player_pts_rebs_asts", "player_points_rebounds_assists"),
+        ("player_assists", "player_assists"),
+        ("player_pts_rebs", "player_points_rebounds"),
+        ("player_pts_asts", "player_points_assists"),
+        ("player_three_pointers", "player_threes"),
+    ])
+    def test_the_ncaab_feed_keys_already_normalise(self, feed_key, canonical):
+        """The reason says the move to LEAGUES needs no alias work; this fails
+        if that stops being true."""
+        assert normalize_market(feed_key, None) == canonical
+
+    def test_the_shared_basketball_map_covers_every_cbb_stat(self):
+        """The reason names WNBA_MAP as CBB's stat_map once books arrive."""
+        for stat in self.STATS:
+            assert WNBA_MAP.get(stat.lower()), stat
