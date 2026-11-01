@@ -272,14 +272,28 @@ def run(days: int = 3, date: str | None = None, back: int = 1,
     want = (league or "").upper()
     total = {"games": 0, "skipped": 0, "parlay_games": 0,
              "espn_games": 0}
+    # ONE SOURCE'S OUTAGE MUST NOT COST THE OTHERS THEIR SCHEDULE. Until
+    # 2026-11-01 the MLB half ran first and raised straight out of the run:
+    # statsapi.mlb.com failed DNS at 10:00 on 10-30 and 10-31, every league
+    # after it was skipped, and NBA/NHL board rows went from ~100% linked to
+    # 0% with no NHL fixture past 10-31 -- while the MLB season it was
+    # fetching had already ended. Each half now runs regardless; the failures
+    # are collected and re-raised AFTER, so the run is still recorded failed
+    # and v_job_health still says so.
+    errors: list[str] = []
     with runlog.track("sync_games") as run:
         if not want or want == LEAGUE:
-            for d in sorted(dates):
+            try:
+                for d in sorted(dates):
+                    if verbose:
+                        print(f"{d}:")
+                    r = sync_date(d, api=api, verbose=verbose)
+                    total["games"] += r["games"]
+                    total["skipped"] += r["skipped"]
+            except Exception as e:              # noqa: BLE001
+                errors.append(f"{LEAGUE}: {type(e).__name__}: {e}")
                 if verbose:
-                    print(f"{d}:")
-                r = sync_date(d, api=api, verbose=verbose)
-                total["games"] += r["games"]
-                total["skipped"] += r["skipped"]
+                    print(f"  {LEAGUE} failed: {e}", file=sys.stderr)
 
         # EVERY OTHER LEAGUE, unless one was named. Not bounded by `dates`:
         # ParlayAPI's /events takes no date filter, so this is "whatever it
@@ -291,7 +305,13 @@ def run(days: int = 3, date: str | None = None, back: int = 1,
             if verbose:
                 print("other leagues (ParlayAPI, 0 credits):")
             for lg, sk in sorted(others.items()):
-                r = sync_parlay_league(lg, sk, verbose=verbose)
+                try:
+                    r = sync_parlay_league(lg, sk, verbose=verbose)
+                except Exception as e:          # noqa: BLE001
+                    errors.append(f"{lg}: {type(e).__name__}: {e}")
+                    if verbose:
+                        print(f"  {lg} failed: {e}", file=sys.stderr)
+                    continue
                 total["parlay_games"] += r["games"]
                 total["skipped"] += r["skipped"]
 
@@ -308,11 +328,17 @@ def run(days: int = 3, date: str | None = None, back: int = 1,
             client = _espn.Espn()
             for lg in sorted(espn_leagues):
                 got = 0
-                for d in sorted(dates):
-                    r = sync_espn_date(lg, d, client=client, verbose=verbose)
-                    got += r["games"]
-                    total["espn_games"] += r["games"]
-                    total["skipped"] += r["skipped"]
+                try:
+                    for d in sorted(dates):
+                        r = sync_espn_date(lg, d, client=client,
+                                           verbose=verbose)
+                        got += r["games"]
+                        total["espn_games"] += r["games"]
+                        total["skipped"] += r["skipped"]
+                except Exception as e:          # noqa: BLE001
+                    errors.append(f"{lg} (ESPN): {type(e).__name__}: {e}")
+                    if verbose:
+                        print(f"  {lg} (ESPN) failed: {e}", file=sys.stderr)
                 if verbose:
                     print(f"  {lg:<10s} {got} final game(s)")
 
@@ -322,6 +348,9 @@ def run(days: int = 3, date: str | None = None, back: int = 1,
                    espn_games=total["espn_games"],
                    skipped=total["skipped"], games_total=s["games"],
                    teams_total=s["teams"])
+        if errors:
+            raise RuntimeError(f"{len(errors)} source(s) failed, the rest "
+                               f"synced: " + "; ".join(errors))
     if verbose:
         s = identity.stats()
         print(f"\n{total['games']} MLB + {total['parlay_games']} upcoming + "

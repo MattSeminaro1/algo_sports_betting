@@ -301,3 +301,52 @@ def test_a_season_long_prop_links_to_no_game():
     assert db.connect().execute(
         "SELECT game_id FROM board WHERE projection_id='p3'"
     ).fetchone()["game_id"] is None
+
+
+# 2026-10-30 and 10-31: statsapi.mlb.com failed DNS, the MLB half raised out
+# of run(), and every league after it went unsynced -- NBA/NHL board rows fell
+# from ~100% linked to 0%. One source down must not cost the others.
+def test_an_mlb_outage_does_not_skip_the_other_leagues(monkeypatch):
+    class DeadMLB:
+        def schedule(self, date):
+            raise RuntimeError("MLB API unreachable")
+
+    synced = []
+
+    def fake_parlay(league, sk, client=None, verbose=True):
+        synced.append(league)
+        return {"league": league, "games": 1, "skipped": 0, "final": 0}
+
+    from shared.feeds import espn
+    monkeypatch.setattr(sync_games, "MLBStats", DeadMLB)
+    monkeypatch.setattr(sync_games, "parlay_leagues",
+                        lambda: {"NBA": ["basketball_nba"],
+                                 "NHL": ["icehockey_nhl"]})
+    monkeypatch.setattr(sync_games, "sync_parlay_league", fake_parlay)
+    monkeypatch.setattr(espn, "SPORT_PATHS", {})
+
+    with pytest.raises(RuntimeError, match="MLB"):
+        sync_games.run(verbose=False)
+    assert synced == ["NBA", "NHL"]
+
+
+def test_one_failing_league_does_not_skip_the_next(monkeypatch):
+    synced = []
+
+    def flaky(league, sk, client=None, verbose=True):
+        if league == "NBA":
+            raise OSError("getaddrinfo failed")
+        synced.append(league)
+        return {"league": league, "games": 1, "skipped": 0, "final": 0}
+
+    from shared.feeds import espn
+    monkeypatch.setattr(sync_games, "parlay_leagues",
+                        lambda: {"NBA": ["basketball_nba"],
+                                 "NHL": ["icehockey_nhl"]})
+    monkeypatch.setattr(sync_games, "sync_parlay_league", flaky)
+    monkeypatch.setattr(espn, "SPORT_PATHS", {})
+
+    with pytest.raises(RuntimeError, match="NBA"):
+        sync_games.run(verbose=False, league="NHL") if False else \
+            sync_games.run(verbose=False, league=None, back=0, days=0)
+    assert synced == ["NHL"]

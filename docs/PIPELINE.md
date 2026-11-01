@@ -71,7 +71,7 @@ the same question from the inside.
 
 | step | depends on | what happens if it runs early |
 |---|---|---|
-| `sync_games` | nothing | — |
+| `sync_games` | nothing | — (its three sources are independent: since 2026-11-01 one failing — MLB StatsAPI DNS on 10-30/10-31 — no longer skips the others; the run still records `failed`) |
 | board scrape | `sync_games` | rows store with `game_id` NULL and grade to nothing until a later scrape links them (self-healing, but a wasted day) |
 | `snapshot_lines` | the scan **having refreshed `matched_latest.jsonl`**, and the games not having started | stores **nothing**, silently, forever — see below |
 | `settle_outcomes` / `settle_espn` | `sync_games` | box scores have no game to attach to |
