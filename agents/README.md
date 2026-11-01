@@ -71,15 +71,16 @@ box, not a bill — see `agents/budget.py`.
 
 ```json
 {
-  "agent_api_key": "...",
   "langfuse_public_key": "pk-lf-...",
-  "langfuse_secret_key": "sk-lf-..."
+  "langfuse_secret_key": "sk-lf-...",
+  "langfuse_host": "https://us.cloud.langfuse.com"
 }
 ```
 
 `langfuse_host` defaults to the EU cloud; set it for US or self-hosted. Every
-key reads from the environment first — `AGENT_API_KEY`, `LANGFUSE_PUBLIC_KEY`,
-`LANGFUSE_SECRET_KEY` — so a scheduled task can supply them without the file.
+key reads from the environment first — `LANGFUSE_PUBLIC_KEY`,
+`LANGFUSE_SECRET_KEY`, `LANGFUSE_HOST` — so a scheduled task can supply them
+without the file (`shared/config.py::get_langfuse_keys`).
 
 ## Running
 
@@ -112,8 +113,8 @@ Reports land in `data/agents/`.
 ## Who is on the team
 
 Six entries in `agents/registry.py`, one runner. All of them are on schedules as
-of 2026-09-29 — `install_tasks.ps1` owns reality, and `run/doctor.py` reports
-23/23 tasks registered. Placed by cost: the two that read the whole repository
+of 2026-09-29 — `install_tasks.ps1` owns reality, and `run/doctor.py`'s
+`EXPECTED_TASKS` lists 24 tasks. Placed by cost: the two that read the whole repository
 take ~$5.83 of session quota each and run before working hours, because that
 quota is shared with the human who owns the box.
 

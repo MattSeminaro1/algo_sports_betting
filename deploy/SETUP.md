@@ -202,14 +202,17 @@ Exclude `mlb_cache` — 80 MB of API responses that regenerate on first run.
 |---|---|---|
 | 03:00 | compact events | gzips finished partitions, 14.5x measured |
 | 08:00 | coverage audit | studies mappings, commits its own changes |
-| 09:00 | account batch | balances, entries, ledger |
+| 09:00 | account batch | balances, entries, ledger. **Disabled since 2026-10-14** (DataDome block) |
 | 10:00 | **sync games** | schedule → games. Nothing links before this |
 | 10:20 | **settle outcomes** | box scores → what actually happened |
-| 17:00 | daily scan | scrape + match + report |
+| 17:00 | daily scan | board (ParlayAPI while `board_source` is `parlayapi`, else the scrape) + match + report |
 | 17:10 | **snapshot lines** | book consensus. **MUST be pre-game** |
 | 18:30 | watchdog | alerts when any of the above goes quiet |
 
-The ordering is not stylistic — see [`docs/PIPELINE.md`](../docs/PIPELINE.md).
+These are the load-bearing few, not the full set: `install_tasks.ps1` registers
+twenty-four (`run/doctor.py`'s `EXPECTED_TASKS`), all listed in
+[`docs/USER_GUIDE.md`](../docs/USER_GUIDE.md). The ordering is not stylistic —
+see [`docs/PIPELINE.md`](../docs/PIPELINE.md).
 
 The one that fails silently is **snapshot lines**: `linestore` refuses a quote
 taken after first pitch, so if that job ever drifts past the games it stores
@@ -223,5 +226,5 @@ exists solely to notice.
 ```powershell
 .\.venv\Scripts\python -m run.doctor          # what is wrong
 .\.venv\Scripts\python -m run.watchdog --dry-run   # what has gone quiet
-.\.venv\Scripts\python -m pytest -q           # 526 tests, ~12s
+.\.venv\Scripts\python -m pytest -q           # the full suite: 3,573 tests on 2026-11-01
 ```

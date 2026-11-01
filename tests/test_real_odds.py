@@ -5,7 +5,7 @@ from a hardcoded table that has been wrong before -- 6.0x for a 3-pick while the
 app quoted 5.5x, overstating every three-leg EV by 9%.
 
 It never had to be guessed. `entries.payout_ladder` is the real ladder for a real
-entry and run/account_batch had stored 480 of them unread. Measured 2026-10-06:
+entry and the account batch (prediction/pp_account.py) had stored 480 of them unread. Measured 2026-10-06:
 
     2-leg   modal 3.0x  (53 of 129)   priced 3.0    +0%
     3-leg   modal 5.5x  (36 of 108)   priced 6.0    +8%

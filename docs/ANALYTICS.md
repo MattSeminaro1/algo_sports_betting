@@ -334,12 +334,16 @@ woken.
 | time | job | writes |
 |---|---|---|
 | every 5 min | pulse | the dead man's switch ping; alerts on a dead live feed or a board poller silent 45 min |
+| every 10 min | poll board | `board` (source `parlayapi`), `pp_line_history`, `matched_latest.jsonl`, `closing_lines` |
 | hourly | sample metrics | `metrics` — the series every Grafana panel reads |
 | hourly from 09:00 | paper auto | `paper_entries`, trigger `auto` — the simulated bettor |
 | 03:00 | compact events | gzips finished partitions **and aged `data/raw` snapshots (27x)** |
 | 04:00 | backup | a verified copy of raw, events and the database |
+| 06:00 Sun | agent writer | documentation fixes, committed (weekly) |
+| 06:30 | agent streaming | coverage fixes, committed |
+| 07:00 | agent sre | job fixes, committed; also dispatched by the watchdog |
 | 08:00 | coverage audit | mapping changes, commits |
-| 09:00 | account batch | balances, ledger |
+| 09:00 | account batch | balances, ledger. **Disabled since 2026-10-14** (DataDome block) |
 | 10:00 | sync games | games + teams |
 | 10:05 | analyst | a report in `data/agents/`, quoted by the 10:30 digest |
 | 10:20 | settle outcomes | outcomes (MLB) |
@@ -348,6 +352,7 @@ woken.
 | 10:50 | backfill graded | `graded_legs`, replayed from `data/raw` |
 | 11:00, every 30 min | sync lineups | confirmed lineups, probable pitchers |
 | 11:05 | paper settle | grades every pending paper entry |
+| 11:15 | agent pm | a ranked backlog in `data/agents/` |
 | 17:00 | daily scan | board + matched |
 | 17:10 | snapshot lines | closing lines |
 | 17:20 | push compare | `push_comparisons` |
@@ -361,7 +366,7 @@ all. They open a row under `paper_auto`, `paper_record` and `paper_settle` now.
 
 Every row but the 17:00 scan is registered by `install_tasks.ps1`; the scan
 predates it and runs as `PrizePicks Daily 5PM CT`. `run/doctor.py`'s
-`EXPECTED_TASKS` is the authoritative list of the twenty-three it does
+`EXPECTED_TASKS` is the authoritative list of the twenty-four it does
 register. This said *sixteen* until 2026-10-07 — under-counting the scheduled
 work by seven, in the one sentence a reader would have checked `paper` against.
 

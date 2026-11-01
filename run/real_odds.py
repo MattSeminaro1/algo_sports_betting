@@ -12,7 +12,8 @@ priced 3-picks at 6.0x while the app quoted 5.5x, so every EV was overstated by
 because the number could not be trusted.
 
 IT DID NOT HAVE TO BE GUESSED. `entries.payout_ladder` is the ladder PrizePicks
-quoted for a real entry, and run/account_batch has been storing it for 480 of
+quoted for a real entry, and the account batch (prediction/pp_account.py,
+run by `algo - account batch`) has been storing it for 480 of
 them. Nothing read it. Measured 2026-10-06 over 107 three-leg prizepools
 entries:
 
@@ -97,7 +98,7 @@ def report(show_ladders: bool = False) -> None:
     obs = observed()
     if not obs:
         print("no payout ladders captured yet -- run `python -m "
-              "run.account_batch` first")
+              "prediction.pp_account --daily` first")
         return
 
     print(f"{'game_mode':14} {'legs':>4} {'n':>4} {'observed':>26} "

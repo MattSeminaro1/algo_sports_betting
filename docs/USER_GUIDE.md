@@ -37,8 +37,12 @@ this table and that list ever disagree, the list is right.
 | every 5 min | pulse | live-feed check, board-poller check (`poller_stale` after 45 min), daily-watchdog check (`watchdog_missed` after 30 h), the dead man's switch ping, and auto-deploy of `phx/board_live` once a commit is 30 min quiet (`run.deploy`; tests first, result pushed) |
 | every 10 min | **poll board** | PrizePicks board off ParlayAPI → `board.db` + `pp_line_history`, match → `matched_latest.jsonl` (fallback books price NHL and WNBA), → `closing_lines` |
 | hourly | sample metrics | the time series Grafana draws |
+| hourly from 09:00 | paper auto | the simulated bettor: records any +EV entry the live board offers |
 | 03:00 | compact events | gzips finished tick partitions (14.5x) and aged `data/raw` board snapshots (27x) |
 | 04:00 | **backup** | verified copy of raw, events, database |
+| 06:00 Sundays | agent writer | keeps documentation honest about the code (weekly) |
+| 06:30 | agent streaming | gets board rows matched to something that can price them |
+| 07:00 | agent sre | daily sweep for failing jobs; also dispatched by the watchdog |
 | 08:00 | coverage audit | studies mappings, commits its own changes |
 | 09:00 | account batch | balances, entries, ledger. **Disabled since 2026-10-14** (DataDome block) |
 | 10:00 | **sync games** | MLB StatsAPI + ParlayAPI + ESPN → games. Nothing links before this |
@@ -48,8 +52,11 @@ this table and that list ever disagree, the list is right.
 | 10:35 | **settle espn** | the same for NFL / CFB / NBA / WNBA / NHL |
 | 10:50 | **backfill graded** | replays `data/raw` so yesterday's props can still be graded |
 | 11:00, every 30 min | sync lineups | confirmed MLB batting orders and probable pitchers |
+| 11:05 | paper settle | grades yesterday's paper entries against what happened |
+| 11:15 | agent pm | ranks the backlog from the team's reports |
 | 17:10 | **snapshot lines** | book consensus. **Must be pre-game** |
 | 17:20 | push compare | diffs what batch_pickem recommended against what the live app would push |
+| 17:25 | paper record | records what the report recommended, before the games are played |
 | 18:30 | watchdog | alerts if anything has gone quiet, and if the live app's build is over 6 h behind commits to `phx/board_live` (`deploy_stale`: auto-deploy is stuck; `deploy_unregistered`: run `deploy/register_deploy_task.ps1` once, elevated). ParlayAPI timeouts, 5xx and empty polls are reported once as `upstream_failing` and do not count toward `job_failing` or send the SRE agent |
 
 **A ParlayAPI outage is one alert.** After three board polls in a row fail on

@@ -16,10 +16,11 @@ so the probability machinery is shared and only the venue differs.
 >
 > **[`docs/SCHEMA.md`](docs/SCHEMA.md)** — the tables and views in
 > `data/board.db`, how they join, what each one answers, and how to connect
-> DBeaver to it safely. Start here to explore the data. It covers all 16 views
-> and 21 of the 29 tables; `paper_entries`, `push_comparisons`, `lineups`,
-> `market_map`, `stat_map`, `correlations_by_tier`, `correlation_stability`
-> and `correlation_replication` are in the database but not yet in the map.
+> DBeaver to it safely. Start here to explore the data. It covers all 17 views
+> and 21 of the 30 tables; `paper_entries`, `push_comparisons`, `lineups`,
+> `market_map`, `stat_map`, `alerts`, `correlations_by_tier`,
+> `correlation_stability` and `correlation_replication` are in the database but
+> not yet in the map.
 >
 > **[`docs/ANALYTICS.md`](docs/ANALYTICS.md)** — how to ask the archive
 > questions, how to tell whether the machine is working, and why the alerting
