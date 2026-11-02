@@ -335,6 +335,21 @@ def handle(payload: dict) -> None:
 # enough margin that a slow reconnect is never mistaken for a death.
 HEARTBEAT_S = 600
 
+# (connect, read) for the ntfy stream. NEVER None.
+#
+# It was None until 2026-11-02, and the daemon hung for 11 hours: a WiFi drop
+# at 11-01 19:17 left a half-open socket -- no RST, so no error -- and
+# iter_lines() blocked on it forever. The heartbeat only fires when a line
+# arrives, so nothing was written, and the at-logon task kept refusing to start
+# a second copy because the hung one still counted as running.
+#
+# With stream=True curl_cffi turns this into a low-speed abort: under 1 byte/s
+# for connect+read seconds ends the request, which the loop below catches and
+# reconnects. ntfy sends a keepalive frame every 45s (measured 2026-11-02), so
+# 180s is four missed keepalives -- never a healthy stream, at most three
+# minutes of a dead one.
+STREAM_TIMEOUT = (30, 150)
+
 
 def heartbeat(state: dict) -> None:
     """Record that the listener is alive, at most every HEARTBEAT_S.
@@ -389,7 +404,7 @@ def listen(once: bool = False) -> None:
     while True:
         try:
             # Long-lived streaming GET; ntfy emits one JSON object per line.
-            r = _rq.get(url, stream=True, timeout=None)
+            r = _rq.get(url, stream=True, timeout=STREAM_TIMEOUT)
             for line in r.iter_lines():
                 heartbeat(hb)
                 if not line:

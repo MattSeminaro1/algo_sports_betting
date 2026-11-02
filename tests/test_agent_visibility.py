@@ -103,6 +103,34 @@ def test_the_heartbeat_cannot_kill_the_listener(monkeypatch):
     agent_daemon.heartbeat({"last": 0.0})   # must not raise
 
 
+def test_the_stream_cannot_block_forever(monkeypatch):
+    """timeout=None hung the daemon for 11h on a half-open socket (11-01).
+
+    The read window must outlast ntfy's 45s keepalive or a healthy stream
+    gets torn down every minute.
+    """
+    import curl_cffi.requests
+    from run import agent_daemon
+
+    seen = {}
+
+    def fake_get(url, **kw):
+        seen.update(kw)
+        raise KeyboardInterrupt        # listen() returns on this
+
+    monkeypatch.setattr(curl_cffi.requests, "get", fake_get)
+    monkeypatch.setattr("shared.notify.command_topic", lambda: "t" * 20)
+    monkeypatch.setattr(agent_daemon, "heartbeat", lambda _s: None)
+
+    agent_daemon.listen()
+
+    assert seen["stream"] is True
+    timeout = seen["timeout"]
+    assert timeout is not None, "a stream with no timeout never notices a dead socket"
+    total = sum(timeout) if isinstance(timeout, tuple) else timeout
+    assert 2 * 45 < total <= 300
+
+
 # ------------------------------------------------------------------ digest
 
 def test_the_digest_says_when_the_analyst_has_not_run(tmp_path, monkeypatch):
