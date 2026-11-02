@@ -121,6 +121,7 @@ def test_the_stream_cannot_block_forever(monkeypatch):
     monkeypatch.setattr(curl_cffi.requests, "get", fake_get)
     monkeypatch.setattr("shared.notify.command_topic", lambda: "t" * 20)
     monkeypatch.setattr(agent_daemon, "heartbeat", lambda _s: None)
+    monkeypatch.setattr(agent_daemon, "log", lambda _m: None)  # not the real log
 
     agent_daemon.listen()
 
