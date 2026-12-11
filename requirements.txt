@@ -18,4 +18,4 @@ duckdb>=1.0  # SQL over the gzipped event-log partitions IN PLACE -- no import,
 # decorator for the three archive tools, now fifteen local lines in
 # agents/tools.py. No model API key is needed anywhere in this repo.
 langfuse>=4.15  # tracing; the analyst runs untraced without keys
-mcp>=1.2  # agents/mcp_server.py (FastMCP): the analyst's three read-only tools
+mcp>=1.2,<2  # agents/mcp_server.py uses FastMCP, which mcp 2.x renamed to MCPServer
