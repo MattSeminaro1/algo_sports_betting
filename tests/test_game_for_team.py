@@ -7,7 +7,10 @@ were two team ids, so the Bruins "played" two games on 10-17.
 
 from __future__ import annotations
 
+import os
 import time
+
+import pytest
 
 from shared import db, identity
 
@@ -69,6 +72,29 @@ class TestMovedKickoff:
     """Oregon-Nebraska moved from 16:00Z to 03:00Z on 2026-10-12; ParlayAPI
     issued a new event id, so the old games row stayed beside the new one and
     374 poller rows sat unlinked. The row's own start time picks."""
+
+    @pytest.fixture(autouse=True)
+    def _central_time(self):
+        """game_for_team names a slate by the HOST's local date, and 03:00Z on
+        10-18 is still 10-17 only west of UTC. These passed on the
+        America/Chicago dev box and failed on CI, whose runners are UTC, where
+        the moved row lands on 10-18 and 'stale' is the only hit. Same fix as
+        test_month_filter._tz. time.tzset() is POSIX-only, so on Windows this
+        changes nothing and the host zone applies."""
+        if not hasattr(time, "tzset"):
+            yield
+            return
+        prev = os.environ.get("TZ")
+        os.environ["TZ"] = "America/Chicago"
+        time.tzset()
+        try:
+            yield
+        finally:
+            if prev is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = prev
+            time.tzset()
 
     def _two(self):
         _setup()

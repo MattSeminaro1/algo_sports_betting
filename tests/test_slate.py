@@ -126,9 +126,18 @@ class TestInSlate:
         assert _in_slate(legs) == legs
 
     def test_the_boundary_is_exclusive_at_the_cutoff(self, monkeypatch):
-        """A game starting exactly at the cutoff belongs to the NEXT slate."""
+        """A game starting exactly at the cutoff belongs to the NEXT slate.
+
+        The cutoff is pinned: _slate_cutoff() reads the clock, and the start
+        map below is evaluated a few microseconds BEFORE _in_slate takes its
+        own cutoff, so on a clock fine enough to see that gap (CI's Linux
+        runners) the start landed just inside and the leg survived. Windows'
+        coarser clock usually read both as the same instant, which is why it
+        passed on the dev box."""
+        cutoff = _slate_cutoff()
+        monkeypatch.setattr("batch_pickem.daily._slate_cutoff", lambda: cutoff)
         monkeypatch.setattr("batch_pickem.daily._start_map",
-                            lambda: {"edge case": _slate_cutoff()})
+                            lambda: {"edge case": cutoff})
         assert _in_slate([_Leg("Edge Case")]) == []
 
     def test_a_game_just_inside_the_cutoff_survives(self, monkeypatch):
