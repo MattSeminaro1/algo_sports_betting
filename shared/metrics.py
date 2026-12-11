@@ -63,6 +63,30 @@ SAMPLES: dict[str, str] = {
     "games": "SELECT COUNT(*) FROM games",
     "players": "SELECT COUNT(*) FROM players",
     "board_rows": "SELECT COUNT(*) FROM board",
+    # HOW MUCH OF THE BOARD THE LIVE PATH HAS RE-TOUCHED since the last scrape.
+    #
+    # Read this as a SAWTOOTH, not a score. batch_pickem/scrape.py upserts the
+    # entire board with source="scrape", so every 17:00 run resets this to ~0
+    # and the browser extension plus BoardLive's websocket deltas rebuild it
+    # through the evening. A threshold alert on the LEVEL would therefore fire
+    # every single day at 17:01, which is why nothing alerts on it -- the shape
+    # over time is the signal, and that belongs in Grafana.
+    #
+    # What a human can act on is a rebuild that never starts: the extension
+    # only captures while a PrizePicks tab is open, so a flat-zero evening
+    # means nobody opened one. run.watchdog's check_live_capture watches for
+    # exactly that, and deliberately not for "the number is low".
+    "board_live_pct":
+        "SELECT 100.0 * SUM(CASE WHEN source='live' THEN 1 ELSE 0 END) "
+        "/ NULLIF(COUNT(*), 0) FROM board",
+    "board_live_rows":
+        "SELECT SUM(CASE WHEN source='live' THEN 1 ELSE 0 END) FROM board",
+    # Leagues, not rows: one /projections fetch converts a whole league at
+    # once, so this counts how many the live path has actually reached --
+    # 1 means a single tab sat on one league all evening, which is the normal
+    # failure and invisible in the percentage alone.
+    "board_live_leagues":
+        "SELECT COUNT(DISTINCT league) FROM board WHERE source='live'",
     "quotes": "SELECT COUNT(*) FROM quotes",
     "entries": "SELECT COUNT(*) FROM entries",
     "identity_conflicts": "SELECT COUNT(*) FROM identity_conflicts",
@@ -78,9 +102,9 @@ SAMPLES: dict[str, str] = {
     "entries_age_h":
         "SELECT (strftime('%s','now') - MAX(ingest_ts)) / 3600.0 FROM entries",
     # NOT a stream heartbeat, despite an earlier comment here saying so.
-    # `quotes` is written by an ON-DEMAND odds fetch from the UI's scan path
-    # (pickem_ui -> quotestore.upsert), so its age says when someone last
-    # loaded recommendations. Useful, but it sat under a Grafana panel titled
+    # `quotes` was written by an ON-DEMAND odds fetch from the Python UI's
+    # scan path (pickem_ui -> quotestore.upsert), retired 2026-09-16, so
+    # nothing writes it now and this only grows. Useful, but it sat under a Grafana panel titled
     # "the stream's heartbeat" reading 17 hours stale while two real streams
     # were writing every few seconds. The streams are sampled separately
     # below, from the event log.

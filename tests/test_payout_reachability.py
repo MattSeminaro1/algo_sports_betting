@@ -25,7 +25,7 @@ from batch_pickem import payouts
 from shared import accountstore, payoutaudit  # noqa: F401
 
 
-ROOT_PACKAGES = ("shared", "run", "prediction", "batch_pickem")
+ROOT_PACKAGES = ("shared", "run", "prediction", "batch_pickem", "research")
 
 
 def importers_of(module_suffix: str) -> set[str]:
@@ -43,7 +43,7 @@ def importers_of(module_suffix: str) -> set[str]:
     m = re.escape(module_suffix)
     pattern = re.compile(
         rf"(?:^|\s)import\s+{m}\b"          # import ev
-        rf"|from\s+\w+\.{m}\s+import\b"     # from batch_pickem.ev import ...
+        rf"|from\s+\w+\.{m}\s+import\b"     # from research.ev import ...
         rf"|from\s+\.{m}\s+import\b"        # from .ev import ...
         rf"|import\s+[\w.]*[,\s]{m}\b",     # from shared import a, ev
         re.M)
@@ -90,15 +90,15 @@ def test_the_optimizer_is_still_unreached():
 
 
 def test_the_flex_aware_ev_module_is_only_reached_through_the_optimizer():
-    """batch_pickem.ev is the only flex-aware pricer.
+    """research.ev is the only flex-aware pricer.
 
     The live pages use pushes.entry_ev, which is a different function with the
     same name and is power-only. Confusing the two is how a flex table could
     quietly start pricing something.
     """
     users = importers_of("ev")
-    assert users <= {"batch_pickem.optimize"}, (
-        f"batch_pickem.ev is now used by {sorted(users - {'batch_pickem.optimize'})}")
+    assert users <= {"research.optimize"}, (
+        f"research.ev is now used by {sorted(users - {'research.optimize'})}")
 
 
 def test_the_live_pages_use_the_power_only_pricer():

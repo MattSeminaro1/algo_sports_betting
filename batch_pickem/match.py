@@ -15,15 +15,18 @@ from __future__ import annotations
 
 import json
 import statistics
+import sys
 from collections import defaultdict
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
 from shared.quotes import BookLine
+from batch_pickem import line_shift
 from batch_pickem.league_markets import CHEAP_MARKETS, LEAGUES, map_stat_for, markets_for
 from batch_pickem.mlb_markets import ALL_MLB_MARKETS, map_stat
 from shared.names import best_match, name_key
+from shared.leagues import base_league
 
 ROOT = Path(__file__).resolve().parent.parent
 BOARD_JSONL = ROOT / "data" / "board_latest.jsonl"
@@ -64,6 +67,15 @@ class MatchedProp:
     # missing value as unknown and apply no penalty.
     dispersion: float | None = None
     books: list[str] = field(default_factory=list)
+    # P(over) AT THE PRIZEPICKS LINE when the books quoted only other lines
+    # (line_match False) -- batch_pickem/line_shift.py. fair_prob_over above
+    # keeps meaning "at book_line"; these never replace it. shift_guard names
+    # why the shifted price should not be trusted (None = it passed).
+    # corr_bets ignores all four unless config `line_shift_legs` is true.
+    shift_prob_over: float | None = None
+    shift_method: str | None = None      # bracket | normal | negbin | poisson
+    shift_sd: float | None = None
+    shift_guard: str | None = None
 
 
 # One-sided markets can't be devigged; we shave an assumed half-margin off the
@@ -110,6 +122,32 @@ def index_book_props(events_odds: list[dict]) -> dict[tuple[str, str], list[Book
     return index
 
 
+def write_lines_atomic(path: Path, lines) -> None:
+    """Write `lines` (one per row) to `path` via a temp file and a rename.
+
+    run.poll_board rewrites this file every 10 minutes and the 5PM report
+    reads it, so a plain open("w") lets the reader see a half-written match.
+    The rename can lose to a reader holding the file open on Windows; a few
+    short retries, then a direct write -- a torn read is the old behaviour,
+    not a new failure.
+    """
+    import os
+    import time as _time
+
+    tmp = path.with_name(path.name + ".tmp")
+    with tmp.open("w", encoding="utf-8", newline="") as f:
+        for line in lines:
+            f.write(line + "\n")
+    for attempt in range(5):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            _time.sleep(0.2 * (attempt + 1))
+    path.write_text(tmp.read_text(encoding="utf-8"), encoding="utf-8")
+    tmp.unlink(missing_ok=True)
+
+
 def _consensus_at_line(
     lines: list[BookLine], method: str
 ) -> tuple[float | None, float | None, list[str], bool]:
@@ -148,17 +186,32 @@ def _dispersion(probs: list[float]) -> float | None:
     book" are different states, and collapsing them to 0.0 would award perfect
     agreement to a market nobody corroborated.
 
-    Max-min rather than the MAD used in shared/fairvalue.py: with 2-4 books a
+    Max-min rather than the MAD used in research/fairvalue.py: with 2-4 books a
     median absolute deviation is degenerate, and the whole point here is to
     catch the outlier, not to be robust to it.
     """
     return (max(probs) - min(probs)) if len(probs) > 1 else None
 
 
+def _points_consensus(by_point: dict[float, list[BookLine]],
+                      method: str) -> dict[float, float]:
+    """{book point: median two-sided devigged P(over)} -- the ladder
+    line_shift.bracket() reads. One-sided points are left out: a haircut
+    estimate is not a price to interpolate between."""
+    out = {}
+    for pt, bls in by_point.items():
+        ps = [p for p in (bl.devigged_over(method) for bl in bls) if p is not None]
+        if ps:
+            out[pt] = statistics.median(ps)
+    return out
+
+
 def match_board(
     pp_rows: list[dict[str, Any]],
     index: dict[tuple[str, str], list[BookLine]],
     method: str = "multiplicative",
+    spreads: dict | None = None,
+    dispersion: dict | None = None,
 ) -> list[MatchedProp]:
     """Join PrizePicks rows to book props, devigging at the matched line.
 
@@ -208,6 +261,20 @@ def match_board(
         if p_over is None:
             continue
 
+        shift = None
+        if chosen_point != pp_line:
+            if spreads is None:
+                spreads = line_shift.fit_spreads()
+            if dispersion is None:
+                dispersion = line_shift.fit_dispersion()
+            ages = [bl.age_s for bl in chosen if bl.age_s is not None]
+            shift = line_shift.price(
+                row.get("stat_type", ""), pp_line, chosen_point, p_over,
+                _points_consensus(by_point, method), len(set(books)), spreads,
+                one_sided=one_sided, max_age_s=max(ages) if ages else None,
+                league=base_league(row.get("league", "")),
+                dispersion=dispersion)
+
         matched.append(
             MatchedProp(
                 league=row.get("league", ""),
@@ -232,6 +299,10 @@ def match_board(
                 one_sided=one_sided,
                 dispersion=disp,
                 books=sorted(set(books)),
+                shift_prob_over=shift.prob_over if shift else None,
+                shift_method=shift.method if shift else None,
+                shift_sd=shift.sd if shift else None,
+                shift_guard=shift.guard if shift else None,
             )
         )
     return matched
@@ -291,36 +362,159 @@ def run_all(cheap: bool = True, limit_events: int | None = None) -> list[Matched
         all_matched.extend(matched)
 
     out = ROOT / "data" / "matched_latest.jsonl"
-    with out.open("w", encoding="utf-8") as f:
-        for m in all_matched:
-            f.write(json.dumps(asdict(m)) + "\n")
+    write_lines_atomic(out, (json.dumps(asdict(m)) for m in all_matched))
     print(f"\nTotal matched: {len(all_matched)} -> {out}")
     return all_matched
 
 
 # Books used for the daily consensus. Chosen for two-sided coverage (devig
 # needs both prices) rather than brand: on a full MLB board these quote both
-# sides on ~99% of rows. Each book costs 3 credits per league, so this list
-# length IS the daily spend -- 3 books x 2 live leagues = 18 credits/day, which
-# fits the 1000/month free tier with room to spare.
+# sides on ~99% of rows. Each costs 3 credits per league.
 #
-# ORDER MATTERS: books[0] is the probe book in run_all_parlay, so the widest
-# coverage goes first. Measured over the 8135 matched props of 2026-08-25:
-# bet365 89.4%, draftkings 53.2%, fanatics 35.0%, hardrock 5.5%.
+# ORDER NO LONGER MATTERS. It used to: books[0] was the probe that decided
+# whether run_all_parlay looked at a league at all, so the widest coverage had
+# to go first. That gate is gone (see run_all_parlay) and every book is asked
+# for every league, which is what stops one book's bad minute from discarding
+# a sport.
+#
+# The ordering rationale had also gone stale. "bet365 89.4%, draftkings 53.2%"
+# was measured on MLB on 2026-08-25; by 2026-09-23 draftkings led on MLB
+# (4,881 vs 4,642) and WNBA (466 vs 268) and was the only one of the three
+# carrying NBA or NHL at all. A probe book chosen once and never re-measured
+# is a coverage decision nobody is making any more.
 #
 # hardrock dropped 2026-08-25 -- 5.5% coverage costs the same 3 credits as
 # bet365's 89.4%, and it rarely supplied the SECOND opinion on a prop that
 # didn't already have one, which is the only thing extra books buy us.
 DAILY_BOOKS = ["bet365", "draftkings", "fanatics"]
 
+# The rest of the sportsbooks the live app (phx/board_live) streams, for
+# `daily.py --more-books`. Off by default in daily.py itself; the scheduled
+# 17:00 run passes it (run_daily.cmd, operator's call on 2026-10-20) because
+# more books changes the report's plays. The 10-minute poller does not.
+# Measured 2026-10-15: the two apps agreed to within 0.01 at the exact line
+# when they used the SAME books, and most of their disagreement came from
+# Python seeing 3 books where Elixir saw up to 11. These are the non-DFS
+# books in that night's Elixir match archive (DFS apps are dropped by
+# index_props anyway). 8 x 3 credits per league: ~120 credits a run.
+EXTRA_DAILY_BOOKS = ["fanduel", "caesars", "pinnacle", "parx", "novig",
+                     "betmgm", "betrivers", "fliff"]
 
-def run_all_parlay(books: list[str] | None = None) -> list[MatchedProp]:
+
+def feed_markets_for(client, league: str, sport_key: str) -> list[str]:
+    """The feed's OWN market keys for everything this league prices.
+
+    THE TWO NAMESPACES, and why this cannot be `markets_for(league)`. The feed
+    quotes `player_receiving_yards`; LEAGUE_MARKETS holds the canonical
+    `player_reception_yds`; normalize_market/2 translates at index time. /props'
+    `markets` parameter matches the FEED's spelling, so passing the canonical
+    names returns an untruncated, confident response with the four
+    highest-volume NFL markets simply absent -- and nothing warns, which makes
+    it worse than the truncation it was meant to fix.
+
+    Derived from the free /props/markets listing rather than a hardcoded inverse
+    of PARLAY_TO_ODDS_MARKET, so a feed that renames or adds a spelling is picked
+    up on the next run instead of going quietly missing. That exact failure has
+    already happened once here: the feed emitted player_pts_rebs_asts,
+    player_points_rebounds_assists and player_pra for one WNBA market inside the
+    same 35-second window.
+
+    Returns [] when the listing cannot be read, which props() treats as "no
+    narrowing" -- the old unnarrowed behaviour, truncation warning included.
+    That is the right fallback: a degraded fetch beats no fetch.
+    """
+    from shared.feeds.parlayapi import normalize_market
+
+    wanted = set(markets_for(league))
+    if not wanted:
+        return []
+
+    try:
+        listing = client.prop_markets(sport_key)
+    except Exception as exc:                        # noqa: BLE001
+        print(f"  {league}: cannot list markets ({type(exc).__name__}: {exc}) "
+              f"-- falling back to an unnarrowed /props call", file=sys.stderr)
+        return []
+
+    keys = []
+    for m in listing:
+        fk = m.get("key")
+        if not fk:
+            continue
+        # player_strikeouts is TWO markets and normalize_market needs the line
+        # to tell them apart, so it answers None here and would be dropped.
+        # Probe both sides: if either batter or pitcher strikeouts is mapped,
+        # the feed key has to be requested.
+        if fk == "player_strikeouts":
+            if {"batter_strikeouts", "pitcher_strikeouts"} & wanted:
+                keys.append(fk)
+            continue
+        try:
+            if normalize_market(fk, None) in wanted:
+                keys.append(fk)
+        except Exception:                           # noqa: BLE001
+            continue
+
+    return sorted(set(keys))
+
+
+def fallback_books(client, sport_key: str, league: str, exclude: list[str],
+                   limit: int = 4) -> list[str]:
+    """Books the FREE /props/markets listing says quote this league's mapped
+    markets, most markets first, DFS apps and `exclude` left out.
+
+    For leagues DAILY_BOOKS does not carry at all. Measured 2026-10-15: NHL's
+    mapped markets are quoted by fliff, novig, bovada and fanduel and by none
+    of bet365 / draftkings / fanatics, so every NHL board row (1,300+) went
+    unpriced; WNBA's by fliff, pinnacle and bovada.
+    """
+    from collections import Counter
+
+    from shared.feeds.parlayapi import DFS_BOOKS, normalize_market
+
+    wanted = set(markets_for(league))
+    try:
+        listing = client.prop_markets(sport_key)
+    except Exception:                               # noqa: BLE001
+        return []
+    seen: Counter = Counter()
+    for m in listing:
+        if normalize_market(m.get("key") or "", 0.5) not in wanted:
+            continue
+        for b in m.get("bookmakers") or []:
+            if b not in DFS_BOOKS and b not in exclude:
+                seen[b] += 1
+    return [b for b, _ in seen.most_common(limit)]
+
+
+def run_all_parlay(books: list[str] | None = None,
+                   fallback: bool = False,
+                   out: Path | None = None) -> list[MatchedProp]:
     """Match every league using ParlayAPI instead of The Odds API.
 
     Same output file and same MatchedProp rows as run_all() -- only the source
     changes. Costs 3 credits per (book, league) regardless of slate size, vs
-    The Odds API's (#markets x #events), so there is no per-event budgeting and
-    no reason to restrict markets.
+    The Odds API's (#markets x #events), so there is no per-event budgeting.
+
+    THERE IS, HOWEVER, EVERY REASON TO RESTRICT MARKETS, which this used not to
+    do -- the sentence here used to end "and no reason to restrict markets". An
+    unnarrowed /props call is capped at 5,000 rows, and the cap does not spend
+    itself on the markets you price: measured on draftkings/americanfootball_nfl
+    on 2026-10-04, those 5,000 rows covered 133 market keys and yielded 283
+    usable ones, while the same call narrowed to the 15 feed keys NFL actually
+    prices returned 940 rows, no truncation, 775 usable, for the same 3 credits.
+    player_pass_yds, player_rush_yds and player_reception_yds -- the three
+    biggest props on the board -- were being cut to zero on some runs. See
+    feed_markets_for/3 for why the list must be the FEED's spellings, and
+    ParlayClient.props/3 for the split-on-truncation fallback (3 more credits
+    per split, and it has not been needed since: 15 markets came back at a fifth
+    of the cap).
+
+    Adds one free /props/markets listing per league, shared by every book.
+
+    `out` defaults to data/matched_latest.jsonl, which the report and the
+    closing-line snapshot read; a side-by-side comparison of two book sets
+    passes its own path so it cannot replace the real match.
     """
     from shared.feeds.parlayapi import ParlayClient, index_props
 
@@ -336,34 +530,99 @@ def run_all_parlay(books: list[str] | None = None) -> list[MatchedProp]:
         if not client.list_events(cfg["sport_key"]):
             print(f"{league}: no upcoming events, skipping (0 credits)")
             continue
-        # The events check is necessary but NOT sufficient: ParlayAPI lists
-        # NBA events in August that no book actually prices, so on 2026-08-25
-        # the gate passed and the full fan-out spent 12 credits to learn there
-        # were no props -- a third of that day's total spend. Probe the widest
-        # book alone first and only commit the rest once props are known to
-        # exist, capping the waste on a dormant league at 3 credits.
-        probe = books[0]
-        try:
-            rows = client.props(cfg["sport_key"], probe)
-        except RuntimeError as e:
-            print(f"  {probe}: {e}")
-            rows = []
-        if not rows:
-            print(f"{league}: no props from {probe}, skipping "
-                  f"(3 credits spent, {3 * (len(books) - 1)} saved)")
+        # The free /events check above is necessary but NOT sufficient:
+        # ParlayAPI lists NBA events in August that no book actually prices,
+        # so a league can pass it and still cost credits to learn there are no
+        # props. That waste was the reason for the single-book probe, and is
+        # now simply accepted -- see below.
+        #
+        # EVERY BOOK, NOT A PROBE. This used to ask books[0] alone and skip
+        # the league entirely if that one call came back empty or failed --
+        # one book deciding whether a whole sport got looked at.
+        #
+        # It cost real coverage twice over. On 2026-09-23 a single 503 on
+        # bet365 discarded MLB's 7,525 board rows for the day (now also
+        # retried, in shared/feeds/parlayapi.py). And measured across every
+        # configured league the same evening:
+        #
+        #     league  bet365  draftkings  fanatics
+        #     MLB       4642        4881      1764
+        #     WNBA       268         466         0
+        #     NBA          0          41         0   <- skipped daily
+        #     NHL          0           7        -1   <- skipped daily
+        #
+        # NBA and NHL were being dropped every day because the probe book had
+        # nothing while another book did. The comment justifying the order
+        # ("bet365 89.4%, draftkings 53.2%") was measured on MLB in August and
+        # is no longer true even there.
+        #
+        # THE THRIFT IT BOUGHT IS OBSOLETE. Probing capped a dormant league at
+        # 3 credits instead of 9, sized for the 1,000/month free tier this was
+        # written against. On the current 1,000,000/month plan the whole daily
+        # match is ~45 credits, so the saving is noise and the single point of
+        # failure was the entire cost. The free /events check above still
+        # skips genuinely dormant leagues for nothing.
+        # ONE FREE LISTING PER LEAGUE, shared by every book: /props/markets is
+        # 0 credits but it is still a round trip, and all three books are asked
+        # for the same markets.
+        feed_markets = feed_markets_for(client, league, cfg["sport_key"])
+
+        rows: list[dict] = []
+        failures: list[tuple[str, Exception]] = []
+        for book in books:
+            try:
+                rows.extend(client.props(cfg["sport_key"], book, feed_markets))
+            except RuntimeError as e:
+                failures.append((book, e))
+
+        # AN ERROR AND AN EMPTY BOARD ARE DIFFERENT ANSWERS, and printing the
+        # same sentence for both is how MLB vanished silently. "no props" is
+        # the expected outcome for a dormant league; a league lost to failed
+        # calls is a GAP in the day's coverage and has to read like one. The
+        # client already retries 503s, so reaching here means it stayed broken.
+        if failures and not rows:
+            names = ", ".join(b for b, _ in failures)
+            print(f"!! {league}: SKIPPED -- every book failed after retries "
+                  f"({names}), so this league is missing from today's match "
+                  f"entirely. {failures[0][1]}", file=sys.stderr)
             continue
-        print(f"{league}: {len(pp_rows)} board rows | {len(books)} books "
+        # A LEAGUE THE DAILY BOOKS DO NOT CARRY. Off unless asked for: the
+        # 17:00 report keeps its own book set, and run.poll_board passes
+        # fallback=True so NHL/WNBA lines still get priced for the closing-line
+        # and grading record.
+        if not rows and not failures and fallback:
+            extra = fallback_books(client, cfg["sport_key"], league, books)
+            for book in extra:
+                try:
+                    rows.extend(client.props(cfg["sport_key"], book, feed_markets))
+                except RuntimeError as e:
+                    failures.append((book, e))
+            if extra:
+                print(f"  {league}: none of {', '.join(books)} quote it; "
+                      f"fell back to {', '.join(extra)} "
+                      f"({3 * len(extra)} credits)")
+        if not rows:
+            print(f"{league}: no props from any of {len(books)} book(s), "
+                  f"skipping ({3 * len(books)} credits spent)")
+            continue
+        if failures:
+            # Partial coverage is still coverage, but say which book is
+            # missing -- a thinner consensus changes what Consensus can
+            # corroborate, and silently is the wrong way to learn that.
+            names = ", ".join(b for b, _ in failures)
+            print(f"  {league}: continuing WITHOUT {names} (failed after "
+                  f"retries)", file=sys.stderr)
+
+        print(f"{league}: {len(pp_rows)} board rows | "
+              f"{len(books) - len(failures)}/{len(books)} books "
               f"| cost {3 * len(books)} credits")
-        rows.extend(client.props_multi(cfg["sport_key"], books[1:]))
         matched = match_board(pp_rows, index_props(rows))
         print(f"{league}: matched {len(matched)} props "
               f"(credits remaining: {client.quota})")
         all_matched.extend(matched)
 
-    out = ROOT / "data" / "matched_latest.jsonl"
-    with out.open("w", encoding="utf-8") as f:
-        for m in all_matched:
-            f.write(json.dumps(asdict(m)) + "\n")
+    out = out or ROOT / "data" / "matched_latest.jsonl"
+    write_lines_atomic(out, (json.dumps(asdict(m)) for m in all_matched))
     print(f"\nTotal matched: {len(all_matched)} -> {out}")
     return all_matched
 

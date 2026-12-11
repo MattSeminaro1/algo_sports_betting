@@ -32,7 +32,7 @@ than after the page is built.
 
 Per-transaction history would need a cashier/transactions endpoint. It has not
 appeared in any captured traffic, because that page was never opened while the
-extension was running -- see the note in docs/storage_plan.md.
+extension was running -- see the note in docs/storage_plan.md (deleted 2026-09-16; see git history).
 """
 
 from __future__ import annotations
@@ -739,36 +739,50 @@ def unwrap_transactions(doc) -> list[dict]:
     return out
 
 
+def _as_transaction_rows(rows) -> list[dict]:
+    """Either envelope shape -> a flat list of JSON:API resource objects."""
+    if rows and isinstance(rows, list) and isinstance(rows[0], dict)             and rows[0].get("attributes") is not None:
+        return rows
+    return unwrap_transactions(rows)
+
+
+def _transaction_values(r: dict, now: float) -> tuple | None:
+    """One resource object -> the column tuple record_transactions writes.
+
+    Shared with reconcile_transactions so the check compares exactly what the
+    write would store. A reconciler with its own copy of this normalization
+    would eventually disagree with the writer and report a "mismatch" that is
+    really two parsers drifting apart.
+    """
+    a = r.get("attributes") if isinstance(r.get("attributes"), dict) else r
+    tid = (r.get("id") or a.get("id") or a.get("uuid")
+           or a.get("transaction_id"))
+    if tid is None:
+        return None
+    cents = a.get("amount_cents")
+    if cents is None:
+        cents = _cents(a.get("amount"))
+    created = (a.get("created_at") or a.get("processed_at")
+               or a.get("completed_at") or a.get("date"))
+    # transaction_type first: it is the field this endpoint actually uses,
+    # and `type` on the wrapper is the JSON:API resource name
+    # ("member_transaction") for every row, which classifies nothing.
+    kind = classify(a.get("transaction_type") or a.get("kind")
+                    or a.get("type") or r.get("type"))
+    # Stored POSITIVE with direction in `kind`; the feed's sign is a check,
+    # not the source of truth.
+    return (str(tid), kind,
+            abs(_int(cents)) if _int(cents) is not None else None,
+            a.get("status"), a.get("method") or a.get("payment_method"),
+            created, _epoch(created),
+            json.dumps(r, separators=(",", ":"), default=str), now)
+
+
 def record_transactions(rows, now: float | None = None) -> int:
     """Upsert transactions. Accepts either envelope shape."""
     now = time.time() if now is None else now
-    rows = unwrap_transactions(rows) if not (
-        rows and isinstance(rows, list) and isinstance(rows[0], dict)
-        and rows[0].get("attributes") is not None) else rows
-    vals = []
-    for r in rows:
-        a = r.get("attributes") if isinstance(r.get("attributes"), dict) else r
-        tid = (r.get("id") or a.get("id") or a.get("uuid")
-               or a.get("transaction_id"))
-        if tid is None:
-            continue
-        cents = a.get("amount_cents")
-        if cents is None:
-            cents = _cents(a.get("amount"))
-        created = (a.get("created_at") or a.get("processed_at")
-                   or a.get("completed_at") or a.get("date"))
-        # transaction_type first: it is the field this endpoint actually uses,
-        # and `type` on the wrapper is the JSON:API resource name
-        # ("member_transaction") for every row, which classifies nothing.
-        kind = classify(a.get("transaction_type") or a.get("kind")
-                        or a.get("type") or r.get("type"))
-        # Stored POSITIVE with direction in `kind`; the feed's sign is a check,
-        # not the source of truth.
-        vals.append((str(tid), kind,
-                     abs(_int(cents)) if _int(cents) is not None else None,
-                     a.get("status"), a.get("method") or a.get("payment_method"),
-                     created, _epoch(created),
-                     json.dumps(r, separators=(",", ":"), default=str), now))
+    vals = [v for v in (_transaction_values(r, now)
+                        for r in _as_transaction_rows(rows)) if v is not None]
     if not vals:
         return 0
     con = db.connect()
@@ -790,6 +804,87 @@ def record_transactions(rows, now: float | None = None) -> int:
                  ingest_ts=excluded.ingest_ts""", vals)
         con.commit()
     return len(vals)
+
+
+# The columns a reconciliation compares. `raw` and `ingest_ts` are left out on
+# purpose: raw is re-serialized on every fetch (key order, a live field like a
+# balance embedded in the wager) and ingest_ts is "when we last saw it", so
+# both differ on every run and would report every row as changed.
+_RECONCILE_COLS = ("kind", "amount_cents", "status", "created_at")
+
+
+def reconcile_transactions(rows, month: str | None = None,
+                           now: float | None = None) -> dict:
+    """Compare what PrizePicks reports against what is stored, then fix it.
+
+    The live capture (BoardLive.Relay) only sees the ledger pages the browser
+    happens to fetch, and it can miss a row or store one before it settled
+    (a withdrawal that is `pending` at capture and `completed` a day later).
+    This is the check that says so out loud instead of trusting either path:
+
+      missing    in the feed, not stored            -> inserted
+      changed    stored, but kind/amount/status/created_at differ -> updated
+      unchanged  identical
+      extra      stored under `month` (the feed's own local-time YYYY-MM,
+                 matched on created_at's text prefix), absent from the feed.
+                 REPORTED, NEVER DELETED: a money record is not removed on
+                 the strength of one page that may simply have been partial.
+
+    Returns the counts plus a few example ids for each non-clean bucket, so a
+    human can look one up without re-running anything.
+    """
+    now = time.time() if now is None else now
+    vals = [v for v in (_transaction_values(r, now)
+                        for r in _as_transaction_rows(rows)) if v is not None]
+    feed = {v[0]: dict(zip(_RECONCILE_COLS, (v[1], v[2], v[3], v[5])))
+            for v in vals}
+    con = db.connect()
+    stored = {}
+    ids = list(feed)
+    for i in range(0, len(ids), 500):
+        chunk = ids[i:i + 500]
+        for r in con.execute(
+                f"SELECT txn_id, {', '.join(_RECONCILE_COLS)} FROM transactions "
+                f"WHERE txn_id IN ({','.join('?' * len(chunk))})", chunk):
+            stored[r["txn_id"]] = {c: r[c] for c in _RECONCILE_COLS}
+
+    missing = [t for t in feed if t not in stored]
+    changed = [t for t in feed if t in stored and stored[t] != feed[t]]
+    extra = []
+    if month:
+        extra = [r["txn_id"] for r in con.execute(
+            "SELECT txn_id FROM transactions WHERE substr(created_at, 1, 7) = ?",
+            (month,)) if r["txn_id"] not in feed]
+
+    written = record_transactions(rows) if vals else 0
+    return {"fetched": len(feed), "missing": len(missing),
+            "changed": len(changed),
+            "unchanged": len(feed) - len(missing) - len(changed),
+            "extra": len(extra), "written": written,
+            "examples": {"missing": missing[:5], "changed": changed[:5],
+                         "extra": extra[:5]}}
+
+
+def lifetime_deposit_gap(account_deposited_cents: int | None) -> dict:
+    """/users/current's lifetime deposited_amount against the ledger's sum.
+
+    The one independent total there is: PrizePicks' own lifetime figure,
+    reported by a different endpoint from the one the ledger walk reads. When
+    the ledger sums to LESS, whole months are missing from the store -- which
+    is exactly what a two-month daily walk cannot notice on its own (see
+    ledger_coverage for the $780-against-$3,444.50 case this was).
+
+    A positive gap is not automatically a fault: /member_transactions may
+    simply not serve history that old. The caller walks deeper once and
+    reports whatever gap survives that.
+    """
+    ledger = db.connect().execute(
+        "SELECT COALESCE(SUM(amount_cents), 0) s FROM transactions "
+        "WHERE kind = 'deposit'").fetchone()["s"]
+    gap = (account_deposited_cents - ledger
+           if account_deposited_cents is not None else None)
+    return {"account_cents": account_deposited_cents,
+            "ledger_cents": ledger, "gap_cents": gap}
 
 
 # Defined once, server-side, so the label and the boundary cannot disagree --

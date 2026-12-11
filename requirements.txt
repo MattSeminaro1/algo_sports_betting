@@ -1,14 +1,21 @@
 curl_cffi>=0.15
 playwright>=1.50
-websockets>=13.0  # Kalshi feed + the local server the browser extension pushes into
-cryptography>=42.0  # RSA-PSS request signing for the Kalshi API
 tzdata>=2024.1  # IANA tz database (Windows ships without it) for --tonight
-segno>=1.6  # QR code for pairing a phone with the UI; pure Python, no deps
 pytest>=8.0  # run/agent_daemon gates every unattended commit on tests/
 duckdb>=1.0  # SQL over the gzipped event-log partitions IN PLACE -- no import,
              # no server, no daemon. SQLite cannot read them at all, so this is
              # the only way to query tick history. MIT, embedded, free.
-datasette>=0.65  # the browsing UI for board.db: faceting, filters, permalinked
-             # queries, CSV/JSON export and an API. Replaced a hand-rolled
-             # /analytics page that approximated a subset of this badly.
-             # Apache-2.0, no server to babysit beyond the process itself.
+# Agents. OPTIONAL at runtime -- shared/config.py returns None for a
+# missing key and every caller tolerates it, so the 17:00 batch and
+# run.doctor never fail because an agent is unconfigured. See
+# agents/README.md.
+#
+# `crewai>=1.15` WAS HERE AND IS GONE (2026-10-11). The agents run on the
+# Claude Code CLI already installed on this box -- agents/claude_cli.py -- so
+# CrewAI was the retired `--backend crew` path only. It was 12 MB and it could
+# not even execute: `agent_api_key` was unset and `litellm`, which that path
+# imports, was never in the venv. The one thing it supplied was a `@tool`
+# decorator for the three archive tools, now fifteen local lines in
+# agents/tools.py. No model API key is needed anywhere in this repo.
+langfuse>=4.15  # tracing; the analyst runs untraced without keys
+mcp>=1.2,<2  # agents/mcp_server.py uses FastMCP, which mcp 2.x renamed to MCPServer

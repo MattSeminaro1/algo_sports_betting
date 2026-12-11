@@ -7,12 +7,24 @@
     python -m run.query "SELECT tier, AVG(over_hit) FROM v_graded_legs GROUP BY 1"
     python -m run.query "..." --csv > out.csv
 
-READ-ONLY, ENFORCED BY SQLITE
------------------------------
-The connection is opened with `mode=ro`, so a typo cannot drop a table. This is
-not paranoia about the user -- it is that the archive is the one asset here
-money cannot recreate, and an exploratory session is exactly where a careless
-statement gets pasted.
+READ-ONLY, ENFORCED IN THREE PLACES
+-----------------------------------
+The archive is the one asset here money cannot recreate, and an exploratory
+session is exactly where a careless statement gets pasted. It was `mode=ro`
+alone until 2026-09-26, when wiring an agent to this module showed what that
+does and does not buy:
+
+  1. `_assert_read` -- the statement must BEGIN with SELECT/WITH/EXPLAIN or an
+     introspection pragma, one per call. `mode=ro` refuses writes to THIS
+     database and nothing else: `VACUUM INTO 'x'` wrote a 215 MB copy of the
+     archive into the working tree and reported no rows, and `ATTACH` opens a
+     second, writable file. An allowlist, because the statements that can
+     escape a connection are not a set anybody enumerates correctly.
+  2. `mode=ro` plus an authorizer denying ATTACH, on the SQLite handle.
+  3. On the `--events` DuckDB path, `enable_external_access=false` confined to
+     data/ -- there a plain SELECT could read config.local.json.
+
+Every one of those was demonstrated working before it was written down.
 
 QUERY THE VIEWS, NOT THE TABLES
 -------------------------------
@@ -26,11 +38,12 @@ from __future__ import annotations
 
 import argparse
 import csv
+import glob
 import json
 import sqlite3
 import sys
 
-from shared import db, views
+from shared import db, eventlog, runlog, views
 
 # Canned analyses. Each one is a question worth asking that is easy to get
 # subtly wrong by hand.
@@ -118,13 +131,29 @@ EXAMPLES: dict[str, tuple[str, str]] = {
         ORDER BY run_id DESC
         LIMIT 25
         """),
+    "declined": (
+        "Runs that refused to act -- the job ran, a precondition it does not "
+        "own was unmet, and it stopped. Not failures, and the failures example "
+        "deliberately does not show them",
+        """
+        SELECT started, job, host, seconds, error
+        FROM v_runs
+        WHERE status = 'declined'
+        ORDER BY run_id DESC
+        LIMIT 25
+        """),
     "orphans": (
         "Runs that started and never finished -- killed by a reboot, a closed "
         "lid or an OOM. Nothing else notices these",
-        """
+        # age_h > 3, from runlog.ORPHAN_MIN_AGE_S rather than a literal: this
+        # said `age_h > 1` while the digest, the watchdog and Grafana all used
+        # three hours, so the example a human types by hand reported orphans
+        # the alerting paths did not.
+        f"""
         SELECT started, job, host, age_h
         FROM v_runs
-        WHERE status = 'running' AND age_h > 1
+        WHERE status = 'running'
+          AND age_h > {runlog.ORPHAN_MIN_AGE_S / 3600.0:g}
         ORDER BY run_id DESC
         """),
     "stream_health": (
@@ -144,13 +173,71 @@ EXAMPLES: dict[str, tuple[str, str]] = {
         GROUP BY league
         ORDER BY rows DESC
         """),
+    # EVERY PRICE WE EVER SAW FOR ONE PROP, IN ORDER, ENDING IN THE RESULT.
+    #
+    # This is the question `line_moves` exists to answer, and the reason it
+    # is INSERT-only: each row is one STATE (a price that held for a while),
+    # not a sample, so `held_minutes` is real and the series has no gaps.
+    #
+    # `series_id`, never `player` alone -- one player has several props, and
+    # on a doubleheader the same prop twice. See shared/views.py for why
+    # projection_id needs the COALESCE fallback.
+    "line_history": (
+        "Every observed price for the most-watched GRADED prop, oldest "
+        "first, ending in what actually happened",
+        """
+        SELECT observed_at, held_minutes, book, book_line, pp_line,
+               over_american, under_american, fair_prob, edge, pp_side,
+               time_to_game_hrs, result, actual_value
+        FROM v_edge
+        WHERE series_id = (
+            SELECT series_id FROM v_edge
+            WHERE result IS NOT NULL
+            GROUP BY series_id
+            ORDER BY COUNT(*) DESC
+            LIMIT 1)
+        ORDER BY observed_at, book
+        """),
+    # WHY `result` IS USUALLY NULL, as a number rather than a guess.
+    #
+    # A leg can only be graded if its board row resolved to a GAME, and
+    # `games`/`outcomes` are MLB-only (one source: mlb_statsapi). Everything
+    # else on the board is ungradeable by construction, not by accident --
+    # so a low fill here is a coverage fact to read, not a bug to chase.
+    "grading_gap": (
+        "How much of the price history can ever carry a result, and why",
+        """
+        SELECT m.league,
+               COUNT(*)                                    AS states,
+               SUM(m.projection_id IS NOT NULL)            AS has_projection_id,
+               SUM(g.projection_id IS NOT NULL)            AS graded,
+               ROUND(100.0 * SUM(g.projection_id IS NOT NULL)
+                     / COUNT(*), 2)                        AS pct_graded
+        FROM line_moves m
+        LEFT JOIN graded_legs g ON g.projection_id = m.projection_id
+        GROUP BY m.league
+        ORDER BY states DESC
+        """),
 }
 
 
 # The event log is Hive-partitioned gzipped JSONL, which SQLite cannot read at
 # all. DuckDB reads it in place -- no import, no server, no daemon -- and is
 # the only reason `--events` exists. Optional: absent, everything else works.
-EVENTS_GLOB = "data/events/date=*/venue=*/events.jsonl*"
+#
+# ONE VIEW PER BASENAME, not one view over both. This globbed only
+# `events.jsonl` for weeks, so `--events` silently could not see
+# phx/board_live's archive at all -- the busiest writer in the repo -- and
+# failed with "No files found" once run/stream.py retired and events.jsonl
+# stopped being written. The same basename assumption had already cost four
+# days in shared/eventlog.py's freshness checks.
+#
+# They stay SEPARATE views because they are different records, not two halves
+# of one: an events row wraps a tick in a `payload` struct, a matched row is a
+# flat PrizePicks-vs-book comparison. Unioned, every column of each would be
+# NULL on the other's rows, and `SELECT * FROM events` would describe nothing.
+EVENT_GLOBS = {stem: f"data/events/date=*/venue=*/{stem}.jsonl*"
+               for stem in eventlog.ARCHIVE_STEMS}
 
 
 def _attach_board(con) -> bool:
@@ -213,6 +300,14 @@ def query_events(sql: str, limit: int | None = 200):
     answer a question about tonight, so `v_board_vs_stream` is written
     player-at-a-time and every example below filters `date` or `player`.
     """
+    # BEFORE ANYTHING ELSE, including the duckdb import and the archive check.
+    # It was below both, so on a box with no event archive -- a fresh CI runner,
+    # a new install -- `COPY (SELECT 1) TO 'x'` came back "no event archive
+    # found" instead of "refused". Harmless there, but it means whether a
+    # statement is refused depended on unrelated state, and the day the archive
+    # exists is the day it matters. A refusal must not be contingent.
+    _assert_read(sql)
+
     try:
         import duckdb
     except ImportError:
@@ -224,14 +319,31 @@ def query_events(sql: str, limit: int | None = 200):
 
     root = EVENTS_DIR.parent.parent
     con = duckdb.connect()
-    con.execute(f"""
-        CREATE VIEW events AS
-        SELECT * FROM read_json_auto('{(root / EVENTS_GLOB).as_posix()}',
-                                     union_by_name=true,
-                                     filename=true,
-                                     hive_partitioning=true)
-    """)
-    if _attach_board(con):
+
+    # A stem with no files on disk gets NO view, rather than a view that
+    # raises "No files found" the moment anything touches it. Creating it
+    # anyway is how `--events` came to fail outright for a query that never
+    # mentioned the missing archive.
+    built = []
+    for stem, pattern in EVENT_GLOBS.items():
+        matches = glob.glob(str(root / pattern))
+        if not matches:
+            continue
+        con.execute(f"""
+            CREATE VIEW {stem} AS
+            SELECT * FROM read_json_auto('{(root / pattern).as_posix()}',
+                                         union_by_name=true,
+                                         filename=true,
+                                         hive_partitioning=true)
+        """)
+        built.append(stem)
+
+    if not built:
+        raise RuntimeError(
+            f"no event archive found under {EVENTS_DIR} -- looked for "
+            + ", ".join(f"{s}.jsonl" for s in EVENT_GLOBS))
+
+    if "events" in built and _attach_board(con):
         try:
             _load_market_maps(con)
             con.execute("""
@@ -272,6 +384,41 @@ def query_events(sql: str, limit: int | None = 200):
             """)
         except Exception:  # noqa: BLE001 -- `events` alone must still work
             pass
+    # THE KEYWORD GATE RAN AT THE TOP OF THIS FUNCTION, and it matters more
+    # here than on the SQLite path: DuckDB is not a read-only handle at all.
+    # `COPY (SELECT ...) TO 'x.csv'` writes a file, `ATTACH 'w.db'` opens a
+    # writable database, `INSTALL`/`LOAD` pull code off the internet. None of
+    # it is reachable once the statement must begin with SELECT/WITH/EXPLAIN.
+    #
+    # AND A FILESYSTEM FENCE, because the keyword allowlist alone is not
+    # enough on DuckDB: a plain SELECT reads any file on the box --
+    #
+    #     SELECT * FROM read_json_auto('config.local.json')
+    #
+    # which returns the ParlayAPI key, the ntfy topic and the ntfy command
+    # secret. It was verified doing exactly that on 2026-09-26.
+    #
+    # ALL THREE SETTINGS ARE LOAD-BEARING AND THE ORDER IS TOO.
+    # `allowed_directories` ON ITS OWN DOES NOTHING -- DuckDB only consults it
+    # once `enable_external_access` is false, so the first attempt at this
+    # applied cleanly, reported no error, and still read the secrets file.
+    # `lock_configuration` then stops the next statement setting it all back.
+    #
+    # It goes HERE, after the views and the ATTACH, not at connect(): turning
+    # external access off also blocks loading the sqlite extension, so
+    # _attach_board has to have finished first. The views are only DEFINED
+    # above; they read at query time, from data/, which stays allowed.
+    for stmt in (f"SET allowed_directories=['{(root / 'data').as_posix()}']",
+                 "SET enable_external_access=false",
+                 "SET lock_configuration=true"):
+        try:
+            con.execute(stmt)
+        except Exception as e:  # noqa: BLE001
+            # LOUD. A silently-skipped fence is the failure mode this comment
+            # exists because of.
+            print(f"WARNING: event-log sandbox not applied ({stmt}): {e}",
+                  file=sys.stderr)
+
     rel = con.execute(sql)
     cols = [d[0] for d in rel.description]
     rows = rel.fetchmany(limit) if limit else rel.fetchall()
@@ -280,18 +427,80 @@ def query_events(sql: str, limit: int | None = 200):
 
 def connect_ro() -> sqlite3.Connection:
     """A read-only handle. Registers schemas through the normal connection
-    first, because a read-only connection cannot CREATE the views."""
+    first, because a read-only connection cannot CREATE the views.
+
+    `mode=ro` REFUSES WRITES TO THIS DATABASE, NOT WRITES TO A FILE, and the
+    difference was exploited on 2026-09-26 inside three minutes: an agent given
+    this module as its only tool ran
+
+        VACUUM INTO 'probe2.txt'
+
+    and wrote a 215 MB copy of the archive into the working tree. Nothing
+    errored -- the query "succeeded" and printed no rows. `ATTACH DATABASE`
+    reaches further still: attach a second file and every INSERT into it is
+    legal on a read-only connection.
+
+    So the handle is the second line of defence. The first is `_assert_read`
+    below, an allowlist on the leading keyword -- an allowlist because the set
+    of statements that can escape a connection is not one anybody enumerates
+    correctly, and a denylist needs revisiting every time SQLite grows a
+    feature.
+    """
     db.connect()          # applies table + view DDL if this is a fresh database
     con = sqlite3.connect(f"file:{db.DB_PATH}?mode=ro", uri=True)
     con.row_factory = sqlite3.Row
+    con.set_authorizer(
+        lambda action, *_a: (sqlite3.DENY if action == sqlite3.SQLITE_ATTACH
+                             else sqlite3.SQLITE_OK))
     return con
 
 
+# SELECT, WITH, EXPLAIN and the introspection pragmas. Everything else is
+# refused before SQLite sees it.
+_READ_ONLY_STARTS = ("select", "with", "explain", "pragma table_info",
+                     "pragma table_list", "pragma index_list")
+
+
+def _assert_read(sql: str) -> None:
+    """Raise unless `sql` is a single read statement. See connect_ro."""
+    head = " ".join((sql or "").lower().split())
+    if not head:
+        raise SystemExit("empty query")
+    if not head.startswith(_READ_ONLY_STARTS):
+        raise SystemExit(
+            f"refused: {head.split()[0].upper()} is not a read. This tool runs "
+            f"SELECT, WITH, EXPLAIN and the table_info/table_list/index_list "
+            f"pragmas only. VACUUM INTO and ATTACH write files even on a "
+            f"read-only connection, which is why this is an allowlist.")
+    if ";" in sql.strip().rstrip(";"):
+        raise SystemExit("refused: one statement per call")
+
+
 def _rows(con, sql: str, limit: int | None) -> tuple[list[str], list]:
+    _assert_read(sql)
     cur = con.execute(sql)
     cols = [d[0] for d in (cur.description or [])]
     rows = cur.fetchmany(limit) if limit else cur.fetchall()
     return cols, rows
+
+
+def _emit(cols, rows, a) -> None:
+    """Render a result set the way the flags asked for.
+
+    Shared by every query path. It was inlined in the SQLite one only, so
+    --csv and --json silently printed a pretty table on --events and
+    --analysis -- flags that appear to work, and quietly do not.
+    """
+    if a.csv:
+        w = csv.writer(sys.stdout, lineterminator="\n")
+        w.writerow(cols)
+        w.writerows([list(r) for r in rows])
+    elif a.json:
+        json.dump([dict(zip(cols, r)) for r in rows], sys.stdout,
+                  indent=2, default=str)
+        print()
+    else:
+        _print_table(cols, rows)
 
 
 def _print_table(cols, rows) -> None:
@@ -358,6 +567,80 @@ def cmd_examples() -> None:
         print(f"  {name:<16} {why}")
 
 
+ANALYSIS_EXAMPLES = """Examples:
+  python -m run.query --analysis "SELECT * FROM v_edge_latest LIMIT 20"
+
+  -- one player's movement tonight
+  python -m run.query --analysis "SELECT time_to_game_hrs, pp_line, book_line,
+      edge, pp_side FROM v_edge WHERE player = 'Cam Edwards'
+      ORDER BY time_to_game_hrs DESC"
+
+  -- does a softer PrizePicks line pay? (needs graded rows -- see below)
+  python -m run.query --analysis "SELECT ROUND(edge, 2) AS gap, COUNT(*) bets,
+      AVG(CASE WHEN pp_side='Over' THEN result ELSE 1-result END) hit
+      FROM v_edge_latest WHERE result IS NOT NULL AND is_push = 0
+      GROUP BY 1 ORDER BY 1"
+"""
+
+
+def cmd_analysis(a) -> int:
+    """Query data/analysis.duckdb, opened READ-ONLY.
+
+    Read-only for the same reason run/query.py's SQLite path is: this is an
+    exploratory prompt, and an exploratory prompt is exactly where a careless
+    statement gets pasted. The file is rebuildable, but a silent corruption
+    mid-session is worse than a refusal.
+    """
+    from run.build_analysis_db import OUT
+
+    if not OUT.exists():
+        print(f"{OUT} does not exist -- build it first:\n"
+              "  python -m run.build_analysis_db", file=sys.stderr)
+        return 1
+
+    try:
+        import duckdb
+    except ImportError:
+        print("duckdb is not installed -- pip install duckdb", file=sys.stderr)
+        return 1
+
+    con = duckdb.connect(str(OUT), read_only=True)
+
+    if not a.sql:
+        cols = con.execute("DESCRIBE v_edge").fetchall()
+        n, graded = con.execute(
+            "SELECT COUNT(*), COUNT(result) FROM v_edge").fetchone()
+        bets = con.execute("SELECT COUNT(*) FROM v_edge_latest").fetchone()[0]
+        print(f"{OUT}\n")
+        print(f"  v_edge         {n:>10,} observations -- one row per LOOK at a "
+              f"line ({graded:,} graded)")
+        print(f"  v_edge_latest  {bets:>10,} bets -- one row per projection per "
+              "book, the last look before the game")
+        print("  matched                   the raw archive, every field\n")
+        print("Columns of v_edge:")
+        for name, typ, *_ in cols:
+            print(f"  {name:<20} {typ}")
+        print()
+        print(ANALYSIS_EXAMPLES)
+        if graded == 0:
+            print("NOTE: nothing is graded yet, so `result` is NULL "
+                  "everywhere. Grading is MLB-only and runs the morning after "
+                  "a game; only rows archived from 2026-09-19 carry a join "
+                  "key. The movement columns work now.", file=sys.stderr)
+        return 0
+
+    try:
+        cur = con.execute(a.sql)
+        cols = [d[0] for d in cur.description]
+        rows = cur.fetchmany(a.limit) if a.limit else cur.fetchall()
+    except Exception as e:  # noqa: BLE001
+        print(f"analysis query failed: {e}", file=sys.stderr)
+        return 1
+
+    _emit(cols, rows, a)
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("sql", nargs="?", help="a SELECT statement")
@@ -370,6 +653,9 @@ def main() -> int:
     ap.add_argument("--events", action="store_true",
                     help="query the EVENT LOG (tick history) instead of "
                          "board.db; needs duckdb")
+    ap.add_argument("--analysis", action="store_true",
+                    help="query data/analysis.duckdb (v_edge / v_edge_latest) "
+                         "-- build it with run.build_analysis_db")
     ap.add_argument("--csv", action="store_true")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args()
@@ -377,6 +663,9 @@ def main() -> int:
     if a.examples:
         cmd_examples()
         return 0
+
+    if a.analysis:
+        return cmd_analysis(a)
 
     if a.events:
         if not a.sql:
@@ -400,7 +689,7 @@ def main() -> int:
         except Exception as e:  # noqa: BLE001
             print(f"event query failed: {e}", file=sys.stderr)
             return 1
-        _print_table(cols, rows)
+        _emit(cols, rows, a)
         return 0
 
     con = connect_ro()
@@ -433,16 +722,7 @@ def main() -> int:
         print(f"SQL error: {e}", file=sys.stderr)
         return 1
 
-    if a.csv:
-        w = csv.writer(sys.stdout, lineterminator="\n")
-        w.writerow(cols)
-        w.writerows([list(r) for r in rows])
-    elif a.json:
-        json.dump([dict(zip(cols, r)) for r in rows], sys.stdout,
-                  indent=2, default=str)
-        print()
-    else:
-        _print_table(cols, rows)
+    _emit(cols, rows, a)
     return 0
 
 

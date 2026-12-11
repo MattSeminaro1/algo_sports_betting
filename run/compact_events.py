@@ -177,12 +177,117 @@ def _drop(path: Path, res: dict) -> dict:
     return res
 
 
+# ---------- data/raw: whole JSON documents, not JSONL ----------
+
+RAW_DIR = Path(__file__).resolve().parent.parent / "data" / "raw"
+
+
+def compact_raw(raw_dir: Path | None = None, keep_days: int = 1,
+                dry_run: bool = False, verbose: bool = True) -> dict:
+    """Gzip the aged board snapshots in data/raw.
+
+    THESE WERE NEVER BEING COMPRESSED. run/backfill.py globs `pp_board_*.json*`
+    and reads `.gz` transparently -- its own comment says "snapshots get
+    gzipped as they age" -- but nothing ever gzipped them, and run/doctor.py
+    reported "13 board payloads (0 compressed)" without anyone reading it as a
+    problem. Measured on a real snapshot: 25.8 MB -> 1.0 MB, 25.2x.
+
+    A DIFFERENT VERIFY FROM THE PARTITIONS ABOVE. Those are JSONL, so they are
+    checked by hashing lines. A snapshot is one JSON document, so it is checked
+    by hashing BYTES -- the original must come back out of the .gz exactly.
+    Line-hashing a single-line file would compare almost nothing.
+
+    Never deletes an original until its .gz is written AND verified.
+    """
+    raw_dir = raw_dir or RAW_DIR
+    if not raw_dir.exists():
+        return {"files": 0, "failed": 0, "before": 0, "after": 0, "saved": 0}
+
+    cutoff = time.time() - keep_days * 86400
+    done = failed = before = after = 0
+
+    for path in sorted(raw_dir.glob("pp_board_*.json")):
+        if path.stat().st_mtime > cutoff:
+            continue
+
+        gz = path.with_suffix(".json.gz")
+        size = path.stat().st_size
+
+        if dry_run:
+            if verbose:
+                print(f"  would compress {path.name} ({size / 1e6:.1f} MB)")
+            done += 1
+            before += size
+            continue
+
+        want = hashlib.sha256(path.read_bytes()).hexdigest()
+        tmp = path.with_suffix(".json.gz.tmp")
+        try:
+            with path.open("rb") as src, gzip.open(tmp, "wb",
+                                                   compresslevel=GZIP_LEVEL) as dst:
+                shutil.copyfileobj(src, dst, 1 << 20)
+
+            with gzip.open(tmp, "rb") as f:
+                got = hashlib.sha256(f.read()).hexdigest()
+
+            if got != want:
+                tmp.unlink(missing_ok=True)
+                failed += 1
+                if verbose:
+                    print(f"  VERIFY FAILED {path.name}; original untouched")
+                continue
+
+            tmp.replace(gz)
+        except OSError as e:
+            tmp.unlink(missing_ok=True)
+            failed += 1
+            if verbose:
+                print(f"  {path.name}: {type(e).__name__}: {e}")
+            continue
+
+        gz_size = gz.stat().st_size
+        res = _drop(path, {"before": size, "after": gz_size})
+        done += 1
+        before += size
+        after += res["after"]
+        if verbose:
+            print(f"  {path.name} -> .gz  "
+                  f"{size / 1e6:.1f} -> {gz_size / 1e6:.1f} MB "
+                  f"({size / gz_size:.1f}x)")
+
+    if verbose and done:
+        print(f"  raw: {before / 1e6:,.1f} MB -> {after / 1e6:,.1f} MB"
+              + (f"   ({before / after:.1f}x)" if after else ""))
+
+    return {"files": done, "failed": failed, "before": before,
+            "after": after, "saved": before - after}
+
+
 def run(root: Path | None = None, keep_days: int = 1,
         dry_run: bool = False, verbose: bool = True) -> dict:
     from shared import runlog
 
     with runlog.track("compact_events") as _run:
         res = _run_inner(root, keep_days, dry_run, verbose)
+
+        # data/raw rides the SAME scheduled job rather than a twelfth task.
+        # It is the same operation (gzip something aged, verify, drop the
+        # original) on the same cadence, and a separate task is a separate
+        # thing to notice has stopped running.
+        #
+        # `root` IS HONOURED HERE TOO. Defaulting to the real data/raw meant a
+        # caller that passed a tmp root -- every test, and anyone trying this
+        # against a copy -- still reached into production and compressed live
+        # snapshots. `root` means "this whole tree", not "the events half".
+        raw_dir = (root / "raw") if root else None
+        raw = compact_raw(raw_dir=raw_dir, keep_days=keep_days,
+                          dry_run=dry_run, verbose=verbose)
+        res["raw_files"] = raw["files"]
+        res["failed"] += raw["failed"]
+        res["before"] += raw["before"]
+        res["after"] += raw["after"]
+        res["saved"] += raw["saved"]
+
         _run.update(dry_run=dry_run, **res,
                     ratio=round(res["before"] / res["after"], 2)
                     if res["after"] else None)

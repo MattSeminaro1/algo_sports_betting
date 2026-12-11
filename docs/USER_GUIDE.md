@@ -28,18 +28,52 @@ If all three look fine, there's nothing to do. The system runs itself.
 
 ## Every day (automatic — you don't run these)
 
+Twenty-four registered tasks. `run/doctor.py`'s `EXPECTED_TASKS` is the list of
+record and `tests/test_doctor.py` holds it equal to `install_tasks.ps1`, so if
+this table and that list ever disagree, the list is right.
+
 | time | job | what it does |
 |---|---|---|
-| 03:00 | compact events | gzips finished tick partitions (14.5x) |
+| every 5 min | pulse | live-feed check, board-poller check (`poller_stale` after 45 min), daily-watchdog check (`watchdog_missed` after 30 h), the dead man's switch ping, and auto-deploy of `phx/board_live` once a commit is 30 min quiet (`run.deploy`; tests first, result pushed) |
+| every 10 min | **poll board** | PrizePicks board off ParlayAPI → `board.db` + `pp_line_history`, match → `matched_latest.jsonl` (fallback books price NHL and WNBA), → `closing_lines` |
+| hourly | sample metrics | the time series Grafana draws |
+| hourly from 09:00 | paper auto | the simulated bettor: records any +EV entry the live board offers |
+| 03:00 | compact events | gzips finished tick partitions (14.5x) and aged `data/raw` board snapshots (27x) |
 | 04:00 | **backup** | verified copy of raw, events, database |
+| 06:00 Sundays | agent writer | keeps documentation honest about the code (weekly) |
+| 06:30 | agent streaming | gets board rows matched to something that can price them |
+| 07:00 | agent sre | daily sweep for failing jobs; also dispatched by the watchdog |
 | 08:00 | coverage audit | studies mappings, commits its own changes |
-| 09:00 | account batch | balances, entries, ledger |
-| 10:00 | **sync games** | schedule → games. Nothing links before this |
-| 10:20 | **settle outcomes** | box scores → what actually happened |
+| 09:00 | account batch | balances, entries, ledger. **Disabled since 2026-10-14** (DataDome block) |
+| 10:00 | **sync games** | MLB StatsAPI + ParlayAPI + ESPN → games. Nothing links before this |
+| 10:05 | analyst | read-only agent: what looks wrong in the archive, into the digest |
+| 10:20 | **settle outcomes** | MLB box scores → what actually happened |
 | 10:30 | **digest** | pushes the morning summary to your phone |
-| 17:00 | daily scan | scrape the board, match against books, report |
+| 10:35 | **settle espn** | the same for NFL / CFB / NBA / WNBA / NHL |
+| 10:50 | **backfill graded** | replays `data/raw` so yesterday's props can still be graded |
+| 11:00, every 30 min | sync lineups | confirmed MLB batting orders and probable pitchers |
+| 11:05 | paper settle | grades yesterday's paper entries against what happened |
+| 11:15 | agent pm | ranks the backlog from the team's reports |
 | 17:10 | **snapshot lines** | book consensus. **Must be pre-game** |
-| 18:30 | watchdog | alerts if anything has gone quiet |
+| 17:20 | push compare | diffs what batch_pickem recommended against what the live app would push |
+| 17:25 | paper record | records what the report recommended, before the games are played |
+| 18:30 | watchdog | alerts if anything has gone quiet, and if the live app's build is over 6 h behind commits to `phx/board_live` (`deploy_stale`: auto-deploy is stuck; `deploy_unregistered`: run `deploy/register_deploy_task.ps1` once, elevated). ParlayAPI timeouts, 5xx and empty polls are reported once as `upstream_failing` and do not count toward `job_failing` or send the SRE agent |
+
+**A ParlayAPI outage is one alert.** After three board polls in a row fail on
+ParlayAPI's side, the 5-minute pulse sends `parlayapi_down` ("ParlayAPI failing
+for N min"), repeated every 2 hours while it lasts, and folds the live-feed and
+board-poller alerts into it. There is nothing to fix locally; it clears on the
+next good poll. If the live app goes silent while the polls still succeed, that
+is a local fault and still alerts as `live_feed_stalled`.
+
+The 17:00 board scan is scheduled too, as `PrizePicks Daily 5PM CT`, but it was
+registered before `install_tasks.ps1` existed and that script leaves it alone —
+so it is not in `EXPECTED_TASKS` and `doctor` does not check it.
+
+`backfill graded` looks like a recovery tool and is not one: the live `board`
+table is pruned past ~36h, so without it the archive records a few hundred legs
+a day instead of several thousand. (Poller rows are the exception: backfill
+cannot replay them, so the prune keeps them up to 7 days until graded.)
 
 The order matters and is not stylistic — see `PIPELINE.md`.
 
@@ -77,7 +111,7 @@ problem, that problem is the first line of the body too.
 ### From a terminal
 
 ```powershell
-python -m run.query --examples            # 11 canned analyses
+python -m run.query --examples            # 14 canned analyses
 python -m run.query --example tier_rates  # run one
 python -m run.query --list                # every view and table
 python -m run.query "SELECT ..."          # anything
@@ -106,67 +140,81 @@ python -m run.query --events "SELECT venue, COUNT(*) FROM events GROUP BY 1"
 Separate from the database on purpose — it's gigabytes of ticks, not megabytes
 of state.
 
-### Browsing — Datasette
-
-```powershell
-python -m run.explore     # http://127.0.0.1:8790/board/graded_legs
-```
-
-Runs as a service (`algo - explore`). Point-and-click: facet by tier, league or
-date, filter without writing SQL, export CSV, and permalink any query. All the
-canned analyses above are there too, under **Queries**.
-
 ### Trends — Grafana
 
 ```powershell
 python -m run.dashboards          # http://127.0.0.1:3000
 ```
 
-Runs as a service (`algo - dashboards`). **`/health` shows you now; Grafana
-shows you the shape.** Archive growth, freshness sawtooths, job-duration drift,
+Runs as a service (`algo - dashboards`). **The Control tab and `run.doctor` show
+you now; Grafana shows you the shape.** Archive growth, freshness sawtooths, job-duration drift,
 tier rates. This is where a number that quietly stopped moving becomes obvious.
 
-### Reaching both from your phone
+### Reaching it from your phone
 
-All three are published on one hostname, one certificate:
+Both are published on one hostname, one certificate:
 
 ```
-https://<your-box>.ts.net/           the UI
-https://<your-box>.ts.net/explore    Datasette
+https://<your-box>.ts.net/           the UI (phx/board_live)
 https://<your-box>.ts.net/grafana    Grafana
 ```
 
-Set up once each:
+Set up once:
 
 ```powershell
-python -m run.explore --setup-tailscale
 python -m run.dashboards --setup-tailscale
 ```
 
-The **Health** page links to both, using whatever hostname you reached it on.
+---
+
+## The line-shift watchlist (report section 4)
+
+Standard legs where PrizePicks posted a line the books did not quote — the
+only standard legs where PrizePicks can disagree with the market at all.
+`batch_pickem/line_shift.py` estimates P(over) at the PrizePicks line; the
+watchlist shows the ones at 55%+ that passed every guard.
+
+**They are not plays.** The backtest ran 4-5 points overconfident at first;
+since counts switched to a negative binomial (2026-10-15) it is close to
+calibrated, but mostly on goblin/demon lines rather than the standard ones
+listed here. Every one is frozen into `closing_lines` before
+its game and graded afterwards:
+
+```powershell
+python -m batch_pickem.line_shift --calibration   # forward record: did 58% hit 58%?
+python -m batch_pickem.line_shift --backtest      # the same question on history
+```
+
+When the forward record holds up over enough **games** (not legs), you can let
+them into section 1 by adding `"line_shift_legs": true` to `config.local.json`.
+Nothing turns that on automatically, and nothing should.
 
 ---
 
-## The pages
+## The tabs
 
-| page | what it's for |
+One page, phx/board_live. `/?tab=<name>` opens a tab directly.
+
+| tab | what it's for |
 |---|---|
-| **Slip** | live monitoring of a slip you're building |
-| **Recommendations** | tonight's candidates, with the archive's track record above them |
-| **Performance** | deposits, withdrawals, entries |
-| **Coverage** | PrizePicks leagues → ParlayAPI mapping |
-| **Health** | is it running, working, growing |
-| **Ops** | controls |
+| **Live Board** / **Matched Props** | the live ParlayAPI feed, and each quote joined to a board line |
+| **Recommendations** | tonight's candidates and possible parlays |
+| **Performance** | profit, ROI, deposits, withdrawals, entries |
+| **Coverage** | which markets the live matcher knows, by league |
+| **Control** | per-sport streaming, the data lake, the extension relay |
+| **History** | the archived matched feed |
+| **Docs** | how it fits together |
 
-Plus **Datasette** on port 8790 for exploring the archive — a separate app, not
-a page in this UI.
+The Python UI's Slip Monitor (live pricing of the slip you were building) was
+retired with it on 2026-09-16 and has no replacement; slips are still captured
+to `data/pickem_slips/`.
 
 ---
 
 ## When something's wrong
 
 ```powershell
-python -m run.doctor              # 16 checks, each with its own fix line
+python -m run.doctor              # 22 checks, each with its own fix line
 python -m run.watchdog --dry-run  # what's gone quiet
 python -m run.query --example failures
 python -m run.query --example orphans   # jobs killed mid-run
@@ -188,6 +236,29 @@ python -m batch_pickem.scrape --league MLB     # watch the Chrome window
 If you see a login page, the browser profile lost its session — sign in by hand
 in that window, close it, re-run.
 
+**If the window says "Access is temporarily restricted"** ("unusual activity
+from your device or network", naming your IP), that is a DataDome block on
+the network, not a captcha, and every retry extends it. Stop scraping and
+switch the board to ParlayAPI's copy of it, which sends nothing to PrizePicks:
+
+```json
+"board_source": "parlayapi"
+```
+
+(a key in `config.local.json`).
+
+The 5PM job then runs `python -m batch_pickem.parlay_board` instead of the
+scrape. It covers the standard tier fully but has **no over-only/both-sides
+flag and no flash lines**. Set 2026-10-14, and since then the board has also
+been polled every 10 minutes by `algo - poll board` (below), which keeps
+`board.db` -- and so the live app -- current without the scrape at all.
+
+`algo - account batch` is **disabled** while the block stands, because it
+opens PrizePicks with the same browser profile. `Enable-ScheduledTask -TaskName
+"algo - account batch"` once a normal browser loads app.prizepicks.com again.
+**Re-running `install_tasks.ps1` re-enables it**, since registration recreates
+every task.
+
 ### A job stopped running
 
 ```powershell
@@ -200,8 +271,10 @@ sleeping (Power → sleep → **Never**).
 ### Rebuild everything from scratch
 
 ```powershell
-python -m run.backfill      # rebuilds from data/raw
+python -m run.backfill --all-leagues     # rebuilds from data/raw
 ```
+
+Without `--all-leagues` it replays MLB only (`--league` defaults to `MLB`).
 
 Safe to re-run. This is why `data/raw` is the most protected thing in the
 backup — the database is derived, the payloads are not.

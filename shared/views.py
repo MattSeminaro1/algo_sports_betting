@@ -34,7 +34,8 @@ or hand them to Python.
 from __future__ import annotations
 
 from shared import (boardstore, db, identity, linestore,  # noqa: F401
-                    metrics, outcomestore, quotestore, runlog)
+                    metrics, movestore, outcomestore, pplinestore, quotestore,
+                    runlog)
 
 # Imported above purely for their side effect: each module registers its
 # tables, and a view over a table that does not exist yet fails to create.
@@ -125,9 +126,11 @@ SELECT b.projection_id, b.league, b.player, b.player_id, b.team, b.stat,
 FROM board b
 WHERE b.start_time > strftime('%Y-%m-%dT%H:%M:%SZ', 'now');
 
--- Job executions, readable. A 'running' row older than an hour is a job that
--- was killed mid-flight -- reboot, closed lid, OOM -- and nothing else in the
--- system notices those, because the job never got far enough to complain.
+-- Job executions, readable. A 'running' row older than runlog.ORPHAN_MIN_AGE_S
+-- (3h) is a job that was killed mid-flight -- reboot, closed lid, OOM -- and
+-- nothing else in the system notices those, because the job never got far
+-- enough to complain. Younger than that and it is simply still working; see
+-- v_job_health's `orphans` below, which draws the line in the same place.
 DROP VIEW IF EXISTS v_runs;
 CREATE VIEW v_runs AS
 SELECT run_id, job, __KIND_CASE__ AS kind, host, status,
@@ -141,13 +144,32 @@ FROM runs;
 -- Per job over the last fortnight: does it run, does it fail, is it slowing
 -- down. p50 and max rather than a mean, because one retrying scrape drags an
 -- average somewhere no individual run has ever been.
+--
+-- `orphans` was SUM(status = 'running'), which counts the run happening AS YOU
+-- READ THE ROW. At 2026-10-02 07:00:05 this view reported `sre runs=7
+-- orphans=1` three seconds into a run that finished normally -- a column beside
+-- `failures` saying a job was killed mid-flight, about a job that was working.
+-- The grace period is runlog.ORPHAN_MIN_AGE_S, substituted below, because an
+-- orphan is a 'running' row that is OVERDUE and that threshold must be the same
+-- number here, in runlog.orphans(), in the digest and in Grafana.
+--
+-- `declined` is a column of its own and NOT part of `failures`, which is the
+-- whole point of runlog's third status: a job that refused to act because a
+-- precondition it does not own was unmet has not failed. `failures` is what
+-- watchdog.check_job_failures counts and what a human reads to decide whether
+-- to go looking, and it reported 4 for coverage_audit when two of the four
+-- were its dirty-tree guard working exactly as designed. Those two are here
+-- instead -- still counted, still visible, just not called a fault. A decline
+-- that REPEATS is watchdog.check_jobs_declined's job, because a job quietly
+-- declining every morning is a real outage wearing a polite word.
 DROP VIEW IF EXISTS v_job_health;
 CREATE VIEW v_job_health AS
 SELECT job,
        __KIND_CASE__                                   AS kind,
        COUNT(*)                                        AS runs,
        SUM(status = 'failed')                          AS failures,
-       SUM(status = 'running')                         AS orphans,
+       SUM(status = 'declined')                        AS declined,
+       SUM(__ORPHAN__)                                 AS orphans,
        ROUND(AVG(duration_s), 2)                       AS mean_s,
        ROUND(MAX(duration_s), 2)                       AS max_s,
        datetime(MAX(started_ts), 'unixepoch', 'localtime') AS last_run,
@@ -293,13 +315,22 @@ GROUP BY pp_tier, disagreement;
 
 -- run.stream's per-sport self-report, at each sport's own latest window.
 --
--- check_collector (run/doctor.py) and the UI's Streams card both judge the
--- collector as ONE thing: "X/Y sockets carrying", "parlayapi: live". Both
--- share the blind spot the venue check was already retired for -- one busy
--- sport hides every silent one behind an aggregate. This is the same
--- question asked per socket: rows, closes, refused, resyncs, and the two
--- numbers that say whether the slot is EARNING its place (player_rows,
--- onboard) rather than just busy.
+-- FROZEN, AND KEPT FOR THE SHAPE OF THE QUESTION. run.stream wrote every
+-- `stream_rows.*` / `stream_useful_pct.*` series this view reads, and it
+-- retired 2026-09-14; the newest sample is 2026-09-11, so the 35 rows below
+-- are that day's and `age_m` runs to five figures. Nothing writes them now --
+-- shared/metrics.py samples `stream_age_h.<venue>` off the event log instead,
+-- which is a different question. Read /api/health or the Control tab for the
+-- live answer, and do not build a check on this view without a writer first.
+--
+-- It was written against check_collector (run/doctor.py) and the UI's Streams
+-- card, which judged the collector as ONE thing: "X/Y sockets carrying",
+-- "parlayapi: live". Both shared the blind spot the venue check was already
+-- retired for -- one busy sport hides every silent one behind an aggregate.
+-- check_collector itself was removed 2026-09-14 with run.stream. The question
+-- this asks per socket is still the right one: rows, closes, refused, resyncs,
+-- and the two numbers that say whether the slot is EARNING its place
+-- (player_rows, onboard) rather than just busy.
 --
 -- Each sport's OWN latest ts, not one shared ts for all: a sport the
 -- collector dropped or benched stops getting new rows, and `age_m` on a
@@ -341,10 +372,15 @@ __MARKET_STAT_SEED__
 
 -- The board against real book prices, LIVE -- not PrizePicks' own re-quote
 -- (that comparison, against a DFS flat-payout feed with no odds to devig, is
--- run.query --events' v_board_vs_stream). `quotes` is populated continuously
--- by run.stream (shared.quotestore, real books only) and on-demand by
--- pickem_ui.py's live-pricing sessions; both write the same table so this
--- view sees whichever kept a player's price current.
+-- run.query --events' v_board_vs_stream). RETURNS NO BOOK COLUMNS TODAY:
+-- `quotes` had two writers, run.stream (shared.quotestore, real books only)
+-- and pickem_ui.py's live-pricing sessions, and both retired within a day of
+-- each other -- run.stream 2026-09-14, pickem_ui 2026-09-16. The table was
+-- emptied 2026-09-19 (docs/SCHEMA.md records where the pre-purge copy went),
+-- so the LEFT JOIN below still yields a row per board line with every `q.`
+-- column NULL. `v_edge`, off the event archive BoardLive.Archive writes, is
+-- what this was reaching for; run/line_history.py explains why that is a
+-- module rather than a view.
 --
 -- Only board.stat needs translating (stat_map, seeded above from
 -- batch_pickem.league_markets.LEAGUES): shared.quotestore rows already carry
@@ -368,6 +404,111 @@ FROM board b
 JOIN stat_map sm ON sm.league = b.league AND sm.pp_stat = lower(trim(b.stat))
 LEFT JOIN quotes q ON q.player_key = b.player_key AND q.market = sm.canonical
 WHERE b.player_key IS NOT NULL;
+
+-- EVERY LINE, THE PRICE IT WAS JUDGED AT, AND WHAT HAPPENED. Start here for
+-- "how do lines move toward game time, and should I trust the gap".
+--
+-- This is what v_board_vs_books above was reaching for and could not be: that
+-- view joins `board` (current state, pruned every 36h) to `quotes` (whose
+-- writer retired 2026-09-14, leaving it empty), so it describes a moment,
+-- from a dead feed. This reads `line_moves`, which is append-only history
+-- written by the Elixir matcher at the instant each quote was true.
+--
+-- LEFT JOIN, not INNER: an ungraded row still carries the movement, which is
+-- most of the value and all of today's. An INNER join would empty this view
+-- every evening and refill it the next morning, which reads as data loss.
+-- A NULL `result` is a real answer -- not graded yet, or not MLB.
+DROP VIEW IF EXISTS v_edge;
+CREATE VIEW v_edge AS
+SELECT m.move_id,
+       m.projection_id AS id,
+       -- THE SERIES KEY, exposed so every window function here and every
+       -- query outside partitions on the same thing. projection_id alone is
+       -- not safe: it is NULL before 2026-09-19, and SQLite treats NULLs as
+       -- EQUAL in PARTITION BY, so those rows collapse into one giant
+       -- partition per book -- silently merging different players.
+       COALESCE(m.projection_id,
+                m.player || '|' || COALESCE(m.market, '')
+                         || '|' || COALESCE(m.start_time, '')) AS series_id,
+       m.player, m.league, m.stat_key AS stats,
+       m.board_line, m.pp_line, m.tier, m.board_source,
+       m.market, m.book, m.book_line,
+       m.over_american, m.under_american, m.sport,
+       ROUND(m.secs_to_game / 3600.0, 3) AS time_to_game_hrs,
+       m.fair_prob, m.edge, m.pp_side,
+       g.over_hit AS result,
+       g.value    AS actual_value,
+       g.is_push,
+       m.start_time,
+       m.player_id,
+       datetime(m.first_seen, 'unixepoch') AS observed_at,
+       -- HOW LONG THIS STATE HELD. A state ends where the next one for the
+       -- same series begins; NULL means it is still the current state (or the
+       -- last we ever saw). This is why the table needs no UPDATE on every
+       -- observation -- see shared/movestore.py.
+       --
+       -- COALESCE, NOT projection_id ALONE. SQLite treats NULLs as EQUAL for
+       -- PARTITION BY, so every pre-2026-09-19 row (no projection_id) fell
+       -- into ONE partition per book and LEAD() reached across unrelated
+       -- players -- reporting an 8-hour hold as 0.0 minutes. The fallback is
+       -- the same series key run/backfill_moves.py deduplicates on, so the
+       -- view and the writer agree on what a series is.
+       ROUND((LEAD(m.first_seen) OVER (
+                  PARTITION BY COALESCE(m.projection_id,
+                                        m.player || '|' || COALESCE(m.market, '')
+                                                 || '|' || COALESCE(m.start_time, '')),
+                               m.book
+                  ORDER BY m.first_seen) - m.first_seen) / 60.0, 1)
+           AS held_minutes
+FROM line_moves m
+LEFT JOIN graded_legs g ON g.projection_id = m.projection_id;
+
+-- ONE ROW PER BET, for "how did these do". v_edge is one row per CHANGE, so
+-- averaging over it weights a projection by how often its line moved -- a
+-- line that churned all day counts more than one that never budged.
+--
+-- The last state BEFORE the game, not the last state overall: ordering by
+-- time alone picks an in-game quote, which prices a different thing than the
+-- bet that was actually available.
+DROP VIEW IF EXISTS v_edge_latest;
+CREATE VIEW v_edge_latest AS
+SELECT * FROM (
+    SELECT v.*,
+           ROW_NUMBER() OVER (
+               PARTITION BY v.series_id, v.book
+               ORDER BY CASE WHEN v.time_to_game_hrs >= 0
+                             THEN v.time_to_game_hrs ELSE 1e9 END ASC
+           ) AS rn
+    FROM v_edge v
+) WHERE rn = 1;
+
+-- Every PrizePicks line MOVE, with the ones that undo each other flagged.
+-- Measured 2026-10-15 over the first 17h of pp_line_history: 1,483 standard
+-- moves, and 450 of 646 consecutive move pairs on one projection went straight
+-- back to the line before -- Jayden Daniels' pass completions alternated
+-- 19.5 / 19.0 thirteen times in six hours, 20-40 minutes apart, and none of
+-- them a stale row replayed (the poller drops those by `last_update`).
+-- Whatever the cause, an A -> B -> A pair is not two pieces of evidence
+-- about where PrizePicks is going. `flip` = 1 on a move that returns to the
+-- line before the previous move, or that the next move returns from; a
+-- question about line movement should read `flip = 0`.
+DROP VIEW IF EXISTS v_pp_line_moves;
+CREATE VIEW v_pp_line_moves AS
+SELECT hist_id, projection_id, source, league, player, stat_key, tier,
+       prev_line, line, line - prev_line AS step, start_time, observed_ts,
+       (CAST(strftime('%s', start_time) AS REAL) - observed_ts) / 3600.0
+           AS hours_to_start,
+       book_line, book_p_over,
+       CASE WHEN abs(line - _before) < 1e-6 OR abs(_next - prev_line) < 1e-6
+            THEN 1 ELSE 0 END AS flip
+FROM (
+    SELECT h.*,
+           LAG(h.prev_line) OVER w AS _before,
+           LEAD(h.line) OVER w AS _next
+    FROM pp_line_history h
+    WHERE h.event = 'move'
+    WINDOW w AS (PARTITION BY h.projection_id ORDER BY h.observed_ts, h.hist_id)
+);
 """
 
 def _sql_str(s: str) -> str:
@@ -411,6 +552,11 @@ _VIEWS = _VIEWS.replace("__MARKET_STAT_SEED__", _market_stat_seed_sql())
 # mapping. See runlog.kind_case_sql.
 _VIEWS = _VIEWS.replace("__KIND_CASE__", runlog.kind_case_sql("job"))
 
+# And the same argument for the orphan threshold: a 'running' row younger than
+# runlog.ORPHAN_MIN_AGE_S is a job that is still working, and v_job_health must
+# agree with runlog.orphans() about where that line is.
+_VIEWS = _VIEWS.replace("__ORPHAN__", runlog.orphan_clause_sql("started_ts"))
+
 # Same argument for the outcome-source ranking: outcomestore.SOURCE_RANK
 # decides which feed `value_for()` believes, and the view has to believe the
 # same one or Datasette and Python disagree about what happened in a game.
@@ -428,7 +574,8 @@ VIEWS = {
     "v_board_open": "board rows whose games have not started yet",
     "v_coverage_by_date": "legs, games and over-rate per slate date",
     "v_runs": "every job execution: duration, status, metrics",
-    "v_job_health": "per job over 14d: runs, failures, orphans, timing",
+    "v_job_health": "per job over 14d: runs, failures, orphans "
+                     "(running > 3h, not running now), timing",
     "v_tier_sides": "hit rate by tier AND takeable side -- demons are two populations",
     "v_stat_edge": "is any stat NOT a coin flip? z counts GAMES, not legs",
     "v_calibration": "book probability vs what happened -- READ THE games COLUMN",
@@ -437,4 +584,6 @@ VIEWS = {
                        "closes, refused, resyncs, useful%",
     "v_board_vs_books": "board lines beside REAL book quotes, live -- one row "
                         "per (board line x book); NULL book = no live coverage yet",
+    "v_pp_line_moves": "PrizePicks line moves; flip=1 marks an A->B->A pair "
+                       "(most of them) -- analyse flip=0",
 }

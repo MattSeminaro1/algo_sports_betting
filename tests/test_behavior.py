@@ -8,7 +8,8 @@ reads as a behaviour change at exactly the point the data ends.
 
 import pytest
 
-from shared import behavior, db
+from research import behavior
+from shared import db
 
 
 def entry(eid, ts, bet=1000, won=0, result="lost"):

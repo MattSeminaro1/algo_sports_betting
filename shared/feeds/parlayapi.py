@@ -30,7 +30,9 @@ Self-test (live, ~6 credits):
 
 from __future__ import annotations
 
+import http.client
 import json
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -131,6 +133,14 @@ PARLAY_TO_ODDS_MARKET: dict[str, str] = {
     "player_goals": "player_goals",
     "player_blocked_shots": "player_blocked_shots",
     "player_total_saves": "player_total_saves",
+    # NHL's saves market is spelled player_saves by every book that quotes it
+    # (2026-10-15: bovada, fliff, novig, pinnacle, sleeper, underdog), and the
+    # canonical player_total_saves is quoted by none -- so "goalie saves" read
+    # MAPPED in coverage and priced nothing (133 board rows). Written now
+    # because the market is back: on 2026-09-30 it had vanished, and the alias
+    # was deferred to "a morning the market is there". Soccer's "goalie saves"
+    # is unmapped in league_markets, so its player_saves rows stay unused.
+    "player_saves": "player_total_saves",
     "player_shots": "player_shots",
     "player_shots_on_target": "player_shots_on_target",
 }
@@ -198,18 +208,91 @@ class ParlayClient:
         self.base = base
         self.quota = Quota()
 
+    # RETRY THE ERRORS THAT ASK TO BE RETRIED.
+    #
+    # On 2026-09-23 the 17:00 batch lost its ENTIRE MLB slate -- 7,525 board
+    # rows, plus NBA and NHL -- to this:
+    #
+    #   bet365: ParlayAPI /sports/baseball_mlb/props -> HTTP 503:
+    #     {"error":"props_temporarily_busy",
+    #      "detail":"The props board is being rebuilt under load.
+    #                Retry in a couple of seconds."}
+    #   MLB: no props from bet365, skipping (3 credits spent, 6 saved)
+    #
+    # run_all_parlay probes one book before committing to a league, so a
+    # single transient failure at one instant discards the whole sport for the
+    # day. The response literally says to retry; nothing did. Every non-MLB
+    # leg in that night's push came from the app rather than the batch, and it
+    # read as a disagreement between two systems rather than one going blind.
+    #
+    # Retried HERE, in the client, so /events, /scores and /odds get it too
+    # rather than only the one call that happened to hurt.
+    _RETRY_STATUS = frozenset({429, 500, 502, 503, 504})
+    _RETRY_ATTEMPTS = 4
+    _RETRY_BACKOFF_S = 2.0
+
     def _get(self, path: str, **params: Any) -> tuple[Any, dict[str, str]]:
         params["apiKey"] = self.api_key
         url = f"{self.base}{path}?{urllib.parse.urlencode(params)}"
         req = urllib.request.Request(url, headers={"User-Agent": "algo-scanner/1.0"})
-        try:
-            with urllib.request.urlopen(req, timeout=90) as r:
-                body, headers = r.read(), dict(r.headers)
-        except urllib.error.HTTPError as e:
-            raise RuntimeError(f"ParlayAPI {path} -> HTTP {e.code}: "
-                               f"{e.read()[:200].decode('utf-8', 'replace')}") from e
-        except urllib.error.URLError as e:
-            raise RuntimeError(f"ParlayAPI {path} unreachable: {e.reason}") from e
+
+        last = None
+        for attempt in range(self._RETRY_ATTEMPTS):
+            try:
+                with urllib.request.urlopen(req, timeout=90) as r:
+                    body, headers = r.read(), dict(r.headers)
+                break
+            except urllib.error.HTTPError as e:
+                detail = e.read()[:200].decode("utf-8", "replace")
+                last = RuntimeError(f"ParlayAPI {path} -> HTTP {e.code}: {detail}")
+                # 4xx is a refusal, not a hiccup: a bad key or an unknown sport
+                # will answer the same way however many times it is asked.
+                if e.code not in self._RETRY_STATUS:
+                    raise last from e
+            except TimeoutError as e:
+                # A READ TIMEOUT IS NOT A URLError, AND IT COST THE WHOLE BATCH.
+                #
+                # 2026-10-02 17:00: the board scraped fine and MLB matched 1,875
+                # props, then the next league's /props read timed out at 90s and
+                # the run died at 17:05:46 with no report, no push and no
+                # matched_latest.jsonl. WNBA, NFL, NBA, NHL and CFB were all
+                # still to come -- NFL's 7,829 and CFB's 8,165 board rows among
+                # them -- so one slow response lost the evening slate.
+                #
+                # urllib lets the bare socket timeout through. It is an OSError,
+                # and so is URLError, but TimeoutError is NOT a subclass of
+                # URLError, so the clause below never saw it: zero of the four
+                # retries ran for the single most obviously transient failure
+                # there is. The 2026-09-23 retry above was written for exactly
+                # this class of problem and missed this member of it.
+                #
+                # Raised as RuntimeError like the others on purpose -- that is
+                # what match.run_all_parlay's per-book `except RuntimeError`
+                # catches, so a league that stays slow is now demoted to "this
+                # league is missing from today's match" instead of killing the
+                # process before any report is written.
+                last = RuntimeError(f"ParlayAPI {path} timed out: {e}")
+            except (http.client.HTTPException, ConnectionError) as e:
+                # THE SAME HOLE, ONE CLASS OVER. urlopen wraps errors while
+                # connecting in URLError, but r.read() raises whatever the
+                # socket does mid-body. 2026-10-21 13:34 poll_board died on a
+                # bare `http.client.IncompleteRead(0 bytes read)`: the server
+                # closed the connection after the headers, no attempt was
+                # retried, and the run log blamed our code. HTTPException
+                # (IncompleteRead, RemoteDisconnected) is not an OSError at all;
+                # a reset mid-read is a ConnectionError, not a URLError.
+                last = RuntimeError(f"ParlayAPI {path} connection dropped: {e!r}")
+            except urllib.error.URLError as e:
+                last = RuntimeError(f"ParlayAPI {path} unreachable: {e.reason}")
+
+            if attempt == self._RETRY_ATTEMPTS - 1:
+                raise last
+            # Linear, not exponential: the server says "a couple of seconds",
+            # and a props board being rebuilt is measured in seconds rather
+            # than minutes. Four tries spans ~12s, well inside the batch's
+            # tolerance and far short of a stall.
+            time.sleep(self._RETRY_BACKOFF_S * (attempt + 1))
+
         rem = headers.get("x-requests-remaining")
         if rem and rem.isdigit():
             self.quota.remaining = int(rem)
@@ -220,19 +303,90 @@ class ParlayClient:
         data, _ = self._get(f"/sports/{sport_key}/events")
         return data if isinstance(data, list) else []
 
-    def props(self, sport_key: str, bookmaker: str) -> list[dict]:
-        """Every prop row for ONE book. 3 credits.
+    def scores(self, sport_key: str) -> list[dict]:
+        """Recent and in-progress events with TEAM scores. Costs 0 credits.
+
+        Carries `completed`, which `/events` does not -- that flag is the only
+        thing here that can mark a game final.
+
+        THESE ARE TEAM SCORES, NOT BOX SCORES. There are no player stats in
+        this payload, so it cannot settle a player prop: `outcomes` still needs
+        a per-league box-score feed. It is a schedule source, not a grading
+        one. See run/sync_games.py.
+        """
+        data, _ = self._get(f"/sports/{sport_key}/scores")
+        return data if isinstance(data, list) else []
+
+    def prop_markets(self, sport_key: str) -> list[dict]:
+        """Every prop market key this sport offers, with its books. 0 credits.
+
+        The authority on the feed's OWN market spellings, which is what
+        /props' `markets` parameter matches against. run/coverage_audit.py has
+        read this endpoint since it was written; props() needs it too, so it
+        lives on the client rather than being opened a second time.
+        """
+        data, _ = self._get(f"/sports/{sport_key}/props/markets")
+        rows = data if isinstance(data, list) else (data.get("data") or [])
+        return [r for r in rows if isinstance(r, dict)]
+
+    def props(self, sport_key: str, bookmaker: str,
+              markets: list[str] | None = None) -> list[dict]:
+        """Every prop row for ONE book. 3 credits per call, whatever the params.
 
         Always single-book: an unfiltered board is sampled under the per-source
         cap, and a sampled board silently understates a book's coverage.
+
+        PASS `markets`, AND PASS FEED KEYS. An unnarrowed call is capped at
+        5,000 rows and the cap does not spend itself on what you need. Measured
+        on draftkings/americanfootball_nfl, 2026-10-04:
+
+            unnarrowed:  5,000 rows, truncated, spread over 133 market keys;
+                         of the 12 markets NFL actually maps, 4 were present
+            narrowed:      905 rows, NOT truncated, all 12 honoured, same
+                         3 credits -- and the rows for the markets we do map
+                         roughly doubled (receptions 109 -> 202, sacks 11 -> 45)
+
+        So the truncation was not merely "incomplete coverage": the budget was
+        being spent on 121 market keys this system does not price, and the four
+        highest-volume NFL props were being cut entirely.
+
+        The keys must be the FEED's OWN SPELLINGS, not the canonical names in
+        batch_pickem/league_markets.py. The feed quotes player_receiving_yards,
+        player_rushing_yards, player_passing_yards and player_passing_touchdowns;
+        the maps hold player_reception_yds, player_rush_yds, player_pass_yds and
+        player_pass_tds, and normalize_market/2 translates at index time. Asking
+        for the canonical names returns a clean, untruncated, confident response
+        with those four markets MISSING -- strictly worse than the truncation,
+        because nothing warns. batch_pickem.match.feed_markets_for/3 derives the
+        right list from the free /props/markets listing; do not hand-roll it.
+
+        A narrowed call that STILL truncates is split in half and retried, which
+        costs 3 more credits per split and is rare: 12 markets came back at 905
+        rows, a fifth of the cap. Bounded by the list halving to one key, and a
+        single market that truncates on its own is reported rather than hidden.
         """
-        data, headers = self._get(f"/sports/{sport_key}/props",
-                                  bookmakers=bookmaker)
+        params: dict[str, Any] = {"bookmakers": bookmaker}
+        if markets:
+            params["markets"] = ",".join(markets)
+
+        data, headers = self._get(f"/sports/{sport_key}/props", **params)
         rows = data if isinstance(data, list) else []
-        if str(headers.get("x-result-truncated", "")).lower() == "true":
-            print(f"  WARNING: {bookmaker} {sport_key} response TRUNCATED at "
-                  f"{headers.get('x-result-row-count')} rows -- coverage is "
-                  f"incomplete. Narrow by markets= to recover the rest.")
+
+        if str(headers.get("x-result-truncated", "")).lower() != "true":
+            return rows
+
+        # Still truncated. Halve the market list and ask again -- the only
+        # remedy the API offers, and the warning below used to be the whole
+        # response to this condition.
+        if markets and len(markets) > 1:
+            half = len(markets) // 2
+            return (self.props(sport_key, bookmaker, markets[:half])
+                    + self.props(sport_key, bookmaker, markets[half:]))
+
+        scope = f"{len(markets)} market(s)" if markets else "ALL markets"
+        print(f"  WARNING: {bookmaker} {sport_key} response TRUNCATED at "
+              f"{headers.get('x-result-row-count')} rows ({scope}) -- coverage "
+              f"is incomplete and cannot be narrowed further.")
         return rows
 
     def game_lines(self, sport_key: str, markets: str = "h2h",
@@ -276,7 +430,7 @@ class ParlayClient:
 def h2h_quotes(event: dict) -> tuple[str, str, dict[str, tuple[float, float]]]:
     """One /odds event -> (team_a, team_b, {book: (dec_a, dec_b)}).
 
-    Shaped for shared.fairvalue.consensus(). Books quoting only one side are
+    Shaped for research.fairvalue.consensus(). Books quoting only one side are
     dropped: a one-sided price cannot be devigged, only guessed at, and a guess
     in a consensus is worse than an absence.
     """
@@ -328,10 +482,21 @@ def normalize_market(market_key: str, line: float | None) -> str | None:
     return None
 
 
+# DFS pick'em apps, by name -- the backstop for the flag below. REST rows carry
+# `is_dfs_flat_payout` (true on every underdog and sleeper row, checked
+# 2026-10-15); the WEBSOCKET rows carry no such field, which is how
+# BoardLive's consensus came to include them (13-58% of line_moves per day).
+# BoardLive.ParlayProtocol holds the same list; keep the two equal.
+DFS_BOOKS = frozenset({"prizepicks", "underdog", "sleeper", "pick6", "betr",
+                       "dabble"})
+
+
 def _usable(row: dict) -> bool:
     """Rows that can contribute a fair probability to the consensus."""
     if row.get("is_dfs_flat_payout"):
         return False  # PrizePicks/Underdog/Sleeper: circular, not a reference
+    if str(row.get("bookmaker") or "").lower() in DFS_BOOKS:
+        return False  # same, when a row arrives without the flag
     player = row.get("player") or ""
     if not player or any(m in player for m in _JUNK_NAME_MARKERS):
         return False
@@ -376,6 +541,7 @@ def index_props(rows: list[dict], skip_started: bool = True) -> dict[tuple[str, 
                 point=line,
                 over_american=r.get("over_price"),
                 under_american=r.get("under_price"),
+                age_s=r.get("age_seconds"),
             )
         )
     if dropped_started:

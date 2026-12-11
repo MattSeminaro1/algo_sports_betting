@@ -13,27 +13,72 @@ That is what this pipeline is.
 
 ---
 
-## The five jobs, in order
+## The measurement jobs, in order
 
 ```
-10:00  sync_games       MLB schedule  ->  games + teams
-17:00  daily (scan)     scrape board  ->  board rows + matched_latest.jsonl
+10:00  sync_games       MLB StatsAPI + ParlayAPI + ESPN  ->  games + teams
+ /10m  poll_board       ParlayAPI prizepicks  ->  board rows (source parlayapi)
+                        + pp_line_history, match -> matched_latest.jsonl
+                        (with fallback books for NHL/WNBA),
+                        snapshot -> closing_lines (so the LAST pre-game poll
+                        is the closing line)
+17:00  daily (scan)     board (parlayapi while board_source says so, else the
+                        scrape) -> board rows + matched_latest.jsonl
 17:10  snapshot_lines   matched       ->  closing_lines   (MUST be pre-game)
-10:20  settle_outcomes  box scores    ->  outcomes        (next morning)
+10:20  settle_outcomes  MLB box scores       ->  outcomes  (next morning)
+10:35  settle_espn      ESPN box scores      ->  outcomes  (the other leagues)
+10:50  backfill         data/raw + both of the above  ->  graded_legs
  --    measure          all of it     ->  hit rates, calibration, EV
 ```
+
+`backfill` is not optional and not a recovery tool. `materialize_graded` joins
+`outcomes` to the LIVE `board` table, and every scrape prunes the board past
+~36h, so by the time settlement runs the next morning the rows the join needs
+are already gone. Measured 2026-09-26, the 09-23 slate held 1,170 graded legs
+before this job and 9,155 after. `install_tasks.ps1` carries the full table.
+
+**Backfill cannot rebuild a poller row**, because it replays only scraped
+`pp_board_*` snapshots. So since 2026-10-15 `boardstore.prune()` spares a
+`parlayapi` row that is `removed`, linked to a game and not yet in
+`graded_legs` for up to 7 days (`UNGRADED_KEEP_S`): a missed settlement
+morning -- the 2026-10-14 reboot skipped every daily task -- delays its grade
+instead of losing it.
+
+**Settlement can re-point a board row's game.** College identity leaves one
+kickoff with several `games` rows, and ESPN's box score lands on only one, so
+`materialize_graded` first runs `outcomestore.relink_by_player()`: a row whose
+game holds no result for its player moves to the single same-league game
+within 30 minutes of its start that does.
+
+The full registered set is twenty-four jobs, not seven -- `run/doctor.py`'s
+`EXPECTED_TASKS` is the list, and `tests/test_doctor.py` holds it equal to
+`install_tasks.ps1`'s `$Jobs`. The seven above are the ones whose ORDER is
+load-bearing.
+
+**`daily` is the exception, and it is scheduled.** The 17:00 scan runs as the
+task **"PrizePicks Daily 5PM CT"** (daily at 17:00 since 2026-09-09), which was
+registered outside `install_tasks.ps1` and is therefore absent from
+`EXPECTED_TASKS` — so neither `run/doctor.py`'s task check nor the installer
+mentions the one job every other job here depends on. It is NOT run by hand;
+comments in `install_tasks.ps1` said so until 2026-10-03 and that word is why
+nobody expected a 17:00 failure to be noticed. `run.watchdog`'s
+`check_task_ran` does watch it — by name, `watchdog.TASK_NAME`, and that one
+task only, which is how the 10-02 exit code surfaced at all — and since
+2026-10-03 the scan also opens its own `runs` row, so `v_job_health` answers
+the same question from the inside.
 
 **The ordering is not stylistic. Each step depends on the one above it:**
 
 | step | depends on | what happens if it runs early |
 |---|---|---|
-| `sync_games` | nothing | — |
+| `sync_games` | nothing | — (its three sources are independent: since 2026-11-01 one failing — MLB StatsAPI DNS on 10-30/10-31 — no longer skips the others; the run still records `failed`) |
 | board scrape | `sync_games` | rows store with `game_id` NULL and grade to nothing until a later scrape links them (self-healing, but a wasted day) |
-| `snapshot_lines` | the scan, **and the games not having started** | stores **nothing**, silently, forever — see below |
-| `settle_outcomes` | `sync_games` | box scores have no game to attach to |
+| `snapshot_lines` | the scan **having refreshed `matched_latest.jsonl`**, and the games not having started | stores **nothing**, silently, forever — see below |
+| `settle_outcomes` / `settle_espn` | `sync_games` | box scores have no game to attach to |
+| `backfill` | both settle jobs | replays boards with no outcomes to grade them against |
 | `measure` | all of the above | reports an empty archive |
 
-### Why games come from the schedule and nothing else
+### Why games come from a schedule and never from a board row
 
 A board row names the player's team and, in `description`, the **opponent**. It
 says nothing about venue — `TB` against `NYM` reads identically whoever is
@@ -42,9 +87,17 @@ become duplicates the moment the real schedule arrives with home and away the
 other way round: two ids for one game, both plausible, every join silently
 splitting between them.
 
-So `sync_games` is the only thing allowed to **create** a game, because MLB's
-schedule is the only source that knows which team is home. Everything else
-links (`identity.link_game`).
+So `sync_games` is the only thing allowed to **create** a game, because it is
+the only path that reads a source stating home and away outright. Three do:
+MLB's StatsAPI (and nothing else may create an MLB game, because MLB
+`outcomes` resolve to its gamePks), ParlayAPI's `/events` for upcoming
+fixtures in every other league, and ESPN for games already played -- ESPN
+states `homeAway` per competitor, which is what qualifies it to create rather
+than merely link. Everything else links (`identity.link_game`), which returns
+`None` instead of creating when it cannot tell two candidates apart. ParlayAPI's
+`/events` also lists NBA events that are not games (see SCHEMA.md); they make
+`games` rows too, and the team-and-date lookup `snapshot_lines` uses prefers
+the one row another source or a board row corroborates.
 
 ### Why `snapshot_lines` must run before first pitch
 
@@ -58,6 +111,28 @@ The failure mode is silent and total: a job that drifts past the games stores
 `matched_latest.jsonl` is overwritten by the next run and the pre-game
 consensus is gone. `run.watchdog`'s `check_closing_lines` exists solely to
 catch this.
+
+### And why running on time is not enough either
+
+`snapshot_lines` reads a file; it does not scrape. If the 17:00 `daily` scan
+dies before writing `matched_latest.jsonl`, the 17:10 run is perfectly punctual
+and still collects nothing — it re-reads **yesterday's** slate, re-upserts rows
+already stored, and `frozen` is 0 because yesterday's quotes genuinely were
+taken before yesterday's first pitch. That is 2026-10-02: the scan died at
+17:05:46, the snapshot recorded `{"slate": "2026-10-01", "frozen": 0}` with
+status `ok`, and 1,095 legs over 7 games were never collected.
+
+Two things close that gap, both from 2026-10-03:
+
+- `daily` **has a `runs` row now**. It was the only job in the ordered list
+  above with no `runlog.track()` call anywhere in `batch_pickem/`, so a crash
+  in the job everything else depends on could not be counted as a failure by
+  anything. `matched_age_h` on that row is the age of `matched_latest.jsonl`
+  when the scan ended — ~0 healthy, ~24 on 10-02.
+- `snapshot_lines` records a **failed** run when its input slate is not today.
+  An explicit `--file` or `--date` is exempt: a backfill over an old slate is
+  the point of those flags, and that is also how a missed day is recovered
+  while the file is still on disk.
 
 ---
 
@@ -164,6 +239,15 @@ matters:
   is undefined for one source.
 - **lines the book did not price** (`line_match = 0`) — a devig is a probability
   *at its own line*. Against a different rung it is not a probability at all.
+  Since 2026-10-14 `batch_pickem/line_shift.py` *estimates* one at the
+  PrizePicks line (bracket between two book points, else a normal shift for
+  yardage and points, a negative binomial for counts) into `shift_prob_over`, and `snapshot_lines` freezes it into
+  `closing_lines` so it can be graded. Those legs are still excluded from
+  plays: the backtest is close to calibrated since 2026-10-15 but mostly on
+  goblin/demon rungs, and they enter
+  only if a person sets `line_shift_legs: true` after reading
+  `python -m batch_pickem.line_shift --calibration`. Until then they appear in
+  the report's section 4 watchlist and nowhere else.
 - **one-sided quotes** — cannot be devigged.
 
 The per-leg bar is **55.03%**, not 50%: three coin flips at 6x return 0.75.
@@ -173,8 +257,12 @@ The per-leg bar is **55.03%**, not 50%: three coin flips at 6x return 0.75.
 ## Backfilling
 
 ```powershell
-python -m run.backfill            # every raw snapshot in data/raw
+python -m run.backfill                          # every MLB snapshot in data/raw
+python -m run.backfill --all-leagues --limit 6  # what 10:50 runs nightly
 ```
+
+`--league` defaults to `MLB`, so the bare command replays MLB and nothing
+else; `--all-leagues` is what the scheduled job passes.
 
 Rebuilds games, boards and outcomes from `data/raw` rather than
 `board_latest.jsonl`, because re-normalising the untouched JSON:API payloads

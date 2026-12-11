@@ -65,6 +65,24 @@ VERIFY_TABLES = ["board", "outcomes", "closing_lines", "games", "players",
                  "runs"]
 
 
+def configured_keep(default: int = 7) -> int:
+    """`backup_keep` from config.local.json.
+
+    Configurable for the same reason the destination is: the scheduled task
+    runs `-m run.backup` with no arguments, so anything baked into the
+    argument list needs an ELEVATED re-install of the task to change. Retention
+    is a thing you tune against the size of the destination -- 7 snapshots is
+    ~3.2 GB at current volumes, which is fine on a spare disk and not fine in
+    a synced cloud folder -- so it belongs next to the path it depends on.
+    """
+    try:
+        from shared.config import _load_local
+        v = _load_local().get("backup_keep")
+        return int(v) if v else default
+    except Exception:  # noqa: BLE001
+        return default
+
+
 def configured_path() -> Path | None:
     """`backup_path` from config.local.json, so the scheduled task needs no
     arguments and the destination is set once rather than baked into a task."""
@@ -252,8 +270,9 @@ def cmd_list(to: Path) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--to", type=Path, help="backup root (an external drive)")
-    ap.add_argument("--keep", type=int, default=7,
-                    help="dated snapshots to retain (default 7)")
+    ap.add_argument("--keep", type=int, default=None,
+                    help="dated snapshots to retain "
+                         "(default: backup_keep from config.local.json, else 7)")
     ap.add_argument("--verify", type=Path,
                     help="check a snapshot without making one")
     ap.add_argument("--list", type=Path, dest="list_dir")
@@ -283,7 +302,7 @@ def main() -> int:
               "currently exists in exactly one place.", file=sys.stderr)
         return 1
 
-    r = run(to, keep=a.keep)
+    r = run(to, keep=a.keep if a.keep is not None else configured_keep())
     return 0 if r["verify"]["ok"] else 1
 
 

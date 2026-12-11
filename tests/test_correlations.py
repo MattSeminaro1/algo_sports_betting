@@ -10,7 +10,7 @@ used without passing a replication test, one of these fails.
 
 import pytest
 
-from prediction import pickem_ui as ui
+from batch_pickem import recommendations as ui
 from shared import correlations as C
 from shared import boardstore, db, identity, outcomestore
 
@@ -47,9 +47,41 @@ class TestRelationship:
         assert C.relationship({"player": "A", "team": "CHC"},
                               {"player": "B", "team": "CHC"}) == "same_team"
 
-    def test_opponents(self):
+    def test_opponents_require_the_SAME_game(self):
+        """"opponent" is a same-game relationship, because that is the only
+        kind that was measured: _pairs_sql joins ON b.game_id = a.game_id.
+
+        This asserted "opponent" for any two different teams, which is how a
+        same-game lift came to be applied to legs in different games. On a
+        three-leg spread -- built by _pick_spread to be "uncorrelated by
+        construction" -- that took the joint from 0.216 to 0.267 and the
+        reported EV from +29.6% to +60.3%."""
+        assert C.relationship(
+            {"player": "A", "team": "CHC", "game_id": "g1"},
+            {"player": "B", "team": "MIA", "game_id": "g1"}) == "opponent"
+
+    def test_different_games_are_independent(self):
+        assert C.relationship(
+            {"player": "A", "team": "CHC", "game_id": "g1"},
+            {"player": "B", "team": "MIA", "game_id": "g2"}) == C.INDEPENDENT
+
+    def test_an_unknowable_game_is_independent_not_opponent(self):
+        """board.game_id is populated for MLB only -- 2,086 of 54,033 rows --
+        so for most leagues the question cannot be asked. The honest answer is
+        independence, which is also the side of the error that does not
+        inflate an entry's own EV."""
         assert C.relationship({"player": "A", "team": "CHC"},
-                              {"player": "B", "team": "MIA"}) == "opponent"
+                              {"player": "B", "team": "MIA"}) == C.INDEPENDENT
+
+    def test_an_uncorrelated_spread_gets_no_boost(self):
+        legs = [{"player": p, "player_id": p, "team": t,
+                 "stat": "Hits", "tier": "standard", "prob": 0.60}
+                for p, t in (("A", "T1"), ("B", "T2"), ("C", "T3"))]
+        j = C.joint(legs)
+
+        assert j["boost"] == 1.0
+        assert j["pairs"] == []
+        assert abs(j["joint"] - j["independent"]) < 1e-9
 
 
 class TestLift:
@@ -250,3 +282,48 @@ class TestSlipShapes:
     def test_results_are_ranked_best_first(self):
         evs = [s["ev"] for s in ui._best_slips(self._legs(), sizes=(2, 3))]
         assert evs == sorted(evs, reverse=True)
+
+
+# Moved from tests/test_api_smoke.py when the Python UI was retired.
+
+def test_a_stack_never_doubles_up_on_one_player():
+    """`stacked` must mean distinct players on one team.
+
+    The board carries several stats per hitter, so taking the first n-1 rows
+    of a team could return two legs on one player. That is a same_player pair,
+    and standard tier has no licence to price stat-pair detail -- so it is a
+    shape the engine cannot value and therefore should not offer.
+    """
+    clears = [
+        {"player": "A", "player_id": "p1", "team": "NYY", "league": "MLB",
+         "stat": "Hits", "prob": 0.55, "tier": "standard"},
+        {"player": "A", "player_id": "p1", "team": "NYY", "league": "MLB",
+         "stat": "Total Bases", "prob": 0.54, "tier": "standard"},
+        {"player": "B", "player_id": "p2", "team": "NYY", "league": "MLB",
+         "stat": "Runs", "prob": 0.53, "tier": "standard"},
+        {"player": "C", "player_id": "p3", "team": "BOS", "league": "MLB",
+         "stat": "Hits", "prob": 0.52, "tier": "standard"},
+    ]
+    legs = ui._pick_stacked(clears, 3)
+    ids = [x["player_id"] for x in legs]
+    assert len(ids) == len(set(ids)), f"same player twice: {ids}"
+    assert len(legs) == 3
+    assert {x["team"] for x in legs} == {"NYY", "BOS"}
+
+
+def test_a_team_without_enough_distinct_players_cannot_fill_a_stack():
+    """Six legs across two players is not a four-stack."""
+    clears = [
+        {"player": "A", "player_id": "p1", "team": "NYY", "league": "MLB",
+         "stat": s, "prob": 0.55, "tier": "standard"}
+        for s in ("Hits", "Total Bases", "Runs")
+    ] + [
+        {"player": "B", "player_id": "p2", "team": "NYY", "league": "MLB",
+         "stat": s, "prob": 0.54, "tier": "standard"}
+        for s in ("Hits", "Runs")
+    ] + [
+        {"player": "C", "player_id": "p3", "team": "BOS", "league": "MLB",
+         "stat": "Hits", "prob": 0.52, "tier": "standard"},
+    ]
+    assert ui._pick_stacked(clears, 4) == []      # needs 3 distinct on a team
+    assert len(ui._pick_stacked(clears, 3)) == 3  # 2 distinct + 1 elsewhere

@@ -286,7 +286,7 @@ def flex_corroboration() -> dict:
 
     Nothing live reads them today: the only path is
     PayoutTable.multipliers(n, 'flex') -> ev.best_entry_type ->
-    batch_pickem.optimize, which nothing imports. This exists so that when the
+    research.optimize, which nothing imports. This exists so that when the
     optimizer IS built, the question "on what evidence?" already has a
     function to ask rather than needing to be remembered.
 

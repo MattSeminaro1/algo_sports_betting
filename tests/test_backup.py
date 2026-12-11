@@ -246,3 +246,66 @@ class TestDoctorIntegration:
         monkeypatch.setattr(backup, "latest", lambda to=None: {
             "date": "2026-01-01", "age_h": 999.0, "db_mb": 1, "has_db": True})
         assert doctor.check_backup().status == doctor.WARN
+
+
+# ---------------------------------------------------------------- retention
+
+# THE DESTINATION WAS SET TO "" AND THE JOB FAILED DAILY FOR IT.
+#
+# `backup_path` was present in config.local.json as an empty string -- added
+# as a placeholder and never filled -- so `algo - backup` exited rc=1 every
+# night while the key looked configured to anyone reading the file. An empty
+# string must be treated as absent, not as a path.
+def test_an_empty_backup_path_reads_as_unconfigured(monkeypatch):
+    from run import backup
+
+    monkeypatch.setattr(backup, "_load_local", lambda: {"backup_path": ""},
+                        raising=False)
+    import shared.config
+    monkeypatch.setattr(shared.config, "_load_local", lambda: {"backup_path": ""})
+
+    assert backup.configured_path() is None
+
+
+def test_a_real_backup_path_is_returned(monkeypatch, tmp_path):
+    import shared.config
+    from run import backup
+
+    monkeypatch.setattr(shared.config, "_load_local",
+                        lambda: {"backup_path": str(tmp_path)})
+
+    assert backup.configured_path() == tmp_path
+
+
+# RETENTION IS CONFIGURED, NOT BAKED INTO THE TASK. The scheduled task runs
+# `-m run.backup` with no arguments, so a --keep in the argument list would
+# need an ELEVATED re-install to change. It is tuned against the size of the
+# destination -- 7 snapshots is ~3.2 GB, fine on a spare disk and not fine in
+# a synced cloud folder -- so it belongs beside the path it depends on.
+def test_keep_falls_back_when_unset(monkeypatch):
+    import shared.config
+    from run import backup
+
+    monkeypatch.setattr(shared.config, "_load_local", lambda: {})
+    assert backup.configured_keep() == 7
+    assert backup.configured_keep(default=3) == 3
+
+
+def test_keep_is_read_from_config(monkeypatch):
+    import shared.config
+    from run import backup
+
+    monkeypatch.setattr(shared.config, "_load_local", lambda: {"backup_keep": 3})
+    assert backup.configured_keep() == 3
+
+
+def test_a_zero_or_empty_keep_does_not_delete_everything(monkeypatch):
+    """0 would prune every snapshot. Treated as unset, like the path is."""
+    import shared.config
+    from run import backup
+
+    monkeypatch.setattr(shared.config, "_load_local", lambda: {"backup_keep": 0})
+    assert backup.configured_keep() == 7
+
+    monkeypatch.setattr(shared.config, "_load_local", lambda: {"backup_keep": ""})
+    assert backup.configured_keep() == 7

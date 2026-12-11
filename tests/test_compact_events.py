@@ -215,7 +215,30 @@ class TestRun:
     def test_an_empty_tree_is_a_no_op(self, tmp_path):
         r = run(root=tmp_path, verbose=False)
         assert r == {"partitions": 0, "failed": 0, "before": 0, "after": 0,
-                     "saved": 0}
+                     "saved": 0, "raw_files": 0}
+
+    # `root` MUST MEAN THE WHOLE TREE. compact_raw defaulted to the real
+    # data/raw, so run(root=tmp_path) reached out of the sandbox and
+    # compressed production snapshots -- caught by this very test failing on
+    # an unexpected key rather than by anything noticing the reach-out.
+    def test_a_tmp_root_never_touches_the_real_data_raw(self, tmp_path):
+        from run import compact_events
+
+        real = compact_events.RAW_DIR
+        before = sorted(p.name for p in real.glob("pp_board_*")) if real.exists() else []
+
+        (tmp_path / "raw").mkdir(parents=True)
+        (tmp_path / "raw" / "pp_board_20200101_000000.json").write_text("{}")
+        # Old enough to be eligible, so a leak would actually compress it.
+        import os, time
+        old = time.time() - 30 * 86400
+        os.utime(tmp_path / "raw" / "pp_board_20200101_000000.json", (old, old))
+
+        r = run(root=tmp_path, verbose=False)
+
+        assert r["raw_files"] == 1, "the sandboxed snapshot was not seen"
+        after = sorted(p.name for p in real.glob("pp_board_*")) if real.exists() else []
+        assert after == before, "run() reached into the real data/raw"
 
     def test_real_data_compresses_by_about_ten_times(self, tmp_path):
         """Pins the ratio the hardware sizing was based on.

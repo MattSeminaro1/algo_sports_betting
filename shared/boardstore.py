@@ -39,7 +39,7 @@ import sqlite3
 import time
 from pathlib import Path
 
-from shared import db
+from shared import db, leagues
 from shared.names import name_key
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -158,6 +158,23 @@ def _resolve_all(rows: list[dict]) -> dict:
         pp_game, opponent = r.get("game_id"), r.get("description")
         team = r.get("player_team") or r.get("team")
         start = r.get("start_time")
+        league = r.get("league")
+
+        # A SEASON TOTAL BELONGS TO NO GAME. NFLSZN and NBASZN survive
+        # base_league() as NFL and NBA, so without this they would link to
+        # whichever fixture happened to start at the right moment and carry a
+        # season-long number into one game's worth of analysis.
+        if leagues.is_season_league(league):
+            out[pid] = (players.get(pid), None)
+            continue
+
+        # The opponent string often carries the MARKET as well ("ATL 1st
+        # Half", "Team Liquid MAPS 1-2"), which matches no team. Applied to
+        # every league, not just the period ones: esports carry map suffixes
+        # while sitting under plain league names like CS2 and VAL, and only a
+        # recognised trailing phrase is removed -- see leagues.base_opponent.
+        opponent = leagues.base_opponent(opponent)
+
         if opponent and team and start:
             # PrizePicks puts a game_id on every projection, but boards scraped
             # before parse.py kept it have none, and not every league carries
@@ -166,8 +183,18 @@ def _resolve_all(rows: list[dict]) -> dict:
             # row and a Marlins row alias to the same game rather than two.
             key = str(pp_game) if pp_game else "{}/{}:{}".format(
                 *sorted((str(team), str(opponent))), start)
+            # THE BASE LEAGUE, because a period line is the SAME GAME.
+            #
+            # NFL1H, NFL1Q, WNBA1H and MLBLIVE are different MARKETS on a game
+            # the schedule lists under NFL, WNBA and MLB -- run/sync_games.py
+            # creates no game under a period name, so linking with the raw
+            # league searched for games that cannot exist and every one of
+            # those rows stayed unlinked. shared/leagues.py already drew this
+            # distinction for streaming; the games dimension needs the same
+            # one.
             game_id = identity.link_game(
-                "prizepicks", key, r.get("league"), start, team, opponent)
+                "prizepicks", key, leagues.base_league(league),
+                start, team, opponent)
         out[pid] = (players.get(pid), game_id)
     return out
 
@@ -385,13 +412,32 @@ def prune(max_age_s: float = 36 * 3600) -> int:
     Projections disappear from the board when a game finishes, and without this
     the table would accumulate every projection ever seen. 36h keeps a full
     slate plus the next day's early postings.
+
+    EXCEPT A POLLER ROW NOT YET GRADED, kept up to UNGRADED_KEEP_S. A
+    scraped row deleted early comes back from `run.backfill`, which replays
+    data/raw; a 'parlayapi' row has nothing to replay it from. Such a row
+    stops being refreshed at kickoff, and settlement runs the next morning --
+    so on 2026-10-14, when a reboot skipped every daily task, one more missed
+    morning would have pruned a slate before it was graded. Spared only once
+    status is 'removed', which no live reader shows (BoardLive.Board and
+    parlay_board.live_rows both skip it), and only while linked to a game.
     """
+    now = time.time()
     con = _connect()
+    graded = con.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                         "AND name = 'graded_legs'").fetchone()
+    spare = ("" if not graded else
+             " AND NOT (source = 'parlayapi' AND status = 'removed' "
+             "AND game_id IS NOT NULL AND updated >= ? AND projection_id "
+             "NOT IN (SELECT projection_id FROM graded_legs))")
+    args = (now - max_age_s,) + ((now - UNGRADED_KEEP_S,) if graded else ())
     with _write_lock:
-        cur = con.execute("DELETE FROM board WHERE updated < ?",
-                          (time.time() - max_age_s,))
+        cur = con.execute("DELETE FROM board WHERE updated < ?" + spare, args)
         con.commit()
     return cur.rowcount
+
+
+UNGRADED_KEEP_S = 7 * 86400
 
 
 if __name__ == "__main__":

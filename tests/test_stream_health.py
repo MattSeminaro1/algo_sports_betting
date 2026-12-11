@@ -2,7 +2,8 @@
 
 Three things were being called "the stream" and they are not the same:
 
-  pickem_bridge   captures PrizePicks traffic into accountstore
+  BoardLive.Relay captures PrizePicks traffic into accountstore (Elixir,
+                  phx/board_live -- was pickem_bridge until 2026-09-15)
   the event log   kalshi_weather / nws / parlayapi, hive-partitioned JSONL
   `quotes`        written by an ON-DEMAND odds fetch in the UI -- not a
                   stream at all
@@ -423,27 +424,41 @@ def test_the_newest_partition_is_chosen_by_DATE_not_mtime(tmp_path):
 
 # ------------------------------------------------- cadence, not one threshold
 
-def test_a_poll_is_not_judged_as_a_stream(events, tmp_path):
-    """nws writes one ~2s pass every 30 minutes, measured over 343 passes.
+@pytest.fixture()
+def poll_feed(monkeypatch):
+    """A DECLARED 30-minute poll venue.
+
+    These tests used the real nws venue until 2026-09-16, when the weather
+    logger that wrote it was removed. Same approach as `dormant` below: pin
+    the behaviour against a venue declared here, not a real feed.
+    """
+    monkeypatch.setitem(eventlog.VENUE_CADENCE, "poll_feed",
+                        {"driver": "poll", "every_s": 1800.0,
+                         "supervised": True})
+    return "poll_feed"
+
+
+def test_a_poll_is_not_judged_as_a_stream(events, tmp_path, poll_feed):
+    """A poll writes one short pass every 30 minutes.
 
     Twenty-five minutes of silence is that venue working exactly as designed.
     Under a stream's expectation it reads as dead.
     """
-    events("nws", event_age_h=25 / 60, mtime_age_h=25 / 60)
+    events(poll_feed, event_age_h=25 / 60, mtime_age_h=25 / 60)
     v = eventlog.venue_freshness(tmp_path)[0]
     assert v["driver"] == "poll"
     assert v["expected_every_s"] == 1800.0
     assert v["late"] is False
 
 
-def test_a_poll_that_missed_two_intervals_is_late(events, tmp_path):
-    events("nws", event_age_h=1.2, mtime_age_h=1.2)
+def test_a_poll_that_missed_two_intervals_is_late(events, tmp_path, poll_feed):
+    events(poll_feed, event_age_h=1.2, mtime_age_h=1.2)
     assert eventlog.venue_freshness(tmp_path)[0]["late"] is True
 
 
-def test_one_missed_pass_is_not_late(events, tmp_path):
+def test_one_missed_pass_is_not_late(events, tmp_path, poll_feed):
     """The scheduler retries on its own; alerting on a single miss is noise."""
-    events("nws", event_age_h=0.7, mtime_age_h=0.7)
+    events(poll_feed, event_age_h=0.7, mtime_age_h=0.7)
     assert eventlog.venue_freshness(tmp_path)[0]["late"] is False
 
 
@@ -464,21 +479,28 @@ def dormant(monkeypatch):
     return "dormant_feed"
 
 
-def test_parlayapi_is_supervised_now_that_a_task_starts_it():
-    """The premise change, pinned so it cannot drift back silently.
+def test_parlayapi_is_unsupervised_again_now_that_algo_stream_is_retired():
+    """The premise changed a second time, pinned so it cannot drift back
+    silently in either direction.
 
-    Player-prop tick history is write-once-or-lose-forever, so silence from
-    this venue is a fault to alert on -- which is only true because
-    install_tasks.ps1 registers "algo - stream" to start it.
+    Player-prop tick history was write-once-or-lose-forever while
+    install_tasks.ps1 registered "algo - stream" to start it (2026-09-07
+    through 2026-09-15). That task is gone now -- run/stream.py retired,
+    and BoardLive.ParlaySocket (its live-matching replacement since
+    2026-09-11) does not write a durable event log -- so silence from this
+    venue is configuration, not a fault, exactly like before 2026-09-07.
     """
     cad = eventlog.VENUE_CADENCE["parlayapi"]
-    assert cad["supervised"] is True
-    assert cad["every_s"], "a supervised venue with no interval is never late"
+    assert cad["supervised"] is False
 
     root = pathlib.Path(__file__).resolve().parents[1]
     installer = (root / "install_tasks.ps1").read_text(encoding="utf-8")
-    assert '"algo - stream"' in installer
-    assert "run.stream" in installer
+    # The task registration itself is gone -- a historical comment mentioning
+    # "algo - stream" by name (explaining why it's absent) is expected and
+    # fine, so this checks for the actual @{ Name = ... } entry, not the bare
+    # string.
+    assert '@{ Name = "algo - stream"' not in installer
+    assert "-m run.stream" not in installer
 
 
 def test_an_unsupervised_venue_is_never_late(events, tmp_path, dormant):
@@ -574,14 +596,15 @@ def test_stream_series_are_sampled_per_venue(log, tmp_path, monkeypatch):
 
 def test_the_expected_interval_is_sampled_for_supervised_venues(log, tmp_path,
                                                                 monkeypatch,
-                                                                dormant):
+                                                                dormant,
+                                                                poll_feed):
     """So a panel can show age against what THAT venue is meant to do."""
-    log("nws", 0.01)
+    log(poll_feed, 0.01)
     log(dormant, 66.0)
     monkeypatch.setattr(eventlog, "EVENTS_DIR", tmp_path)
 
     out = metrics.sample_all()
-    assert out["stream_expect_h.nws"] == pytest.approx(0.5)
+    assert out[f"stream_expect_h.{poll_feed}"] == pytest.approx(0.5)
     # Absent, not zero: an unsupervised venue has no expectation, and a 0
     # would render as "expected every 0h", i.e. late always.
     assert f"stream_expect_h.{dormant}" not in out
@@ -660,3 +683,74 @@ def test_streams_late_ignores_a_venue_nothing_supervises(log, tmp_path,
     out = metrics.sample_all()
     assert out["streams_live"] == 1.0        # the dormant venue is quiet...
     assert out["streams_late"] == 0.0        # ...and that is not a fault
+
+
+# ------------------------------------- the basename the Elixir lake writes
+
+def test_a_venue_writing_matched_jsonl_is_visible(tmp_path):
+    """THE FOUR-DAY BLIND SPOT.
+
+    BoardLive.Archive (phx/board_live) writes matched.jsonl into this same
+    date=/venue= tree. Every reader here looked for the literal basename
+    events.jsonl, so from Python the busiest venue on the disk read as an
+    EMPTY directory: infinitely old, `readable` False, which run/doctor.py
+    renders as "unreadable".
+
+    That silence was then taken as evidence. Three separate comments -- in
+    install_tasks.ps1, run/doctor.py and shared/eventlog.py -- concluded the
+    durable event log had no replacement at all, while it was writing 284MB a
+    day. A check that cannot see a feed does not report a missing feed; it
+    reports nothing, and nothing reads as fine.
+    """
+    d = tmp_path / "date=2026-09-15" / "venue=board_live"
+    d.mkdir(parents=True)
+    (d / "matched.jsonl").write_text(
+        '{"at":"2026-09-15T14:29:08.455000Z","player":"x"}\n', encoding="utf-8")
+
+    out = {v["venue"]: v for v in eventlog.venue_freshness(tmp_path)}
+    assert "board_live" in out
+    assert out["board_live"]["readable"] is True
+    assert out["board_live"]["age_h"] < 1
+    assert out["board_live"]["bytes"] > 0
+
+
+def test_matched_jsonl_ages_from_mtime(tmp_path):
+    """These rows carry `at`, not `ingest_ts`, so there is no timestamp for
+    _last_ingest_ts to find and the reading falls back to the file's mtime.
+
+    That fallback is the honest answer for a file being appended to right now,
+    and it is why freshness can read this basename while replay() -- which
+    orders by ingest_ts -- deliberately still cannot.
+    """
+    import os
+
+    d = tmp_path / "date=2026-09-15" / "venue=board_live"
+    d.mkdir(parents=True)
+    p = d / "matched.jsonl"
+    p.write_text('{"at":"2026-09-15T14:29:08.455000Z"}\n', encoding="utf-8")
+    when = time.time() - 10 * 3600
+    os.utime(p, (when, when))
+
+    v = eventlog.venue_freshness(tmp_path)[0]
+    assert v["from_mtime"] is True
+    assert 9 < v["age_h"] < 11
+
+
+def test_board_live_is_supervised_so_silence_is_a_fault(tmp_path):
+    """Declared, not defaulted. An undeclared venue falls to DEFAULT_CADENCE,
+    which happens to be supervised -- so this passed by luck before
+    board_live was in the table, and would have kept passing if the entry were
+    dropped. The entry is what makes a ten-hour hole raise rather than pass.
+    """
+    import os
+
+    assert eventlog.VENUE_CADENCE["board_live"]["supervised"] is True
+
+    d = tmp_path / "date=2026-09-15" / "venue=board_live"
+    d.mkdir(parents=True)
+    p = d / "matched.jsonl"
+    p.write_text('{"at":"x"}\n', encoding="utf-8")
+    when = time.time() - 10 * 3600          # the real 2026-09-15 outage
+    os.utime(p, (when, when))
+
+    assert eventlog.venue_freshness(tmp_path)[0]["late"] is True

@@ -223,38 +223,61 @@ def replay(root: Path | None = None, days: Iterable[str] | None = None,
 
 # How each venue is DRIVEN. Silence means a different thing for each, so a
 # single threshold cannot judge them -- which is the mistake this table exists
-# to stop me repeating. Measured, not assumed (343 passes per weather venue,
-# median 30.0 minutes apart, exactly the scheduled task's repeat interval):
+# to stop me repeating. (The nws / kalshi_weather POLL venues, driven by the
+# never-installed "Kalshi Weather Logger" task via run_weather.cmd, were
+# removed with that logger on 2026-09-16.)
 #
-#   nws / kalshi_weather   run_weather.cmd, one ~2s pass per invocation, driven
-#                          by the "Kalshi Weather Logger" scheduled task every
-#                          30 minutes. These are POLLS. Calling them streams is
-#                          the same error as calling `quotes` a stream: the
-#                          scheduler provides the cadence, and run_weather.cmd
-#                          says so in its own header.
+#   parlayapi              prediction/parlay_ws.py (deleted 2026-09-16), a real WebSocket, USED TO be
+#                          driven by the "algo - stream" task at logon
+#                          (run/stream.py). SUPERVISED 2026-09-07 through
+#                          2026-09-15: run/stream.py retired on the latter
+#                          date, so this venue is UNSUPERVISED AGAIN, same as
+#                          before 2026-09-07: nothing starts it, and its old
+#                          partitions were deleted 2026-09-14 as retired
+#                          history with nothing left writing them.
 #
-#   parlayapi              prediction/parlay_ws.py, a real WebSocket, driven by
-#                          the "algo - stream" task at logon (run.stream).
-#                          SUPERVISED SINCE 2026-09-07. Until then nothing
-#                          started it and it had written on exactly one day
-#                          ever -- 6,637 events in one 117-second burst on
-#                          2026-09-02 -- because someone ran it by hand once.
+#   board_live             BoardLive.ParlaySocket -> BoardLive.Matcher ->
+#                          BoardLive.Archive (phx/board_live), a real
+#                          WebSocket, writing every MATCHED row as it is made.
+#                          This is what actually replaced run/stream.py's
+#                          durable half, and it has been writing since
+#                          2026-09-11 -- the comment that used to sit in the
+#                          parlayapi entry above, saying no durable event log
+#                          existed any more, was wrong for four days while this
+#                          venue was quietly the largest partition on the disk
+#                          (284MB on 2026-09-15 alone).
+#
+#                          Same every_s as parlayapi and for the same reason:
+#                          same upstream socket, same overnight thinness.
+#                          SUPERVISED since 2026-09-15, when it was finally
+#                          given something to start it: the Windows service
+#                          board_live_board_live, installed by
+#                          deploy/board_live_service.ps1. Before that nothing
+#                          started it at all -- docs/live_ui.md said to run
+#                          `mix phx.server` by hand -- which is why
+#                          date=2026-09-15 holds nothing between 14:29 and
+#                          00:33 UTC: the box rebooted and no human was there
+#                          to retype the command.
 #
 # `supervised` is the load-bearing field. An unsupervised venue that is silent
 # is not broken, it is UNCONFIGURED, and reporting it as a fault every hour is
-# how a check earns being ignored. The corollary now applies to parlayapi: it
-# IS configured, so its silence is a fault.
+# how a check earns being ignored. parlayapi went back to being exactly that
+# on 2026-09-15 -- flipping `supervised` back to False is what stops
+# check_streams from raising a permanent false alarm for something no longer
+# configured to run at all, the same class of bug run/doctor.py's now-removed
+# check_collector/check_streams_by_sport were quietly committing in the
+# meantime.
 #
 # every_s for a stream is not a cadence -- frames arrive continuously or not at
 # all. It is the SILENCE a live collector should never reach, and 1h (late at
 # 2h, via LATE_FACTOR) is deliberately loose: individual sports go quiet
 # overnight and four of the eleven capture nothing at all today (1013 "snapshot
 # unavailable" on MLB, NFL, NCAAF, tennis). Two hours with NOT ONE venue
-# writing means the collector is down, not that the slate is thin.
+# writing means the collector is down, not that the slate is thin. Kept on
+# the (now unsupervised) parlayapi entry in case it is ever driven again.
 VENUE_CADENCE: dict[str, dict] = {
-    "nws":            {"driver": "poll",   "every_s": 1800.0, "supervised": True},
-    "kalshi_weather": {"driver": "poll",   "every_s": 1800.0, "supervised": True},
-    "parlayapi":      {"driver": "stream", "every_s": 3600.0, "supervised": True},
+    "parlayapi":      {"driver": "stream", "every_s": 3600.0, "supervised": False},
+    "board_live":     {"driver": "stream", "every_s": 3600.0, "supervised": True},
 }
 
 # An unknown venue is assumed supervised: a feed nobody declared is more likely
@@ -265,6 +288,39 @@ DEFAULT_CADENCE = {"driver": "unknown", "every_s": 3600.0, "supervised": True}
 # A pass is late once it has missed two intervals. One missed pass is a
 # transient the scheduler retries on its own.
 LATE_FACTOR = 2.0
+
+# The basenames a partition's events can live under, for FRESHNESS ONLY.
+#
+# Python writes events.jsonl (see path_for / EventLog). The Elixir data lake
+# writes matched.jsonl into the same date=/venue= tree -- deliberately, so it
+# "lands somewhere Python's existing tooling already knows how to find", as
+# BoardLive.Archive's moduledoc puts it. It did not: every reader here looked
+# for exactly "events.jsonl", so from Python the board_live venue appeared to
+# be an empty directory. venue_freshness reported it INFINITELY old, the doctor
+# rendered that as "unreadable", and three separate comments in this repo
+# concluded from the tooling's own silence that no durable log existed at all.
+# It did; it was the biggest thing on the disk.
+#
+# FRESHNESS ONLY, and the boundary is deliberate. partitions()/replay() and
+# run/compact_events.py still read events.jsonl alone, because:
+#   - matched.jsonl carries a DIFFERENT schema (an ISO-8601 `at`, no
+#     `ingest_ts`), and replay() orders by ingest_ts. Feeding it these rows
+#     would silently reorder history.
+#   - phx/board_live has its OWN compactor for matched.jsonl. Pointing
+#     compact_events at them too puts two compactors on one file.
+# Reading "has anything arrived lately" needs neither of those things: with no
+# ingest_ts to parse, _last_ingest_ts returns None and the reading falls back
+# to mtime, which for a file being appended to right now is the honest answer.
+# THE TWO ARCHIVE BASENAMES. `events.jsonl` is run/ingest's; `matched.jsonl`
+# is phx/board_live's. Nothing but the name distinguishes them to a reader
+# globbing the tree, and assuming only the first cost four days once already
+# (freshness checks reported a dead archive beside a busy one) and then again
+# in run/query.py's --events, which could not see board_live at all.
+#
+# Public and shared for that reason: a third copy of this list is a third
+# chance to enumerate it wrong.
+ARCHIVE_STEMS = ("events", "matched")
+_FRESHNESS_STEMS = ARCHIVE_STEMS  # historical name, still referenced below
 
 _TAIL_BYTES = 65536
 
@@ -375,9 +431,7 @@ def venue_freshness(root: Path | None = None) -> list[dict]:
         # open -- and the gzip carries the NEWER mtime while the plain file
         # carries the newer EVENTS. Picking by mtime read a venue that wrote
         # ten seconds ago as 24 hours silent, and tripped `late`.
-        plain, gz = d / "events.jsonl", d / "events.jsonl.gz"
-        chosen = plain if plain.exists() else (gz if gz.exists() else None)
-        # Two NAMED files, never a bare glob over the directory:
+        # NAMED files, never a bare glob over the directory:
         # `events.jsonl.gz.tmp` (compaction in flight, or its residue) and
         # `events.parquet` both sort newest by mtime, parse as nothing, and
         # pushed the age back onto the mtime -- one of them reporting a
@@ -388,11 +442,32 @@ def venue_freshness(root: Path | None = None) -> list[dict]:
         # FileNotFoundError out of this whole function, which metrics
         # swallowed into "no venues at all" and the doctor turned into a FAIL.
         # A size is a nice-to-have; it must not be able to end the sweep.
-        for f in (plain, gz):
-            try:
-                sizes[venue] = sizes.get(venue, 0) + f.stat().st_size
-            except OSError:
-                pass
+        #
+        # Plain wins over gz WITHIN a stem (that pairing is compaction's crash
+        # state, and the plain file carries the newer events); the first stem
+        # that has anything wins overall. A partition never holds both in
+        # practice -- one writer owns a venue.
+        #
+        # ONE GUARDED stat() PER FILE, and no exists(). Path.exists() only
+        # swallows an OSError whose errno is in pathlib's ignore list, and
+        # re-raises anything else -- including a FileNotFoundError carrying no
+        # errno at all. So the "existence" probe this function used to open
+        # with could itself throw the exception the rest of the body is so
+        # careful to contain, killing every OTHER venue's reading with it. The
+        # size we already have to take is the same syscall, so asking once and
+        # catching is both safer and cheaper than asking twice.
+        chosen = None
+        for stem in _FRESHNESS_STEMS:
+            present = []
+            for f in (d / f"{stem}.jsonl", d / f"{stem}.jsonl.gz"):
+                try:
+                    size = f.stat().st_size
+                except OSError:
+                    continue
+                sizes[venue] = sizes.get(venue, 0) + size
+                present.append(f)
+            if chosen is None and present:
+                chosen = present[0]
         # A venue whose only partition holds neither named file used to be
         # dropped from the result ENTIRELY -- no stream_age_h series and no
         # lateness, which defeats "0 late means nothing is late" by making the

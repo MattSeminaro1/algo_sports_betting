@@ -394,3 +394,140 @@ class TestResolveGame:
         a = resolve_game("kalshi", None, MLB, FIRST_PITCH, CUBS, FISH)
         b = resolve_game("kalshi", None, MLB, FIRST_PITCH, CUBS, FISH)
         assert a == b and stats()["games"] == 1
+
+
+class TestABracketSlotBecomesATeam:
+    """A postseason game is scheduled before anyone knows who is in it.
+
+    THE COST, measured 2026-10-06: graded_legs holds 6,960 MLB rows on
+    2026-09-27 and ZERO after. The MLB Stats API publishes the wild card round
+    as "AL Wild Card #3 at AL #3 Seed", those become rows in `teams`, and the
+    gamePk that identifies the game is STABLE -- 849849 before and after the
+    bracket resolves. So every later sync hit the game_alias, refreshed `status`,
+    and returned without ever correcting the teams.
+
+    The board meanwhile named the Astros and the White Sox. link_game matches on
+    team ids, so it could never join the two: 1,824 MLB board rows carried both
+    ids and matched on player and stat 43,461 times, and every one was lost on
+    game_id alone. Every MLB prop from the wild card round on was ungradeable,
+    which is most of the paper archive.
+    """
+
+    SLOT, REAL = "AL Wild Card #3", "Chicago White Sox"
+    HOME = "Houston Astros"
+    FIRST = "2026-09-29T20:08:00Z"
+
+    def test_a_placeholder_side_is_replaced_by_the_real_team(self):
+        gid = resolve_game("mlb_statsapi", "849849", MLB, self.FIRST,
+                           self.HOME, self.SLOT)
+        assert gid
+
+        # The same gamePk, now that the bracket has resolved.
+        again = resolve_game("mlb_statsapi", "849849", MLB, self.FIRST,
+                             self.HOME, self.REAL)
+
+        assert again == gid, "the stable gamePk must keep its game_id"
+        from shared import db
+        row = db.connect().execute(
+            "SELECT away_team_id FROM games WHERE game_id=?", (gid,)).fetchone()
+        assert row["away_team_id"] == resolve_team("mlb_statsapi", MLB,
+                                                   self.REAL)
+
+    def test_the_game_id_is_not_changed(self):
+        """`outcomes` and `graded_legs` already reference it. Correcting the
+        teams is a field update; re-pointing those rows would be a migration,
+        and the box scores attached to the placeholder are the whole reason
+        this is worth fixing."""
+        gid = resolve_game("mlb_statsapi", "849843", MLB, self.FIRST,
+                           "NL Wild Card #1", "NL Wild Card #2")
+        again = resolve_game("mlb_statsapi", "849843", MLB, self.FIRST,
+                             "San Diego Padres", "Chicago Cubs")
+
+        assert again == gid
+
+    def test_a_real_team_is_never_overwritten(self):
+        """Only placeholder -> real. A genuine schedule correction, or a feed
+        briefly reporting the wrong side, must not be able to rewrite a game
+        that already names clubs."""
+        from shared import db
+
+        gid = resolve_game("mlb_statsapi", "849851", MLB, self.FIRST,
+                           "New York Yankees", "Boston Red Sox")
+        resolve_game("mlb_statsapi", "849851", MLB, self.FIRST,
+                     "New York Yankees", "Chicago Cubs")
+
+        row = db.connect().execute(
+            "SELECT away_team_id FROM games WHERE game_id=?", (gid,)).fetchone()
+        assert row["away_team_id"] == resolve_team("mlb_statsapi", MLB,
+                                                   "Boston Red Sox")
+
+    def test_only_the_unresolved_side_moves(self):
+        """The wild card round is published HALF resolved -- "AL Wild Card #2 at
+        New York Yankees" -- so one side is a club from the start."""
+        from shared import db
+
+        gid = resolve_game("mlb_statsapi", "849777", MLB, self.FIRST,
+                           "New York Yankees", "AL Wild Card #2")
+        resolve_game("mlb_statsapi", "849777", MLB, self.FIRST,
+                     "New York Yankees", "Boston Red Sox")
+
+        row = db.connect().execute(
+            "SELECT home_team_id, away_team_id FROM games WHERE game_id=?",
+            (gid,)).fetchone()
+        assert row["home_team_id"] == resolve_team("mlb_statsapi", MLB,
+                                                   "New York Yankees")
+        assert row["away_team_id"] == resolve_team("mlb_statsapi", MLB,
+                                                   "Boston Red Sox")
+
+    def test_the_board_can_then_link_to_it(self):
+        """THE WHOLE POINT. link_game matches on team ids, so while the game was
+        a pair of seeds a board row naming the Astros and the White Sox could
+        not find it -- and that is what stopped MLB grading after 2026-09-27."""
+        from shared.identity import link_game
+
+        gid = resolve_game("mlb_statsapi", "849849", MLB, self.FIRST,
+                           self.HOME, self.SLOT)
+        # Teach the crosswalk both clubs the way a board row does.
+        resolve_team("prizepicks", MLB, self.REAL)
+        resolve_team("prizepicks", MLB, self.HOME)
+
+        assert link_game("prizepicks", "pp-before", MLB, self.FIRST,
+                         self.HOME, self.REAL) is None, \
+            "the real teams should not reach a game still recorded as seeds"
+
+        resolve_game("mlb_statsapi", "849849", MLB, self.FIRST,
+                     self.HOME, self.REAL)
+
+        assert link_game("prizepicks", "pp-real", MLB, self.FIRST,
+                         self.HOME, self.REAL) == gid, \
+            "a board row naming the real teams still cannot find the game"
+
+
+class TestThePlaceholderPatternIsNarrow:
+    """"Wildcard" IS A REAL TEAM -- in CS2 and in R6.
+
+    A looser `wild card` would have let a live esports fixture have its teams
+    overwritten by the postseason fix, which is worse than the bug it closes.
+    Verified against all 5,462 rows of `teams`: the pattern matches exactly the
+    17 MLB bracket slots and nothing else.
+    """
+
+    @pytest.mark.parametrize("name", [
+        "AL #3 Seed", "NL #3 Seed", "AL Wild Card #2", "NL Wild Card #1",
+        "AL 3/6 Winner", "NL 4/5 Winner", "AL Higher Seed", "NL Lower Seed",
+        "Higher Seed League Champion", "Lower Seed League Champion"])
+    def test_a_bracket_slot_is_recognised(self, name):
+        tid = resolve_team("mlb_statsapi", MLB, name)
+        assert identity.is_placeholder_team(tid), name
+
+    @pytest.mark.parametrize("name", [
+        "Wildcard",                 # CS2 and R6, both real
+        "Chicago White Sox", "Houston Astros", "New York Yankees",
+        "Seattle Mariners", "Golden Bears", "Maine Black Bears"])
+    def test_a_real_team_is_not(self, name):
+        tid = resolve_team("mlb_statsapi", MLB, name)
+        assert not identity.is_placeholder_team(tid), name
+
+    def test_an_unknown_team_is_not_a_placeholder(self):
+        assert not identity.is_placeholder_team(None)
+        assert not identity.is_placeholder_team("mlb:does_not_exist")

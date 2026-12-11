@@ -19,7 +19,7 @@ Configured for full auto by the repo owner, with the trade understood: on
 `autofix` this invokes Claude with permissions bypassed, lets it patch the
 working tree, commits to main and pushes. There is no human review step.
 
-Two rails that do not weaken that, and are the difference between full auto
+Three rails that do not weaken that, and are the difference between full auto
 that works and full auto that ships broken code at 2am:
 
   * A PATCH MUST PROVE ITSELF. The failing command is re-run after the patch,
@@ -29,9 +29,14 @@ that works and full auto that ships broken code at 2am:
     inheriting it.
   * EVERY AUTO-COMMIT IS ONE TAP FROM GONE. The success notification carries a
     signed Revert button, so undoing it does not require finding a laptop.
+  * THE RUN IS TRACED. It goes through agents.claude_cli.ask_privileged, so the
+    prompt, the answer, the turn count and the cost land in Langfuse under
+    `agent_daemon_autofix`. Until 2026-09-26 this shelled out to claude.exe
+    directly: the agent that could only READ was the one being watched, while
+    the two that rewrite main were invisible.
 
 Every command received and every action taken is appended to
-data/logs/agent_daemon.log, which is the only record of what changed while
+data/logs/agent_daemon.log, which is the local record of what changed while
 nobody was watching.
 """
 
@@ -40,7 +45,6 @@ from __future__ import annotations
 import argparse
 import datetime
 import json
-import os
 import subprocess
 import sys
 import time
@@ -51,7 +55,9 @@ from shared import notify
 ROOT = Path(__file__).resolve().parent.parent
 LOG = ROOT / "data" / "logs" / "agent_daemon.log"
 GIT = ROOT / ".tools" / "mingit" / "cmd" / "git.exe"
-CLAUDE = Path.home() / ".local" / "bin" / "claude.exe"
+# No CLAUDE constant: agents.claude_cli.find_cli() locates the binary and
+# checks PATH before ~/.local/bin. A second hardcoded copy here would go stale
+# the day the CLI moves.
 
 # The commands a target maps to. Nothing else is runnable: the daemon dispatches
 # from this table rather than from anything in the message, so a command can
@@ -61,9 +67,10 @@ TARGETS = {
         "cmd": [str(ROOT / "run_daily.cmd")],
         "label": "daily scan",
         "timeout": 45 * 60,
-        # ~24 ParlayAPI credits against 1000/month. Said out loud in the reply
-        # so a habit of tapping Re-run does not quietly drain the quota.
-        "cost": "~24 ParlayAPI credits",
+        # ~24 ParlayAPI credits against 1,000,000/month. Still stated in the
+        # reply -- knowing what a button spends is worth keeping even when the
+        # number is small -- but this is no longer a quota to ration.
+        "cost": "~24 ParlayAPI credits (of 1M/month)",
     },
     "settle": {
         "cmd": [str(ROOT / ".venv" / "Scripts" / "python.exe"), "-u",
@@ -79,6 +86,30 @@ TARGETS = {
         "timeout": 20 * 60,
         # Opens a headed Chrome for DataDome, same as the scrape.
         "cost": "free (no ParlayAPI credits)",
+    },
+    # RESTART, not start: a wedged BEAM is still "Running" to the service
+    # manager, and starting an already-running service does nothing at all. The
+    # failure this exists for is a live feed that is up and writing nothing.
+    #
+    # Needs elevation, and will say so rather than pretend. erlsrv registers a
+    # real Windows service, and controlling one is an administrator operation
+    # -- unlike a scheduled task, which this user could start unaided. That is
+    # the one thing the service buys us that is worse than the task it
+    # replaced. It matters less than it sounds: erlsrv is configured -onfail
+    # restart and the SCM has its own recovery policy, so a CRASH restarts
+    # without anyone tapping anything. This button is for the wedged case,
+    # which is rarer and is exactly when you want a human in the loop anyway.
+    "board_live": {
+        "cmd": ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                "try { Restart-Service -Name 'board_live_board_live' "
+                "-Force -ErrorAction Stop; 'restarted' } "
+                "catch { Write-Error (\"could not restart the live feed: \" + "
+                "$_.Exception.Message + \" -- controlling a Windows service \" + "
+                "\"needs an elevated shell; run: Restart-Service \" + "
+                "\"board_live_board_live\"); exit 1 }"],
+        "label": "live feed restart",
+        "timeout": 5 * 60,
+        "cost": "free (restarts the Phoenix service; needs elevation)",
     },
 }
 
@@ -150,9 +181,14 @@ def autofix(target: str, issue: str) -> dict:
     if ok:
         return {"ok": True, "fixed_by": "rerun", "tail": tail}
 
-    if not CLAUDE.exists():
-        return {"ok": False, "why": f"claude CLI not found at {CLAUDE}",
-                "tail": tail}
+    # find_cli() rather than a hardcoded path: it checks PATH first and only
+    # then ~/.local/bin, so this does not report "not found" on a box where the
+    # CLI is installed somewhere perfectly ordinary.
+    from agents.claude_cli import find_cli
+
+    if not find_cli():
+        return {"ok": False, "why": "claude CLI not found on PATH or in "
+                                    "~/.local/bin", "tail": tail}
     if _dirty():
         # Refuse rather than sweep someone's work into an unattended commit.
         return {"ok": False, "why": "working tree is dirty; refusing to patch "
@@ -172,13 +208,22 @@ def autofix(target: str, issue: str) -> dict:
         f"credentials, exhausted quota) make NO code change at all and say so.\n"
     )
     log(f"invoking claude to patch: {issue}")
-    try:
-        p = subprocess.run(
-            [str(CLAUDE), "-p", prompt, "--dangerously-skip-permissions"],
-            cwd=ROOT, capture_output=True, text=True, timeout=25 * 60)
-    except subprocess.TimeoutExpired:
-        return {"ok": False, "why": "claude timed out after 25 min", "tail": tail}
-    said = (p.stdout or "").strip()[-1200:]
+    # Through the traced runner, not a raw subprocess. Permissions are
+    # unchanged -- patching a failing job means writing files -- but until now
+    # this agent could rewrite main overnight and leave no record of what it
+    # was asked or what it cost. The trace name makes its runs filterable in
+    # Langfuse alongside the analyst and the coverage audit.
+    from agents.claude_cli import ask_privileged
+
+    ok_said, said = ask_privileged(prompt, trace_name="agent_daemon_autofix",
+                                   timeout=25 * 60)
+    if not ok_said and not _dirty():
+        # Nothing was asked for successfully AND nothing changed on disk, so
+        # there is no patch to evaluate. Reported as the failure it is rather
+        # than falling through to "no code change was made", which would blame
+        # the model for a timeout or a rate limit.
+        return {"ok": False, "why": said, "tail": tail}
+    said = said.strip()[-1200:]
 
     if not _dirty():
         return {"ok": False, "why": "no code change was made", "said": said,
@@ -225,199 +270,6 @@ def autofix(target: str, issue: str) -> dict:
     return {"ok": True, "fixed_by": "patch", "sha": sha, "pushed": pushed,
             "said": said, "tail": tail2,
             "push_err": "" if pushed else (push.stderr or "")[-300:]}
-
-
-def run_instruction(text: str) -> dict:
-    """Do what the typed instruction says, then commit and push.
-
-    The free-text sibling of autofix. autofix knows what broke and can prove a
-    patch by re-running the broken thing; an instruction is open-ended, so
-    there is nothing equivalent to verify against. What replaces that check:
-
-      * the tree must be clean first, so the commit contains this instruction's
-        changes and nothing that was lying around;
-      * every Python file that changed must still parse, which is the cheapest
-        check that catches the most common way an unattended edit breaks a repo;
-      * the instruction text goes in the commit message, so `git log` says what
-        was asked for, not just what changed.
-    """
-    if not CLAUDE.exists():
-        return {"ok": False, "why": f"claude CLI not found at {CLAUDE}"}
-    if _dirty():
-        return {"ok": False, "why": "working tree is dirty; commit or stash "
-                                    "first so the auto-commit is only this"}
-
-    before = git("rev-parse", "HEAD").stdout.strip()
-    prompt = (
-        f"{text}\n\n"
-        f"---\n"
-        f"You are running unattended in this repository; nobody will review "
-        f"this before it is committed and pushed to main.\n"
-        f"- COMMITTING AND PUSHING ARE AUTOMATIC. The caller commits your "
-        f"changes to main and pushes them as soon as you finish, so you do "
-        f"not need to run git and should not. If the request above says to "
-        f"'commit' or 'push' something, that means MAKE THE CHANGE -- the "
-        f"committing is already handled, and it is not a reason to refuse.\n"
-        f"- Make the change and stop.\n"
-        f"- Keep it minimal and in the style of the surrounding code.\n"
-        f"- The test suite in tests/ runs before your change is committed, and "
-        f"a failure discards the whole patch. Do NOT weaken, skip or delete a "
-        f"test to make it pass -- if a test is genuinely wrong, say so and "
-        f"leave it. If you change behaviour deliberately, update the test to "
-        f"assert the NEW behaviour and explain why in your reply.\n"
-        f"- You cannot restart services or run operational commands. If the "
-        f"request needs one, make any code change it needs and say which "
-        f"command the operator should run.\n"
-        f"- If the request is genuinely unclear or unsafe, make NO change and "
-        f"explain why. Vagueness about WHERE to put something is not a reason "
-        f"to refuse: pick a sensible new file rather than overwriting an "
-        f"existing one.\n")
-    log(f"instruction: {text[:120]}")
-    try:
-        p = subprocess.run(
-            [str(CLAUDE), "-p", prompt, "--dangerously-skip-permissions"],
-            cwd=ROOT, capture_output=True, text=True, timeout=25 * 60)
-    except subprocess.TimeoutExpired:
-        git("reset", "--hard", before)
-        return {"ok": False, "why": "claude timed out after 25 min"}
-    said = (p.stdout or "").strip()[-1500:]
-
-    if not _dirty():
-        # A deliberate refusal and a silent failure look identical from here,
-        # so the reply carries what it said rather than just "nothing changed".
-        return {"ok": False, "why": "no change was made", "said": said}
-
-    changed = [ln[3:].strip() for ln in
-               git("status", "--porcelain").stdout.splitlines()]
-    bad = []
-    for f in changed:
-        if f.endswith(".py") and (ROOT / f).exists():
-            c = subprocess.run(
-                [str(ROOT / ".venv" / "Scripts" / "python.exe"), "-c",
-                 f"import ast,pathlib;ast.parse(pathlib.Path(r'{ROOT / f}')"
-                 f".read_text(encoding='utf-8'))"],
-                capture_output=True, text=True)
-            if c.returncode != 0:
-                bad.append(f"{f}: {(c.stderr or '').strip().splitlines()[-1]}")
-    if bad:
-        git("reset", "--hard", before)
-        git("clean", "-fd")
-        log(f"instruction produced unparseable Python; reverted: {bad}")
-        return {"ok": False, "why": "changed Python does not parse; reverted",
-                "errors": bad, "said": said}
-
-    ok_tests, test_out = run_tests()
-    if not ok_tests:
-        git("reset", "--hard", before)
-        git("clean", "-fd")
-        log("instruction broke the tests; reverted")
-        return {"ok": False, "why": "the test suite failed; reverted",
-                "tests": test_out, "said": said}
-
-    first = text.strip().splitlines()[0][:68]
-    git("add", "-A")
-    git("commit", "-m",
-        f"[auto] {first}\n\n"
-        f"Instruction received from the phone UI and applied unattended by "
-        f"run.agent_daemon.\n\nAsked for:\n{text[:1500]}\n\n"
-        f"NOT REVIEWED BY A HUMAN.")
-    sha = git("rev-parse", "--short", "HEAD").stdout.strip()
-    push = git("push", "origin", "main", timeout=300)
-    pushed = push.returncode == 0
-    log(f"instruction committed {sha}; push {'ok' if pushed else 'FAILED'}")
-    # The diff is what makes the page reviewable rather than just a receipt.
-    # Capped: a large refactor would otherwise put a megabyte of patch into a
-    # row the phone has to render.
-    stat = git("show", "--stat", "--format=", sha).stdout.strip()
-    patch = git("show", "--format=", sha).stdout
-    return {"ok": True, "sha": sha, "pushed": pushed, "files": changed,
-            "said": said, "stat": stat[:4000], "patch": patch[:20000],
-            "patch_truncated": len(patch) > 20000,
-            "restart_needed": _needs_restart(changed),
-            "push_err": "" if pushed else (push.stderr or "")[-300:]}
-
-
-# Files whose contents this process is already holding in memory. A patch to
-# any of them changes nothing until the process is replaced.
-_SELF_PREFIXES = ("run/agent_daemon.py", "run/watchdog.py", "shared/notify.py",
-                  "shared/jobs.py", "shared/db.py", "shared/config.py")
-
-
-def _needs_restart(files: list[str]) -> bool:
-    return any(f.replace("\\", "/").startswith(_SELF_PREFIXES) for f in files)
-
-
-def restart_self() -> None:
-    """Replace this process with a fresh one running the code on disk.
-
-    The daemon can patch its own source, and then goes on running the version
-    it started with -- which is the single most confusing failure this thing
-    has: an instruction reports success, and the behaviour it changed does not
-    change. Anyone watching concludes the agent lied.
-
-    execv rather than spawn-and-exit so the PID, the console and any scheduled
-    task watching this process all survive the swap.
-    """
-    log("restarting to pick up patched code…")
-    sys.stdout.flush()
-    os.execv(sys.executable, [sys.executable, "-m", "run.agent_daemon"])
-
-
-def job_worker(stop) -> None:
-    """Poll the jobs table and run typed instructions.
-
-    A thread rather than a second process: it shares the daemon's lifetime, so
-    stopping the daemon stops the worker, and there is no way to end up with an
-    instruction runner alive while the thing that reports results is not.
-    """
-    from shared import jobs
-
-    jobs.reset_stuck()
-    while not stop.wait(3.0):
-        try:
-            job = jobs.claim()
-        except Exception as e:  # noqa: BLE001
-            log(f"job claim failed: {type(e).__name__}: {e}")
-            continue
-        if not job:
-            continue
-        log(f"JOB {job['id']} from {job.get('source')}: {job['text'][:100]}")
-        if job.get("kind") == "restart":
-            # A control job, not an instruction: nothing to patch, so it is
-            # recorded as done BEFORE the process is replaced. Marking it after
-            # would be marking it in a process that no longer exists.
-            jobs.finish(job["id"], True, {"ok": True, "note": "restarted"})
-            notify.push("Daemon restarting", "picked up code on disk",
-                        tags="arrows_counterclockwise")
-            restart_self()
-            return
-        try:
-            r = run_instruction(job["text"])
-        except Exception as e:  # noqa: BLE001 -- a bad job must not kill the worker
-            r = {"ok": False, "why": f"{type(e).__name__}: {e}"}
-        try:
-            jobs.finish(job["id"], bool(r.get("ok")), r)
-        except Exception as e:  # noqa: BLE001
-            log(f"could not record job {job['id']}: {e}")
-        if r.get("ok"):
-            link = notify.commit_url(r["sha"])
-            notify.push(
-                f"Done: {job['text'][:60]}  [{r['sha']}]",
-                f"commit {r['sha']}, pushed={r.get('pushed')}\n"
-                f"{', '.join(r.get('files') or [])[:300]}"
-                + ("\n\nrestarting to load the change"
-                   if r.get("restart_needed") else "")
-                + (f"\n\n{link}" if link else ""),
-                tags="robot",
-                actions=([{"label": "View diff", "url": link}] if link else None))
-            if r.get("restart_needed"):
-                # After the job is recorded and the push has gone out, so the
-                # swap cannot lose the result of the work that caused it.
-                restart_self()
-        else:
-            notify.push(f"Not done: {job['text'][:60]}",
-                        f"{r.get('why')}\n\n{(r.get('said') or '')[-500:]}",
-                        tags="x", priority="high")
 
 
 # There is no revert action, and no Revert button on any notification here.
@@ -474,6 +326,54 @@ def handle(payload: dict) -> None:
     log(f"ignored unknown action {action!r}")
 
 
+# How often the listener records that it is still alive. A daemon cannot use
+# runlog.track: the row would sit in `running` for as long as the process lives
+# and check_orphan_runs would report it stuck after three hours. So it writes a
+# short completed run instead, and absence of those is what means dead.
+#
+# Ten minutes because the check that reads them allows two hours of silence --
+# enough margin that a slow reconnect is never mistaken for a death.
+HEARTBEAT_S = 600
+
+# (connect, read) for the ntfy stream. NEVER None.
+#
+# It was None until 2026-11-02, and the daemon hung for 11 hours: a WiFi drop
+# at 11-01 19:17 left a half-open socket -- no RST, so no error -- and
+# iter_lines() blocked on it forever. The heartbeat only fires when a line
+# arrives, so nothing was written, and the at-logon task kept refusing to start
+# a second copy because the hung one still counted as running.
+#
+# With stream=True curl_cffi turns this into a low-speed abort: under 1 byte/s
+# for connect+read seconds ends the request, which the loop below catches and
+# reconnects. ntfy sends a keepalive frame every 45s (measured 2026-11-02), so
+# 180s is four missed keepalives -- never a healthy stream, at most three
+# minutes of a dead one.
+STREAM_TIMEOUT = (30, 150)
+
+
+def heartbeat(state: dict) -> None:
+    """Record that the listener is alive, at most every HEARTBEAT_S.
+
+    THIS EXISTS BECAUSE THE DAEMON DIED ON 2026-09-15 AND NOBODY NOTICED FOR
+    ELEVEN DAYS. It was killed by a Ctrl-C (exit 0xC000013A) and its trigger is
+    at-logon, so it never came back. Every other job's death is visible in
+    v_job_health; this one wrote nothing there, so there was nothing to be
+    missing. A dead repair agent is worse than no repair agent -- you stop
+    checking by hand because you believe something else is.
+    """
+    now = time.time()
+    if now - state.get("last", 0.0) < HEARTBEAT_S:
+        return
+    state["last"] = now
+    try:
+        from shared import runlog
+
+        with runlog.track("agent_daemon") as rec:
+            rec.update(commands=state.get("commands", 0), alive=True)
+    except Exception:  # noqa: BLE001 -- bookkeeping must never kill the listener
+        pass
+
+
 def listen(once: bool = False) -> None:
     """Subscribe to the command topic and handle what arrives."""
     topic = notify.command_topic()
@@ -493,21 +393,20 @@ def listen(once: bool = False) -> None:
     url = f"{notify.BASE}/{topic}/json?since={since}"
     log(f"listening on ntfy topic {topic[:14]}… (catch-up {since}, ctrl-C to stop)")
 
-    # Typed instructions arrive through the database, not through ntfy -- see
-    # shared/jobs.py for why a public topic is the wrong carrier for free text.
-    import threading
-    stop = threading.Event()
-    threading.Thread(target=job_worker, args=(stop,), daemon=True,
-                     name="job-worker").start()
-    log("job worker started (typed instructions from the phone UI)")
 
     from curl_cffi import requests as _rq
+
+    # Heartbeat state, threaded through the loop rather than global so
+    # --self-test and --once do not leave a stale timestamp behind.
+    hb: dict = {"last": 0.0, "commands": 0}
+    heartbeat(hb)          # one immediately, so a restart is visible at once
 
     while True:
         try:
             # Long-lived streaming GET; ntfy emits one JSON object per line.
-            r = _rq.get(url, stream=True, timeout=None)
+            r = _rq.get(url, stream=True, timeout=STREAM_TIMEOUT)
             for line in r.iter_lines():
+                heartbeat(hb)
                 if not line:
                     continue
                 try:
@@ -523,6 +422,7 @@ def listen(once: bool = False) -> None:
                     # line between a notification and remote code execution.
                     log(f"REFUSED a command: {why}")
                     continue
+                hb["commands"] = hb.get("commands", 0) + 1
                 handle(payload)
                 if once:
                     return

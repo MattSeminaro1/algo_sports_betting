@@ -70,8 +70,7 @@ def check_python() -> Check:
 # goes through curl_cffi.requests, which impersonates a browser's TLS
 # fingerprint -- the plain library would be refused by the same bot protection
 # the scraper exists to get past.
-RUNTIME_MODULES = ["playwright", "curl_cffi", "websockets", "cryptography",
-                   "segno"]
+RUNTIME_MODULES = ["playwright", "curl_cffi"]
 
 
 def check_packages() -> Check:
@@ -194,7 +193,7 @@ def time_offset_hours() -> float:
 # ---------- secrets ----------
 
 REQUIRED_KEYS = ["parlay_api_key", "ntfy_topic"]
-OPTIONAL_KEYS = ["odds_api_key", "kalshi_key_id", "kalshi_private_key_path",
+OPTIONAL_KEYS = ["odds_api_key",
                  "ntfy_command_topic", "ntfy_command_secret", "ui_base_url"]
 
 
@@ -214,25 +213,6 @@ def check_config() -> Check:
               f"{len(cfg)} keys ({len(have_opt)} optional present)"
               if not missing else f"missing required: {', '.join(missing)}",
               "restore from the migration bundle")
-
-
-def check_private_key() -> Check:
-    """config names a .pem by path; it lives outside the tree and is the single
-    easiest thing to leave behind on a migration."""
-    p = ROOT / "config.local.json"
-    if not p.exists():
-        return Check("kalshi key", WARN, "no config to check", "")
-    try:
-        path = json.loads(p.read_text(encoding="utf-8")).get("kalshi_private_key_path")
-    except json.JSONDecodeError:
-        return Check("kalshi key", WARN, "config unreadable", "")
-    if not path:
-        return Check("kalshi key", OK, "not configured (fine -- Kalshi is optional)")
-    full = Path(path) if Path(path).is_absolute() else ROOT / path
-    return _c("kalshi key", full.exists(),
-              str(path) + ("" if full.exists() else "  <- NOT FOUND"),
-              "copy it from the migration bundle's secrets/ folder",
-              warn_only=True)
 
 
 # ---------- the scraper's one hard dependency ----------
@@ -503,113 +483,31 @@ def check_metrics_writable() -> Check:
               warn_only=True)
 
 
-# A collector that is CONNECTED and capturing nothing is the failure this
-# check exists for. `check_streams` reads the event log per VENUE, and all 34
-# subscriptions share the venue "parlayapi" -- so one busy sport masks every
-# silent one, and the feed reads healthy while most of it is dark.
-STALLED_FRACTION = 0.5
-
-
-def check_collector() -> Check:
-    """Are the collector's own sockets carrying anything?
-
-    Distinct from `check_streams`, which asks whether the VENUE wrote recently.
-    Measured 2026-09-07: 16 of 24 sockets producing while cs2 and nba alone
-    kept the venue's age at seconds -- the venue check cannot see that, because
-    the partition is per venue and the sport is inside the payload.
-
-    Reads what the collector records about ITSELF each stall window, because
-    its stdout is not somewhere this can reach.
-    """
-    try:
-        from shared import db as _db
-        row = _db.connect().execute(
-            "SELECT ts, value FROM metrics WHERE name = 'stream_sports' "
-            "ORDER BY ts DESC LIMIT 1").fetchone()
-        if row is None:
-            return Check("collector", OK, "no windows recorded yet", "")
-        stalled = _db.connect().execute(
-            "SELECT value FROM metrics WHERE name = 'stream_stalled_sports' "
-            "AND ts = ?", (row["ts"],)).fetchone()
-    except Exception as e:  # noqa: BLE001
-        return Check("collector", WARN, f"{type(e).__name__}: {e}", "")
-
-    total = int(row["value"] or 0)
-    dead = int((stalled["value"] if stalled else 0) or 0)
-    age_h = (time.time() - float(row["ts"])) / 3600.0
-    detail = f"{total - dead}/{total} sockets carrying, last window {age_h:.1f}h ago"
-    # A stale window means the collector stopped rolling them, which is its own
-    # fault -- the process is gone, or its watcher task died.
-    if age_h > 1.0:
-        return Check("collector", WARN,
-                     detail + " -- STALE, the collector is not reporting",
-                     "check 'algo - stream' and data/logs/stream_*.log",
-                     )
-    return _c("collector", total and dead <= total * STALLED_FRACTION, detail,
-              "sockets are connected and capturing nothing -- see "
-              "stream_refused.<sport> in metrics, and the collector log",
-              warn_only=True)
-
-
-def check_streams_by_sport() -> Check:
-    """Which SOCKET is dead, not just how many.
-
-    check_collector answers "X/Y sockets carrying" for the whole collector,
-    which is exactly the aggregate its own docstring warns about: one busy
-    sport hides every silent one behind it. This asks per sport, reusing the
-    identical rule run.stream already applies before dropping a subscription
-    (MIN_ROWS_TO_JUDGE rows of a kind before ruling, and only on EXACTLY
-    zero) -- so the doctor and the collector cannot disagree about which
-    sport is worth its slot. See run.query --example stream_health for the
-    full per-sport breakdown, or v_stream_health in Datasette/Grafana.
-    """
-    try:
-        from run.stream import MIN_ROWS_TO_JUDGE, measured_usefulness, measured_volume
-        volume = measured_volume()
-        useful = measured_usefulness()
-    except Exception as e:  # noqa: BLE001
-        return Check("streams by sport", WARN, f"{type(e).__name__}: {e}", "")
-
-    if not volume:
-        return Check("streams by sport", OK, "no stream history yet", "")
-
-    # The board FILE's age, not any sport's. A 0% run across every sport at
-    # once means the board underneath all of them went stale -- the collector
-    # is still matching correctly, there is nothing left worth matching --
-    # which no per-sport number below can tell apart from thirty sports
-    # failing independently. Same threshold run.watchdog pages on, so this
-    # and the phone alert cannot disagree about what counts as stale.
-    board_age = None
-    try:
-        from run.watchdog import BOARD_MAX_H
-        from shared import db as _db
-        row = _db.connect().execute(
-            "SELECT value FROM metrics WHERE name = 'stream_board_age_h' "
-            "ORDER BY ts DESC LIMIT 1").fetchone()
-        board_age = row[0] if row else None
-    except Exception:  # noqa: BLE001 -- context, not the point of this check
-        pass
-
-    dead = []
-    for sport, allrows in volume.items():
-        prows, on = useful.get(sport, (0.0, 0.0))
-        if prows >= MIN_ROWS_TO_JUDGE and on == 0:
-            dead.append(f"{sport} (no board players)")
-        elif prows == 0 and allrows >= MIN_ROWS_TO_JUDGE:
-            dead.append(f"{sport} (no player props)")
-
-    detail = f"{len(volume) - len(dead)}/{len(volume)} sport(s) earning their slot"
-    if board_age is not None:
-        detail += f", board {board_age:.1f}h old"
-    board_stale = board_age is not None and board_age > BOARD_MAX_H
-    fix = (f"the board itself is {board_age:.1f}h stale (limit {BOARD_MAX_H:.0f}h) "
-           f"-- every useful_pct below is measured against names that are that "
-           f"old; fix the board, not the streams" if board_stale else
-           f"measured useless but still subscribed -- the next refresh should "
-           f"drop these on its own: {', '.join(dead[:6])}"
-           + (f" (+{len(dead) - 6} more)" if len(dead) > 6 else ""))
-    return _c("streams by sport", not dead and not board_stale, detail, fix,
-              warn_only=True)
+# check_collector and check_streams_by_sport removed 2026-09-15. Both existed
+# entirely to monitor run/stream.py's own live collector (the metrics tables
+# they read, stream_sports/stream_stalled_sports/measured_usefulness, are
+# things ONLY that collector ever wrote) -- and that collector was disabled
+# 2026-09-11, superseded by BoardLive.ParlaySocket for live matching. Both
+# checks had been silently reporting a false alarm ever since: check_collector
+# said "STALE, the collector is not reporting" (true, and permanently true
+# now, and not a fault -- it is deliberately off), while check_streams_by_sport
+# said "no stream history yet" (also permanently true, also not a fault).
+#
+# NOTE, written while removing these and CORRECTED later the same day: the
+# claim here was that BoardLive.ParlaySocket "persists nothing" and that the
+# durable event log had no replacement. That was WRONG, and wrong in the
+# expensive direction -- it described a data loss that was not happening.
+# BoardLive.Archive (phx/board_live) has been appending every matched row to
+# data/events/date=<UTC>/venue=board_live/matched.jsonl since 2026-09-11, in
+# run/stream.py's own directory convention; the 2026-09-15 partition alone
+# holds 284MB. shared/eventlog.py and install_tasks.ps1 repeated the same
+# wrong sentence and were corrected together.
+#
+# What is genuinely NOT replaced is RAW capture. Archive subscribes to
+# "board:matched", so it keeps what matched the PrizePicks board. run/stream.py
+# kept every tick from every book, matched or not. Backtesting a market the
+# board never listed still needs deliberate new work -- that part of the old
+# note stands.
 
 
 def check_raw_snapshots() -> Check:
@@ -632,9 +530,22 @@ def check_raw_snapshots() -> Check:
 # ---------- will it actually run ----------
 
 EXPECTED_TASKS = ["algo - coverage audit 8AM CT", "algo - account batch",
+                  "algo - analyst", "algo - agent streaming",
+                  "algo - paper record", "algo - paper settle",
+                  "algo - paper auto",
+                  "algo - agent sre", "algo - agent pm", "algo - agent writer",
                   "algo - watchdog", "algo - compact events", "algo - sync games",
-                  "algo - settle outcomes", "algo - snapshot lines",
-                  "algo - digest", "algo - backup", "algo - sample metrics"]
+                  "algo - settle outcomes", "algo - settle espn",
+                  "algo - backfill graded",
+                  "algo - snapshot lines", "algo - push compare",
+                  "algo - digest", "algo - backup", "algo - sample metrics",
+                  "algo - pulse", "algo - sync lineups",
+                  "algo - poll board"]
+# board_live is deliberately NOT here, and is not a scheduled task at all: it
+# is a Windows service (board_live_board_live, via erlsrv). check_services
+# probes its port, which is the reading that matters for anything long-running.
+# tests/test_doctor.py enforces that this list matches the installer's $Jobs
+# exactly, and caught the attempt to put it here.
 
 
 # Jobs that exit non-zero BY DESIGN when they have something to say. The
@@ -714,10 +625,22 @@ def check_scheduled_tasks() -> Check:
 # fails, which looks like a crash and is the opposite. What matters for a
 # service is whether something is listening, so that is what gets checked.
 SERVICES = {
-    "bridge": (8788, "captures placed entries WITH their legs -- the only path "
-                     "that fills entry_legs"),
-    "ui": (8789, "the pages"),
-    "datasette (explore)": (8790, "ad-hoc SQL over the archive"),
+    # Was prediction.pickem_bridge.py; replaced 2026-09-15 by BoardLive.Relay
+    # (phx/board_live, an Elixir/Bandit process -- this check just probes the
+    # port, so which language is listening does not matter to it). UNLIKE the
+    # old bridge, BoardLive.Relay does not capture entry_legs -- that specific
+    # capability has no replacement, so "up" here no longer implies entry_legs
+    # is still growing. See phx/board_live's Docs tab, "BoardLive.Relay"
+    # section, for the full list of what did and did not carry over.
+    # Owned by the board_live_board_live Windows service since 2026-09-15.
+    # Before that nothing owned it: this probe could report the relay down and
+    # the only remedy was a human remembering `mix phx.server`, which on
+    # 2026-09-15 took ten hours. The same process also carries ParlaySocket,
+    # the Matcher and BoardLive.Archive, so this port being shut means the live
+    # archive has stopped growing too -- check_streams is what reads that.
+    "relay": (8788, "captures live board/account/entry updates from the "
+                    "browser extension -- NOT entry_legs, see comment above; "
+                    "also the live feed + archive (board_live service)"),
     "grafana (dashboards)": (3000, "the dashboards"),
 }
 
@@ -725,10 +648,11 @@ SERVICES = {
 def check_services() -> Check:
     """Is each long-running piece actually accepting connections?
 
-    A TCP connect, not a task state. The bridge in particular is worth knowing
-    about: it is the only path that captures an entry's legs, so while it is
-    down `entry_legs` silently stops growing and nothing else notices -- the
-    ledger sweep keeps working and keeps recording entries with no legs.
+    A TCP connect, not a task state. The relay (8788) is worth knowing about
+    for a different reason than it used to be: entry_legs capture has no
+    replacement at all now (see the SERVICES comment above), so this check
+    can no longer say anything about entry_legs one way or the other --
+    finding that out means reading the code, not watching this port.
     """
     import socket
 
@@ -754,16 +678,25 @@ def check_services() -> Check:
 # Long-lived modules and the scheduled task that is supposed to own each one.
 # Only modules that RUN CONTINUOUSLY belong here: a batch job is expected to
 # have no process most of the time, so its absence says nothing.
+#
+# prediction.pickem_bridge / "algo - bridge" retired 2026-09-15 (superseded by
+# BoardLive.Relay, an Elixir/Bandit process this check has no way to name --
+# it isn't a `python -m X` module, so _python_processes cannot see it)
+# -- see check_orphans' docstring for the real outage that module was the
+# subject of; the incident is real history even though the module is gone.
+#
+# That Elixir process DOES have an owner now: the Windows service
+# board_live_board_live (erlsrv), installed 2026-09-15 by
+# deploy/board_live_service.ps1. It is absent here only because this check
+# greps python command lines; check_services probes its port (8788) instead,
+# which is the reading that matters for it.
+# run.stream / "algo - stream" retired 2026-09-15 alongside check_collector
+# and check_streams_by_sport above (same reason: both existed to supervise
+# this specific module, which is now permanently off).
+# prediction.pickem_ui / "algo - ui" retired 2026-09-16: phx/board_live is
+# the only UI.
 SUPERVISED_MODULES = {
-    "prediction.pickem_bridge": "algo - bridge",
-    "prediction.pickem_ui": "algo - ui",
-    "run.explore": "algo - explore",
     "run.dashboards": "algo - dashboards",
-    # The collector holds websockets and no PORT, so check_services cannot see
-    # it at all -- this is the only check that can. It is also the one most
-    # worth watching: what it captures cannot be re-fetched at any price, so a
-    # task marked Running with nothing behind it loses history silently.
-    "run.stream": "algo - stream",
 }
 
 
@@ -884,66 +817,6 @@ def check_backup() -> Check:
               "python -m run.backup", warn_only=True)
 
 
-def check_ui_is_current() -> Check:
-    """Is the running UI older than the code it is supposed to be serving?
-
-    The failure this exists for: routes were added, tests passed, the files
-    were on disk -- and every new page 404'd, because the long-lived server
-    process still held the module it imported two days earlier. Nothing about
-    that looks wrong from either side. The code is right and the server is
-    running; they are just not the same code.
-
-    Any long-lived Python service has this problem. It is listed as a WARN
-    because a stale server still serves everything it knew about at startup.
-    """
-    import subprocess as sp
-
-    try:
-        out = sp.run(["wmic", "process", "where",
-                      "name='python.exe'", "get", "ProcessId,CommandLine",
-                      "/format:csv"],
-                     capture_output=True, text=True, timeout=20).stdout
-    except Exception as e:  # noqa: BLE001
-        return Check("UI is current", WARN, f"could not inspect: {e}", "")
-    if "pickem_ui" not in out:
-        return Check("UI is current", WARN, "not running",
-                     "Start-ScheduledTask -TaskName 'algo - ui'")
-
-    pids = [int(line.rsplit(",", 1)[-1]) for line in out.splitlines()
-            if "pickem_ui" in line and line.rsplit(",", 1)[-1].strip().isdigit()]
-    if not pids:
-        return Check("UI is current", OK, "running")
-
-    newest_code = max(
-        (p.stat().st_mtime for p in
-         list((ROOT / "prediction").rglob("*.py"))
-         + list((ROOT / "prediction" / "static").rglob("*"))
-         + list((ROOT / "shared").rglob("*.py"))
-         if p.is_file()), default=0)
-
-    try:
-        import datetime as _dt
-        started = min(
-            _dt.datetime.fromisoformat(
-                sp.run(["powershell", "-NoProfile", "-Command",
-                        f"(Get-Process -Id {pid}).StartTime.ToString('o')"],
-                       capture_output=True, text=True,
-                       timeout=20).stdout.strip()).timestamp()
-            for pid in pids)
-    except Exception as e:  # noqa: BLE001
-        return Check("UI is current", WARN, f"could not read start time: {e}", "")
-
-    behind_h = (newest_code - started) / 3600.0
-    if behind_h > 0:
-        return Check("UI is current", WARN,
-                     f"started {behind_h:.1f}h BEFORE the newest code change",
-                     "the running process holds the old modules -- restart it: "
-                     "Stop-ScheduledTask -TaskName 'algo - ui'; "
-                     "Start-ScheduledTask -TaskName 'algo - ui'")
-    return Check("UI is current", OK, "running code newer than itself is not "
-                                      "possible; it is up to date")
-
-
 def check_git() -> Check:
     exe = shutil.which("git") or str(ROOT / ".tools/mingit/cmd/git.exe")
     ok = Path(exe).exists() if exe else False
@@ -955,13 +828,12 @@ def check_git() -> Check:
 CHECKS = (check_python, check_packages, check_locked_versions,
           check_optional_packages,
           check_playwright_browser, check_disk, check_timezone,
-          check_config, check_private_key, check_chrome, check_browser_profile,
+          check_config, check_chrome, check_browser_profile,
           check_database, check_archive, check_payout_table,
-          check_calibration_coverage, check_streams, check_collector,
-          check_streams_by_sport, check_metrics_writable,
+          check_calibration_coverage, check_streams, check_metrics_writable,
           check_raw_snapshots, check_backup,
           check_scheduled_tasks, check_services, check_orphans,
-          check_ui_is_current, check_git)
+          check_git)
 
 
 def run_all() -> list[Check]:

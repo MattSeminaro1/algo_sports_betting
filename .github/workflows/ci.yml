@@ -1,0 +1,107 @@
+# Both test suites, on every push and pull request.
+#
+# WHY THIS IS WORTH HAVING HERE. 2,700+ tests that only ran when someone typed
+# the command are a claim nobody can check. The first clean-checkout run found
+# ten Python tests and six Elixir tests that were silently coupled to this one
+# machine -- not because they were bad tests, but because nothing had ever run
+# them anywhere else.
+#
+# THE RUNNER HAS NO data/ DIRECTORY, and that is the point rather than a
+# limitation. `data/` is gitignored (it holds board.db, the raw payloads and
+# config.local.json), so CI exercises exactly the path a new clone takes. A
+# test that needs this box's real ledger is tagged `:real_data` and excluded
+# here; it still runs by default for anyone who has the data.
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+# A second push supersedes the first: nothing here needs the older answer.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: Python (${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.12 is what the dev box runs; 3.13 catches deprecations early.
+        python: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        # NOT requirements.lock.txt: the lock pins Windows wheels this runner
+        # cannot resolve. The unpinned list is what a new contributor installs.
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run tests
+        # No data/, no config.local.json, no network. Anything that needs them
+        # has to say so rather than depending on this machine by accident.
+        run: python -m pytest -q
+
+  elixir:
+    name: Elixir
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: phx/board_live
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: erlef/setup-beam@v1
+        with:
+          # mix.exs asks for ~> 1.17; these are what the dev box runs, so a
+          # green CI means the same compiler saw the same code.
+          elixir-version: "1.20"
+          otp-version: "29"
+
+      - name: Cache deps and build
+        uses: actions/cache@v4
+        with:
+          path: |
+            phx/board_live/deps
+            phx/board_live/_build
+          key: mix-${{ runner.os }}-${{ hashFiles('phx/board_live/mix.lock') }}
+          restore-keys: mix-${{ runner.os }}-
+
+      - run: mix deps.get
+
+      # Warnings as errors on the SUITE, not on deps: the app's own code has
+      # to stay clean, while a dependency's warning is not this repo's to fix.
+      - run: mix compile --warnings-as-errors
+
+      - name: Run tests
+        # --exclude real_data: six tests are deliberate smoke tests against
+        # this dev box's real data/ directory (its ledger, its scraped board,
+        # its measured correlation table). They cannot pass on a clean
+        # checkout and are not meant to.
+        run: mix test --exclude real_data
+
+      # NO `mix format --check-formatted`, DELIBERATELY, AND IT IS NOT A
+      # STANDARDS QUESTION.
+      #
+      # This repo was developed on Windows with core.autocrlf=true and has CRLF
+      # committed into the blobs themselves -- 517 CRLF lines in pusher.ex in
+      # HEAD alone. The formatter wants LF, so the check fails on every file on
+      # a Linux runner for a reason that has nothing to do with the code.
+      #
+      # The fix is a `.gitattributes` with `text=auto eol=lf` plus a
+      # renormalising commit that touches ~300 files. Worth doing, but on its
+      # own, not smuggled into the commit that adds CI -- and shipping a CI
+      # step that is red from day one for a cosmetic reason is how a team
+      # learns to ignore CI. `mix compile --warnings-as-errors` above still
+      # holds the line on the code itself.

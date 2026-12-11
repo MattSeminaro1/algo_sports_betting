@@ -26,11 +26,27 @@ from pathlib import Path
 
 from curl_cffi import requests
 
+from batch_pickem.pushes import is_pushable
 from shared.names import name_key
 
 ROOT = Path(__file__).resolve().parent.parent
 CACHE = ROOT / "data" / "corr_cache"
 SHRINK_K = 30
+
+# Shared games a pair needs before its series is used in a pooled average. Was
+# 12, which is a third of a WNBA season and thin enough that a pair's own
+# measurement swings wildly -- acceptable when pooling many of them, and it was
+# NOT being pooled.
+MIN_SHARED_GAMES = 12
+# Pairs a stat combination needs before its average is worth anything. Below
+# this the pooled lift is 1.0x -- priced as independent, which is the honest
+# answer rather than a number derived from three pairs.
+MIN_POOLED_PAIRS = 8
+
+# (league, stat_a, stat_b) -> (pooled lift, pairs averaged). Per process: the
+# pooled average is over the pairs on TODAY's board, so it must not outlive the
+# run that computed it.
+_pooled_cache: dict[tuple, tuple[float, int]] = {}
 
 
 @dataclass
@@ -53,6 +69,22 @@ class PairPick:
     b_stat: str = ""
     b_line: float = 0.0
     side: str = "over"  # providers build over/over (or opponents) stacks
+    # What THIS pair measured, kept only so the gap against the pooled lift is
+    # visible in the report rather than hidden. Never used to price anything --
+    # see WNBAProvider._pooled_lift for the r=0.027 reason.
+    measured_lift: float = 0.0
+    measured_n: int = 0
+    # P(value lands exactly on the line), per leg, measured from the same game
+    # logs the lift comes from. Non-zero only for whole-number lines. A push
+    # VOIDS the leg and re-prices the entry one rung down; pricing it as a loss
+    # understates the entry, and reporting "0 pushable" when a 3-pick contains
+    # `Rebounds 7` tells the operator there is no push risk when there is.
+    a_push: float = 0.0
+    b_push: float = 0.0
+
+    @property
+    def pushable(self) -> bool:
+        return self.a_push > 0.0 or self.b_push > 0.0
 
 
 def shrunk_lift(sa: dict, sb: dict, la: float, da: str, lb: float, db: str,
@@ -153,6 +185,104 @@ class WNBAProvider:
             return None
         return {g: sum(v[c] for c in cols) for g, v in games.items()}
 
+    def _push_rate(self, series: dict, line: float, stat: str) -> float:
+        """P(the stat lands EXACTLY on the line), from this player's own games.
+
+        Zero for a half-point line, which cannot be landed on. Measured rather
+        than assumed because the fallback the edge path uses (a board median)
+        exists only for legs with no game log, and this provider always has one
+        -- it is holding the series it computed the lift from.
+        """
+        if not is_pushable(line, stat) or not series:
+            return 0.0
+        vals = list(series.values())
+        if not vals:
+            return 0.0
+        return round(sum(1 for v in vals if abs(v - line) < 1e-9) / len(vals), 4)
+
+    def _pooled_lift(self, logs, rows: list[dict],
+                     stat_a: str, stat_b: str) -> tuple[float, int] | None:
+        """Average same-game lift for a STAT COMBINATION, pooled over every
+        teammate pair on the board -- not this pair's own measurement.
+
+        WHY POOLED, and this is the same finding batch_pickem/corr_bets.py acts
+        on for MLB rather than a new opinion: measured 2026-08-26 on 4,543
+        teammate pairs with 30+ shared games, split chronologically in half, the
+        split-half correlation of PAIR-SPECIFIC lift is r = +0.027. A pair's
+        measured lift carries essentially no information about its own future
+        lift. What replicates is the average per stat combination -- rebounds
+        with rebounds need not behave like points with assists.
+
+        This provider did the opposite until 2026-09-28: it took each pair's own
+        shrunk lift and then `sort(key=lift, reverse=True)`, which is not merely
+        using an unreliable number but SELECTING BY IT -- the same shape as the
+        ranking rule that once maximised reported edge by choosing the
+        worst-quality book. Yesterday it produced a 1.66x "lift (39 games)" on
+        the top play, and the archive holds 34 distinct WNBA games in total, so
+        the figure could not have come from graded history at all.
+
+        Pooling also fixes the selection: every pair sharing a stat combination
+        now gets the same lift, so ranking picks the best COMBINATION -- a real,
+        replicating signal -- instead of the luckiest pair.
+
+        WHAT POOLING ACTUALLY FOUND, measured on 2026-09-28 over 2,102 teammate
+        pairs on that day's board:
+
+            mean 0.998x   median 1.000x   min 0.578x   max 1.642x
+            p90  1.130x   p99    1.282x
+
+        THERE IS NO WNBA SAME-TEAM CORRELATION. Pooled by stat combination it is
+        0.984x for points/pts+rebs, 0.986x for points/pts+rebs+asts, 1.010x for
+        points/rebounds, 0.957x for rebounds/rebounds -- at or slightly BELOW
+        independence over 100-170 pairs each. So this provider now returns
+        nothing most days, and that is the correct output rather than a failure.
+
+        It also makes basketball sense, which is the part that should have been
+        asked first: teammates share possessions and shots, so one player's big
+        night partly comes AT ANOTHER'S EXPENSE. MLB is the opposite -- a team
+        scoring runs lifts everyone's counting stats -- and its pooled lift is a
+        genuine 1.107x-1.136x. The old code carried MLB's assumption into a
+        sport where the mechanism runs backwards.
+
+        For scale on what the old selection did: not one of those 2,102 pairs
+        reached 1.66x, the lift printed on yesterday's +87% EV top play. That
+        number was the extreme tail of a noise distribution, and
+        `sort(key=lift, reverse=True)` existed to find it.
+        """
+        key = ("WNBA",) + tuple(sorted([stat_a.lower(), stat_b.lower()]))
+        if key in _pooled_cache:
+            return _pooled_cache[key]
+
+        lifts: list[float] = []
+        for x, y in combinations(rows, 2):
+            tx, ty = x.get("player_team"), y.get("player_team")
+            if not tx or tx != ty:
+                continue
+            if x["player_display_name"] == y["player_display_name"]:
+                continue
+            if sorted([(x.get("stat_type") or "").lower(),
+                       (y.get("stat_type") or "").lower()]) != list(key[1:]):
+                continue
+            sx = self._series(logs, x["player_display_name"], x.get("stat_type", ""))
+            sy = self._series(logs, y["player_display_name"], y.get("stat_type", ""))
+            if not sx or not sy:
+                continue
+            got = shrunk_lift(sx, sy, float(x["line_score"]), "over",
+                              float(y["line_score"]), "over",
+                              min_shared=MIN_SHARED_GAMES)
+            if got:
+                lifts.append(got[0])
+
+        if len(lifts) < MIN_POOLED_PAIRS:
+            # Not enough pairs to average over. 1.0x is the honest answer: it
+            # prices the stack as independent rather than inventing a lift, and
+            # the caller drops anything at or below 1.02x.
+            out = (1.0, len(lifts))
+        else:
+            out = (round(sum(lifts) / len(lifts), 3), len(lifts))
+        _pooled_cache[key] = out
+        return out
+
     def top_pairs(self, board: list[dict], date: str, top_n: int = 6) -> list[PairPick]:
         rows = _standard_rows(board, "WNBA")
         logs = self._logs()
@@ -166,20 +296,38 @@ class WNBAProvider:
             if not sa or not sb:
                 continue
             res = shrunk_lift(sa, sb, float(a["line_score"]), "over",
-                              float(b["line_score"]), "over", min_shared=12)
-            if res is None or res[0] <= 1.05:
+                              float(b["line_score"]), "over",
+                              min_shared=MIN_SHARED_GAMES)
+            if res is None:
                 continue
-            lift, n = res
+            measured, n = res
+            # THE POOLED VALUE PRICES IT; the pair's own measurement is carried
+            # for display only. See _pooled_lift.
+            pooled = self._pooled_lift(logs, rows, a.get("stat_type", ""),
+                                       b.get("stat_type", ""))
+            if pooled is None:
+                continue
+            lift, pooled_n = pooled
+            if lift <= 1.05:
+                continue      # this stat combination shows no pooled correlation
             picks.append(PairPick(
-                "WNBA", "same-team", round(lift, 3), n, round(0.25 * lift, 4),
+                "WNBA", "same-team", round(lift, 3), pooled_n, round(0.25 * lift, 4),
                 f"OVER {a['player_display_name']} ({ta}) {a['stat_type']} {a['line_score']}",
                 f"OVER {b['player_display_name']} ({tb}) {b['stat_type']} {b['line_score']}",
                 ta,
                 a_player=a["player_display_name"], a_stat=a.get("stat_type", ""),
                 a_line=float(a["line_score"]), b_player=b["player_display_name"],
                 b_stat=b.get("stat_type", ""), b_line=float(b["line_score"]),
-                side="over"))
-        picks.sort(key=lambda p: p.lift, reverse=True)
+                side="over",
+                measured_lift=round(measured, 3), measured_n=n,
+                a_push=self._push_rate(sa, float(a["line_score"]),
+                                       a.get("stat_type", "")),
+                b_push=self._push_rate(sb, float(b["line_score"]),
+                                       b.get("stat_type", ""))))
+        # Ranked by pooled lift, so this now selects the best STAT COMBINATION
+        # rather than the luckiest pair. A tie-break on the pooled sample size
+        # prefers the combination measured on more pairs.
+        picks.sort(key=lambda p: (p.lift, p.n), reverse=True)
         return picks[:top_n]
 
 
@@ -299,7 +447,27 @@ class TennisProvider:
 
 class Dota2Provider:
     """Same-team pairs on per-map kills. Board lines are 'Maps 1-2 Kills'
-    sums, so lines are halved per map -- an approximation, flagged in note."""
+    sums, so lines are halved per map -- an approximation, flagged in note.
+
+    CARRIES THE DEFECT WNBAProvider WAS FIXED FOR ON 2026-09-28, deliberately
+    left in place rather than changed blind. It takes each pair's OWN shrunk
+    lift and then `sort(key=lift, reverse=True)`, which selects the maximum of a
+    distribution whose split-half reliability was measured at r = 0.027. For
+    WNBA that turned out to be selecting pure noise: pooled, the lift is 0.998x.
+
+    It is NOT fixed here because the mechanism genuinely differs by sport and
+    this file has no esports data to measure with. In Dota2 and LoL a team that
+    wins snowballs -- gold, objectives and kills accrue together -- so a real
+    positive teammate correlation is plausible in a way it is not in basketball,
+    where teammates substitute for each other. Pooling without being able to
+    verify the result would be swapping one unverified number for another.
+
+    What is needed is the same pooled measurement run against the OpenDota/LoL
+    history: if the pooled lift is ~1.0x, this provider should return nothing
+    like the WNBA one now does; if it is genuinely above 1.0x, it should price
+    at the pooled value and stop ranking by the per-pair figure either way.
+    Same for LoLProvider and CS2Provider.
+    """
 
     league = "Dota2"
 

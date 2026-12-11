@@ -89,14 +89,31 @@ def _norm_team(t: str) -> str:
     return TEAM_ALIASES.get(t, t)
 
 
-def load_legs() -> list[Leg]:
+def load_legs(line_shift: bool | None = None) -> list[Leg]:
+    """Standard legs priced AT their PrizePicks line.
+
+    Normally that means line_match only. With `line_shift_legs` set in
+    config.local.json (or line_shift=True), a mismatched leg whose shifted
+    price passed every guard is priced from shift_prob_over instead -- see
+    batch_pickem/line_shift.py. Off unless a person turns it on.
+    """
+    if line_shift is None:
+        from shared.config import get_line_shift_legs
+        line_shift = get_line_shift_legs()
     legs: list[Leg] = []
     with MATCHED_JSONL.open(encoding="utf-8") as f:
         for line in f:
             m = json.loads(line)
-            if not m.get("line_match") or (m.get("pp_tier") or "standard") != "standard":
+            if (m.get("pp_tier") or "standard") != "standard":
                 continue
-            po, pu = m.get("fair_prob_over"), m.get("fair_prob_under")
+            if m.get("line_match"):
+                po, pu = m.get("fair_prob_over"), m.get("fair_prob_under")
+            elif (line_shift and m.get("shift_prob_over") is not None
+                  and m.get("shift_guard") is None):
+                po = m["shift_prob_over"]
+                pu = 1 - po
+            else:
+                continue
             if po is None:
                 continue
             side, prob = ("over", po) if po >= pu else ("under", pu)
@@ -439,8 +456,8 @@ def recommend(date: str | None = None, top: int = 5,
         n_all = len(legs)
         legs = in_slate(legs)
         if len(legs) < n_all:
-            print(f"Dropped {n_all - len(legs)} leg(s) whose games fall outside "
-                  f"the current slate (future-week board postings)")
+            print(f"Dropped {n_all - len(legs)} leg(s) whose games start past "
+                  f"the betting horizon (see batch_pickem.daily.BET_HORIZON_H)")
     print(f"Usable legs (standard, line-matched, book>={MIN_LEG_PROB}): {len(legs)}")
     by_league: dict[str, list[Leg]] = {}
     for l in legs:

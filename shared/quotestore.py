@@ -25,9 +25,8 @@ restart needs to come back without paying for a reseed.
 
 Tick history belongs in `shared/eventlog.py`, which already exists for exactly
 that, is append-only and crash-safe, and orders replay by ingest_ts. Duplicating
-it here would give a second, worse answer to a solved problem. (The ParlayAPI
-stream is not yet wired into the eventlog -- `run/collect.py` logs only Kalshi
-and DKeX. That is the natural follow-on.)
+it here would give a second, worse answer to a solved problem. (Durable tick
+history is now written by phx/board_live's BoardLive.Archive.)
 
 TWO TIMESTAMPS, FOR THE REASON envelope.py GIVES
 ------------------------------------------------

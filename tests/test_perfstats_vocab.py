@@ -23,7 +23,8 @@ import pytest
 # accountstore, not for use: it REGISTERS the `entries` table. perfstats only
 # reads it, so without this the schema never exists and every query here fails
 # with "no such table". Lazy registration has caught four test files now.
-from shared import accountstore, db, perfstats, results  # noqa: F401
+from research import perfstats
+from shared import accountstore, db, results  # noqa: F401
 
 
 def entry(eid, result, bet, won, to_win=None, size=3, sport="MLB",

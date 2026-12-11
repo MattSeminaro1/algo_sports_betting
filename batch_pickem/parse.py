@@ -65,7 +65,7 @@ PLAYER_FIELDS = [
 # record, one field populated and one blank.
 #
 # Nothing downstream survives that. Every consumer keys on
-# `player_display_name` (match.py, price_tiers.py, correlation.py,
+# `player_display_name` (match.py, price_tiers.py, research/correlation.py,
 # settle_board.py, daily.py), so a blank name is a row that cannot be matched
 # to a book, cannot enter a play, and cannot be printed. It does not error --
 # it silently disappears, which is why it went unnoticed.

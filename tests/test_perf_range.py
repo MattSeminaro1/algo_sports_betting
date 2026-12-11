@@ -60,36 +60,3 @@ def test_every_offered_range_is_answerable(ledger):
         out = accountstore.performance(key)
         assert out["range"] == key
         assert "deposits_cents" in out
-
-
-# ----------------------------------------------------------- the page half
-
-def js():
-    import pathlib
-
-    return (pathlib.Path(__file__).resolve().parents[1] / "prediction"
-            / "static" / "perf.js").read_text(encoding="utf-8")
-
-
-def test_the_range_dependent_cards_render_before_the_whole_history_ones():
-    """Order is the whole fix. `insights` must be appended AFTER the money
-    cards, not before them."""
-    src = js()
-    money = src.index('card("Money in and out"')
-    whole = src.index("const whole = insights(d.insights)")
-    assert money < whole, (
-        "the whole-archive insights are rendered above the range-dependent "
-        "money cards again -- the chips will look dead")
-
-
-def test_the_page_says_which_half_ignores_the_range():
-    """A section that silently ignores the control above it reads as a bug."""
-    src = js()
-    assert "Whole history below" in src
-    assert "do not apply" in src
-
-
-def test_insights_is_not_also_rendered_at_the_top():
-    """Rendered twice would put it back above the money cards."""
-    src = js()
-    assert src.count("insights(d.insights)") == 1

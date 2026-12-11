@@ -3,18 +3,6 @@ config.local.json
 *.pem
 *.key
 
-# Terraform. BOTH of these hold the ParlayAPI key in plaintext: tfvars because
-# you type it there, and state because Terraform records every variable it was
-# given, sensitive or not. Marking a variable sensitive hides it from console
-# OUTPUT only -- it is still written to the state file.
-deploy/terraform/*.tfvars
-deploy/terraform/*.tfstate
-deploy/terraform/*.tfstate.*
-deploy/terraform/.terraform/
-deploy/terraform/.terraform.lock.hcl
-deploy/terraform/crash.log
-!deploy/terraform/*.tfvars.example
-
 # Data + scraped output
 data/
 !data/.gitkeep
@@ -34,3 +22,8 @@ __pycache__/
 # PowerShell redirection artefact: 2>$null inside a double-quoted string
 # creates a literal file called '$null'. Committed once already.
 $null
+
+# Erlang crash dumps. One got committed by a `git add -A` on 2026-09-16 --
+# 83,000 lines of VM state, from a `bin/board_live eval` run without the
+# service env. No secrets in it, but it has no business in history.
+erl_crash.dump

@@ -27,7 +27,7 @@ this module should grow into by accident.
 THE SLIP IS STILL NOT HERE
 --------------------------
 An unplaced slip never touches the network -- measured, 271 frames with a slip
-open and not one carried it (docs/live_ui.md). /v1/entries returns entries you
+open and not one carried it (docs/live_ui.md, deleted 2026-09-16; see git history). /v1/entries returns entries you
 have ALREADY PLACED. Nothing server-side can see a lineup you are still
 building; that remains the browser extension's job.
 """
@@ -137,21 +137,49 @@ def backfill_transactions(sc: PrizePicksScraper, months_back: int = 36,
 
     now = datetime.datetime.now()
     total, empty_run, months = 0, 0, []
+    # Every month is RECONCILED, not just written: the feed is compared against
+    # the store before the upsert, so the run can say what was actually wrong
+    # (see accountstore.reconcile_transactions). Summed across the walk.
+    check = {"missing": 0, "changed": 0, "extra": 0, "failed_months": [],
+             "examples": {"missing": [], "changed": [], "extra": []}}
     y, m = now.year, now.month
     for _ in range(months_back):
         url = f"{TXN_URL}?month={_MONTHS[m - 1]}&year={y}"
+        key = f"{y}-{m:02d}"
         try:
             doc = sc.get_json(url)
         except ScrapeError as e:
             print(f"  {_MONTHS[m-1]} {y}: {type(e).__name__} {str(e)[:60]}")
+            # 404 IS THE END OF THE LEDGER, not a failed fetch. Measured
+            # 2026-09-16 with a --full walk: every month back to 2025-01 answered
+            # (empty or not), and 2024-12, -11, -10 all returned 404 -- the
+            # endpoint does not serve anything older. Counting those as failed
+            # months would mark every daily check "needs attention" forever, and
+            # walking on past them is requests for nothing.
+            if "HTTP 404" in str(e):
+                check["history_ends"] = key
+                break
+            # A month that could not be fetched was not checked. Recorded, so
+            # "0 discrepancies" can never be read off a walk that saw nothing.
+            check["failed_months"].append(key)
             doc = None
         rows = accountstore.unwrap_transactions(doc) if doc is not None else []
-        n = accountstore.record_transactions(rows) if rows else 0
+        # An EMPTY page is still reconciled when the fetch succeeded, so stored
+        # rows under a month the feed now reports as empty show up as `extra`.
+        rep = (accountstore.reconcile_transactions(rows, month=key)
+               if doc is not None else None)
+        n = rep["written"] if rep else 0
+        if rep:
+            for k in ("missing", "changed", "extra"):
+                check[k] += rep[k]
+                check["examples"][k].extend(rep["examples"][k])
         total += n
         if rows:
             empty_run = 0
-            months.append(f"{y}-{m:02d}")
-            print(f"  {_MONTHS[m-1]} {y}: {n} row(s)")
+            months.append(key)
+            print(f"  {_MONTHS[m-1]} {y}: {n} row(s)"
+                  + (f" -- {rep['missing']} missing, {rep['changed']} changed"
+                     if rep and (rep["missing"] or rep["changed"]) else ""))
         else:
             empty_run += 1
             if stop_after_empty and empty_run >= stop_after_empty:
@@ -161,7 +189,9 @@ def backfill_transactions(sc: PrizePicksScraper, months_back: int = 36,
         m -= 1
         if m == 0:
             m, y = 12, y - 1
-    return {"rows": total, "months": months}
+    for k in check["examples"]:
+        check["examples"][k] = check["examples"][k][:5]
+    return {"rows": total, "months": months, "check": check}
 
 
 def discover_transactions(sc: PrizePicksScraper,
@@ -371,6 +401,67 @@ def discover(wait_minutes: float = 5.0) -> bool:
         return True
 
 
+def _reconcile_lifetime(sc, attrs: dict, check: dict) -> dict:
+    """The daily correctness check: are the stored money totals right?
+
+    The two-month walk that runs before this already fixed any row in those
+    months that was missing or stale (its `check`). What it cannot see is a
+    whole OLDER month that never made it into the store. /users/current's
+    lifetime deposited_amount is the independent total that can: if the
+    ledger sums to less, walk every month back 36 and report whatever gap is
+    left.
+
+    EVERY month, not the early-stopping walk. That walk halts after four empty
+    months in a row, and a gap in the store is exactly the case where betting
+    history has a hole: on 2026-09-16 it walked Sep..Jun 2026, found May..Feb
+    2026 empty, and stopped -- never reaching the whole of Jan-Jul 2025 behind
+    a ten-month break. The note that used to sit here claimed "the endpoint
+    does not serve older history"; that was never measured, it was this early
+    stop. 36 requests, and only on days the totals disagree -- once the
+    history is in, the gap closes and this branch stops running.
+
+    `ok` means every month walked was fetched and nothing is left that this
+    could not fix (no `extra` rows). `corrected` counts what this run changed.
+    The lifetime gap is reported alongside, NOT folded into `ok`: a gap that
+    survives a full 36-month walk is something the ledger genuinely cannot
+    explain (history older than 36 months, or deposited_amount counting
+    something the ledger does not), and marking every run failed for it
+    would teach whoever reads the flag to ignore it.
+    """
+    from shared import accountstore
+
+    out = {"months_checked": 2, "missing": check["missing"],
+           "changed": check["changed"], "extra": check["extra"],
+           "failed_months": list(check["failed_months"]),
+           "examples": check["examples"], "deep_walk": False}
+    gap = accountstore.lifetime_deposit_gap(
+        accountstore._cents(attrs.get("deposited_amount")))
+    if gap["gap_cents"] and gap["gap_cents"] > 0:
+        print(f"  ledger deposits short of lifetime by "
+              f"${gap['gap_cents'] / 100:,.2f}; walking further back")
+        deep = backfill_transactions(sc, months_back=36, stop_after_empty=0)
+        out["deep_walk"] = True
+        out["months_checked"] = len(deep["months"])
+        # missing/changed ADD: the deep walk re-covers the two months just
+        # fixed, finds them clean, and contributes only older months. `extra`
+        # is REPLACED: it is never fixed, so the re-walk would count the same
+        # stored-but-absent rows a second time.
+        for k in ("missing", "changed"):
+            out[k] += deep["check"][k]
+        out["extra"] = deep["check"]["extra"]
+        out["failed_months"] = sorted(set(out["failed_months"])
+                                      | set(deep["check"]["failed_months"]))
+        # The newest month PrizePicks answered 404 for, if the walk reached
+        # one: the ledger has nothing from here back, so any gap left is
+        # deposits older than the ledger itself.
+        out["history_ends"] = deep["check"].get("history_ends")
+        gap = accountstore.lifetime_deposit_gap(gap["account_cents"])
+    out["lifetime_deposits"] = gap
+    out["corrected"] = out["missing"] + out["changed"]
+    out["ok"] = not out["failed_months"] and not out["extra"]
+    return out
+
+
 def daily(headless: bool = False) -> dict:
     """The once-a-day job. Cheap on purpose.
 
@@ -416,6 +507,8 @@ def daily(headless: bool = False) -> dict:
                 res["entries_written"] = accountstore.record_entries(entries)
                 res["ledger"] = backfill_transactions(sc, months_back=2,
                                                       stop_after_empty=2)
+                res["reconcile"] = _reconcile_lifetime(
+                    sc, attrs, res["ledger"]["check"])
         except Exception as e:  # noqa: BLE001 -- see below
             # MINING STILL RUNS, WHATEVER KILLED THE FETCH.
             #
@@ -470,6 +563,7 @@ def daily(headless: bool = False) -> dict:
                 failure = e
         finally:
             run.update(entries_written=res.get("entries_written"),
+                       reconcile=res.get("reconcile"),
                        mined=res.get("mined"), entries_total=st.get("entries"),
                        balance_cents=res.get("balance_cents"),
                        signed_in=int(signed_in),

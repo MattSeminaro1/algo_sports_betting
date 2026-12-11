@@ -44,6 +44,7 @@ from shared.names import name_key
 from batch_pickem.payouts import (IMPLIED_GOBLIN_PROB_2PICK, IMPLIED_GOBLIN_PROB_3PICK,
                              entry_multiplier)
 from shared import boardedge
+from shared.config import get_board_source
 
 ROOT = Path(__file__).resolve().parent.parent
 BOARD = ROOT / "data" / "board_latest.jsonl"
@@ -259,23 +260,46 @@ def _tonight_cutoff():
     return _local_midnight(1)
 
 
-def _slate_cutoff():
-    """Games starting at/after this belong to a FUTURE slate, not this one.
+# How far ahead a recommendation may reach, in hours from the moment it is made.
+#
+# WAS LOCAL MIDNIGHT TWO DAYS OUT, NOW A ROLLING 24 HOURS (2026-10-12). The
+# calendar version answered "tonight and tomorrow" no matter when it ran, so the
+# 09:15 scan offered games 39 hours away and the 17:00 one 31. A rolling cap
+# answers the question actually being asked -- what can be bet on in the next
+# day -- and it tightens as the day goes on rather than widening.
+#
+# WHAT IT COSTS, measured on the live board at 2026-10-12 19:05: 452 standard
+# rows inside 24 hours, 60 in the 24-48 hour band and 508 beyond 48 hours. So
+# the cap gives up about an eighth of the near-term pool and excludes a
+# next-week tail larger than the band between. The scans at 09:15, 12:45, 17:00
+# and 20:45 each see a different 24 hours, so a game dropped by the morning run
+# is offered by the evening one -- closer to its start, which is where the
+# board is best priced.
+#
+# THE ORIGINAL REASON FOR BOUNDING THIS AT ALL still holds and is why the
+# number may tighten but must never be removed: on 2026-09-01, with only "has
+# it started yet" as a guard, UNDER Tre' Harris and UNDER Carnell Tate -- both
+# Sept-14 games -- were the highest-probability legs on the board and became
+# the partner for all three flashes at once. Such an entry ties the money up
+# for two weeks, and a same-slate pair's measured lift says nothing about it.
+#
+# BoardLive.Recommendations.Shortlist's `@max_hours_ahead` is the same number
+# for the Elixir recommender. Two definitions rather than one because they are
+# two languages; if this moves, that moves, and a test in each pins it.
+BET_HORIZON_H = 24
 
-    The board carries props for games weeks out -- NFL Week 1 lines sit on it
-    from August -- and until this existed nothing bounded how far AHEAD a leg
-    could be. Only flashes were checked (_flash_reject_reason); everything else
-    was gated solely on 'has it started yet'. On 2026-09-01 that put UNDER Tre'
-    Harris and UNDER Carnell Tate, both Sept-14 games, into every top play: they
-    were the highest-probability legs on the board, so they became the partner
-    for all three flashes at once. Such an entry ties the money up for two
-    weeks, and a same-slate pair's measured lift says nothing about it.
+
+def _slate_cutoff():
+    """Games starting at/after this are outside the betting horizon.
+
+    See BET_HORIZON_H for the measurement and for why the bound exists at all.
     """
-    return _local_midnight(2)
+    return (datetime.datetime.now(datetime.timezone.utc)
+            + datetime.timedelta(hours=BET_HORIZON_H))
 
 
 def _in_slate(legs: list) -> list:
-    """Legs whose game falls inside the current slate (see _slate_cutoff).
+    """Legs whose game starts inside the betting horizon (see BET_HORIZON_H).
 
     A leg with no start time on the board is KEPT here -- _apply_locks already
     drops it, with a reason that names the player, and duplicating that rule
@@ -292,6 +316,97 @@ def _in_slate(legs: list) -> list:
             continue
         out.append(l)
     return out
+
+
+# Best-side shifted probability a watchlist leg needs. 0.55 is roughly a
+# 3-pick's per-leg breakeven at the p25 quote (FINDINGS.md §2: 56.7%), less a
+# little so the list shows what is NEAR playable, not only what clears it.
+WATCHLIST_MIN_P = 0.55
+
+
+def section_line_shift_watchlist(top: int = 10) -> str:
+    """Line-shifted standard legs, LISTED AND NOT PLAYED.
+
+    batch_pickem/line_shift.py prices a PrizePicks line the books did not
+    quote. Its backtest is close to calibrated since 2026-10-15 but mostly on
+    goblin/demon rungs, not these standard lines, so these are
+    shown to be watched and graded (run.snapshot_lines records them,
+    `python -m batch_pickem.line_shift --calibration` grades them) -- never
+    folded into TOP PLAYS, unless a person sets `line_shift_legs`.
+    """
+    if not MATCHED.exists() or not _board_fresh():
+        return "  (no fresh match)"
+    smap, cutoff = _start_map(), _slate_cutoff()
+    rows = []
+    with MATCHED.open(encoding="utf-8") as f:
+        for line in f:
+            m = json.loads(line)
+            po = m.get("shift_prob_over")
+            if (po is None or m.get("shift_guard") is not None
+                    or (m.get("pp_tier") or "standard") != "standard"):
+                continue
+            t = smap.get(name_key(m.get("player") or ""))
+            if smap and t is not None and t >= cutoff:
+                continue
+            side, p = ("OVER", po) if po >= 0.5 else ("UNDER", 1 - po)
+            if p >= WATCHLIST_MIN_P:
+                rows.append((p, side, m))
+    out = ["  NOT PLAYS -- priced at a line the books did not quote, and being "
+           "graded\n  before any of it is trusted (batch_pickem/line_shift.py)."]
+    if not rows:
+        out.append(f"  none at >= {WATCHLIST_MIN_P:.0%} inside the "
+                   f"{BET_HORIZON_H}h horizon that passed every guard")
+    for p, side, m in sorted(rows, key=lambda r: -r[0])[:top]:
+        out.append(
+            f"  {p:.3f} {side:<5} {m['player']} ({m.get('player_team') or '?'}, "
+            f"{m['league']}) {m['pp_stat']} {m['pp_line']}  "
+            f"[book {m['book_line']}, {m['shift_method']}, "
+            f"{m['n_books']} book{'s' if m['n_books'] != 1 else ''}]")
+    return "\n".join(out)
+
+
+def _apply_paper_suppression() -> None:
+    """Drop sections the PAPER RECORD has measured as losing.
+
+    THE ONLY PLACE A MEASUREMENT CHANGES WHAT GETS RECOMMENDED, and it can only
+    ever subtract. That is the repo's existing rule, from shared/alerts.py: a
+    simulation may turn something off, never on. "This looks profitable in the
+    record" is the claim this project has been wrong about most often -- a
+    correlation lift that replicated at r = 0.027, a ranking rule that maximised
+    edge by choosing the worst book, a 67.5% goblin rate that pays -41%. Losing
+    is the easier thing to establish: a negative return over thirty entries is
+    evidence; a positive one is a coin that came up heads.
+
+    Nothing is written down. run.paper derives the suppression from the record
+    every time it is asked, so it cannot outlive the evidence for it -- a section
+    comes back on its own when its return does.
+
+    WHY THE DROP IS ANNOUNCED IN _DROPS: a play vanishing from TOP PLAYS with no
+    reason given is indistinguishable from the model not finding one, and this
+    report's whole design is that the absence of a recommendation says WHY.
+    """
+    try:
+        from run.paper import suppressed_sections
+    except Exception:  # noqa: BLE001 -- the report must never fail over this
+        return
+    try:
+        sup = {d["section"] for d in suppressed_sections()
+               if d.get("source") == "batch"}
+    except Exception:  # noqa: BLE001 -- an unreadable record suppresses nothing
+        return
+    if not sup:
+        return
+    before = len(_PLAYS)
+    kept = [p for p in _PLAYS if p.section not in sup]
+    for p in _PLAYS:
+        if p.section in sup:
+            _bump(_DROPS.setdefault("reasons", {}),
+                  f"section {p.section} is suppressed: the paper record has it "
+                  f"losing (python -m run.paper --sections)")
+    _PLAYS[:] = kept
+    if before != len(kept):
+        print(f"suppressed {before - len(kept)} play(s) from measured-losing "
+              f"section(s): {', '.join(sorted(sup))}")
 
 
 def _apply_locks(tonight_only: bool = False) -> None:
@@ -348,11 +463,23 @@ def _apply_locks(tonight_only: bool = False) -> None:
             latest = max(starts)
             if latest >= slate:                 # a future slate -> not today's
                 _bump(reasons, f"leg starts "
-                      f"{latest.astimezone().strftime('%b %d')}, outside the "
-                      f"current slate")
+                      f"{latest.astimezone().strftime('%b %d %H:%M')}, past "
+                      f"the {BET_HORIZON_H}h horizon")
                 continue
-            if cutoff and earliest >= cutoff:   # starts after tonight -> skip
-                _bump(reasons, "starts after tonight (--tonight)")
+            # THE LATEST LEG, NOT THE EARLIEST, and the difference is the
+            # whole flag. `earliest >= cutoff` only drops an entry whose FIRST
+            # game is already tomorrow -- so a 3-leg with one game tonight and
+            # two tomorrow survived "--tonight" untouched. Observed on
+            # 2026-09-26: the top play paired Sam Leavitt (CFB, 18:30 tonight)
+            # with two Indiana Fever legs starting 15:00 the NEXT DAY, and the
+            # report's own "locks in 6h46m" hid it, because that line reports
+            # the earliest leg too.
+            #
+            # An entry is tonight's only when EVERY leg is, which is exactly
+            # what `latest` says -- the same quantity the slate check above
+            # already uses, and this being the odd one out was the bug.
+            if cutoff and latest >= cutoff:     # a leg lands tomorrow -> skip
+                _bump(reasons, "a leg starts after tonight (--tonight)")
                 continue
             p.locks_in_min = mins
         survivors.append(p)
@@ -417,6 +544,21 @@ def _app_leg(side: str, player: str, stat: str, line, team: str = "",
 
 
 def _load_board() -> list[dict]:
+    """The scraped board, or [] when there is not one.
+
+    NO BOARD IS AN ANSWER, NOT A CRASH. This raised FileNotFoundError on a
+    missing file, which every caller inherited -- including
+    `_format_fair_pairs_mlb`, whose job is to format a HEADER and which
+    therefore could not run at all without a scrape sitting on disk. Found by
+    standing the test suite up on a clean checkout, where `data/` is
+    gitignored and nothing exists yet.
+
+    Callers already treat an empty board as "nothing to say" (`_flash_info`
+    returns None, `_model_legs` returns []), so [] is the shape they want.
+    Freshness is a separate question and stays with `_board_fresh`.
+    """
+    if not BOARD.exists():
+        return []
     with BOARD.open(encoding="utf-8") as f:
         return [json.loads(l) for l in f]
 
@@ -794,7 +936,18 @@ def section_provider_correlation(date: str) -> str:
             continue
         picks = res or []
         if not picks:
-            lines.append("  no qualifying pairs today (lift > 1.05 with enough history)")
+            # NOT A FAILURE, and for WNBA it is the measured answer. Pooled over
+            # 2,102 teammate pairs the same-team lift is 0.998x -- teammates
+            # share possessions, so one player's big night partly comes at
+            # another's expense, the opposite of MLB where runs lift everyone.
+            # An empty section that reads like a broken feed invites someone to
+            # "fix" it back into selecting the luckiest pair.
+            extra = (" -- pooled WNBA same-team lift measures ~1.0x, so no "
+                     "correlation edge exists to find; see "
+                     "WNBAProvider._pooled_lift"
+                     if prov.league == "WNBA" else "")
+            lines.append("  no qualifying pairs today (pooled lift > 1.05 with "
+                         f"enough pairs){extra}")
             continue
         for p in picks:
             pair_players = [_player_of(p.a_desc), _player_of(p.b_desc)]
@@ -805,6 +958,19 @@ def section_provider_correlation(date: str) -> str:
             # model from stacking two sub-50% overs as if they were coin flips.
             joint, anchored = _book_anchored_joint(p, book_over)
             pair_note = " (book-anchored)" if anchored else ""
+            # A WHOLE-NUMBER LINE CAN PUSH, and the report used to say
+            # "pushable legs: 0/603" while the top play contained `Rebounds 7`
+            # -- that counter belongs to the edge path and never saw these legs.
+            # A push voids the leg and re-prices the entry one rung down, so it
+            # is neither a win nor a loss; saying nothing told the operator
+            # there was no push risk.
+            if getattr(p, "pushable", False):
+                pair_note += (f" [PUSH RISK: "
+                              + ", ".join(
+                                  f"{name} {rate:.0%}" for name, rate in
+                                  ((_player_of(p.a_desc), p.a_push),
+                                   (_player_of(p.b_desc), p.b_push)) if rate)
+                              + "]")
             pair_app = [_provider_desc_to_app(p.a_desc, dnp),
                         _provider_desc_to_app(p.b_desc, dnp)]
             if p.kind == "opponents":
@@ -826,7 +992,15 @@ def section_provider_correlation(date: str) -> str:
             # same-team pair -> complete with the best real 3rd-team edge leg
             mult3 = entry_multiplier(3, 0)
             fair_ev = mult3 * (joint * 0.5) - 1.0
-            lines.append(f"  lift {p.lift:.2f}x ({p.n} games)  pair joint={joint:.3f}"
+            # POOLED lift, with the pair's own measurement shown beside it so
+            # the gap is visible. `p.n` is now the number of PAIRS averaged, not
+            # games -- see WNBAProvider._pooled_lift for why pair-specific lifts
+            # are not priced (split-half r = 0.027).
+            meas = (f"; this pair measured {p.measured_lift:.2f}x on "
+                    f"{p.measured_n} shared games but pair-specific lifts do "
+                    f"not replicate" if getattr(p, "measured_n", 0) else "")
+            lines.append(f"  pooled lift {p.lift:.2f}x ({p.n} pairs{meas})  "
+                         f"pair joint={joint:.3f}"
                          f"{pair_note}  (fair-third EV@{mult3:g}x {fair_ev:+.1%})")
             lines.append(f"      {p.a_desc}")
             lines.append(f"      {p.b_desc}")
@@ -974,8 +1148,8 @@ def _flash_reject_reason(r: dict) -> str:
     if (t - now).total_seconds() <= 60:
         return f"{who}: already locked"
     if t >= _slate_cutoff():
-        return (f"{who}: starts {t.astimezone().strftime('%b %d')}, "
-                f"outside the current slate")
+        return (f"{who}: starts {t.astimezone().strftime('%b %d %H:%M')}, "
+                f"past the {BET_HORIZON_H}h horizon")
     return ""
 
 
@@ -1077,6 +1251,12 @@ def _complete_pair(section, pair_joint, sample_n, pair_app_legs, pair_players,
         return None
     completions.sort(reverse=True, key=lambda c: c[0])
     ev, j3, app, weak, comp_player, flash_pl = completions[0]
+    # `sample_n` is whatever the caller's lift was measured over: GAMES for the
+    # MLB fair-line section, and since 2026-09-28 PAIRS AVERAGED for the
+    # provider sections, which now pool instead of using a pair's own lift. The
+    # threshold was written for game counts, so a pooled lift over 8-19 pairs
+    # reports LOW -- stricter than the evidence strictly warrants, and the right
+    # direction to be wrong in for a number that decides what gets bet.
     conf = "LOW" if (weak or sample_n < 20) else "MED"
     _PLAYS.append(Play(
         ev=ev, section=section, n_legs=3, breakeven=1 / j3,
@@ -1164,7 +1344,16 @@ def section_promos(date: str) -> str:
                     p_flash = lp.prob_over
         src = "model"
         if p_flash is None:
-            from shared import boardedge
+            # NO LOCAL `from shared import boardedge` HERE. boardedge is
+            # imported at module scope; re-importing it inside this branch
+            # rebound the name as a FUNCTION LOCAL for the whole of
+            # section_promos, so the later boardedge.tier_prob call below blew
+            # up with UnboundLocalError on every run where this branch did not
+            # execute -- i.e. whenever the MLB model produced a flash
+            # probability and we never fell through to the measured path.
+            # Latent for as long as the branch happened to run; killed the
+            # 2026-09-15 run outright, AFTER the board was scraped and priced,
+            # while building the report.
             measured = boardedge.flash_hit_rate()
             if measured and not measured["thin"]:
                 p_flash = measured["rate"]
@@ -1295,12 +1484,42 @@ def section_promos(date: str) -> str:
 DEFAULT_QUOTA_FLOOR = 0
 
 
-def main() -> None:
+def _board_step(board_source: str) -> tuple[str, str]:
+    """(module to run, banner) for the board step of main().
+
+    "parlayapi" reads PrizePicks' board off ParlayAPI and sends nothing to
+    PrizePicks; anything else is the headed-Chrome scrape.
+    """
+    if board_source == "parlayapi":
+        return ("batch_pickem.parlay_board",
+                "[1/3] Fetching board from ParlayAPI (board_source=parlayapi; "
+                "PrizePicks is not contacted)...")
+    return ("batch_pickem.scrape",
+            "[1/3] Scraping full board (Chrome window will open)...")
+
+
+def report_books(more_books: bool = False) -> list[str]:
+    """The books the 17:00 match prices against: DAILY_BOOKS, plus
+    EXTRA_DAILY_BOOKS under --more-books."""
+    from batch_pickem.match import DAILY_BOOKS, EXTRA_DAILY_BOOKS
+
+    return DAILY_BOOKS + (EXTRA_DAILY_BOOKS if more_books else [])
+
+
+def main(rec=None) -> None:
+    # `rec` is the runlog row opened at the entry point below, or None
+    # when main() is called directly from a test or the REPL. Nothing
+    # here may depend on it existing.
     no_scrape = "--no-scrape" in sys.argv
     free_run = "--free" in sys.argv
     # Parsed once here so the override is visible next to the other flags,
     # rather than being re-derived from sys.argv deep inside the match branch.
     force_match = "--force-match" in sys.argv
+    # --more-books: price against match.EXTRA_DAILY_BOOKS as well as
+    # DAILY_BOOKS (~120 more credits a run). Opt-in here because it changes
+    # the report's plays; run_daily.cmd -- the scheduled 17:00 run -- passes
+    # it since 2026-10-20.
+    more_books = "--more-books" in sys.argv
     quota_floor = DEFAULT_QUOTA_FLOOR
     if "--min-quota" in sys.argv:
         quota_floor = int(sys.argv[sys.argv.index("--min-quota") + 1])
@@ -1315,12 +1534,53 @@ def main() -> None:
     today = datetime.date.today().isoformat()
     REPORTS.mkdir(parents=True, exist_ok=True)
 
+    board_source = get_board_source()
+    if rec:
+        rec.update(board_parlayapi=int(board_source == "parlayapi"))
     if not no_scrape:
-        print("[1/3] Scraping full board (Chrome window will open)...")
-        r = subprocess.run([sys.executable, "-u", "-m", "batch_pickem.scrape"],
-                           cwd=str(ROOT))
+        # board_source "parlayapi": DataDome has blocked this network, so the
+        # board comes from ParlayAPI's prizepicks book and NO request goes to
+        # PrizePicks -- every retry against a block is another flagged visit.
+        # Same exit-code contract as the scrape, so the failure handling below
+        # applies to both. See batch_pickem/parlay_board.py for what that
+        # board lacks (wager_sides, flash lines, real projection ids).
+        module, banner = _board_step(board_source)
+        print(banner)
+        r = subprocess.run([sys.executable, "-u", "-m", module], cwd=str(ROOT))
         if r.returncode != 0:
             print("scrape failed; continuing with existing board", file=sys.stderr)
+            # IT REACHES THE RUN LOG NOW, AND SIX SILENT FAILURES ARE WHY.
+            #
+            # 2026-10-12 17:00 through 2026-10-13 20:45: the DataDome check
+            # timed out on all six scans and every one of them recorded `ok`,
+            # because the failure was printed to stderr and the run carried on.
+            # The report said "BOARD IS STALE -- nothing in this report is
+            # placeable" each time, so the push was honest; the RUN LOG was
+            # not, and `check_job_failures` -- the check built for exactly "a
+            # job is failing" -- had nothing to count.
+            #
+            # What eventually noticed was watchdog's `board_stale` at 18:30 on
+            # the 13th, 25 hours after the first failure, because that check
+            # waits for the board to cross BOARD_MAX_H (26h). Correct, and a
+            # whole slate late.
+            #
+            # A METRIC WHEN THE BOARD IS STILL GOOD, A FAILURE WHEN IT IS NOT,
+            # which is the distinction the convention a few lines below draws
+            # for `match_failed`: upstream flakiness must not summon an
+            # unattended SRE run nightly. A scrape that fails over a FRESH
+            # board costs nothing -- today's lines are already on disk. One
+            # that fails over a stale board means nothing downstream is
+            # placeable, and that is the job not doing its job.
+            if rec:
+                rec.update(scrape_failed=1)
+            if not _board_fresh():
+                age = _board_age_hours()
+                why = (f"scrape failed and the board is "
+                       f"{'missing' if age is None else f'{age:.1f}h old'}: "
+                       f"nothing in this run is placeable")
+                print(why, file=sys.stderr)
+                if rec:
+                    rec.fail(why)
 
         # ParlayAPI bills 3 credits per (book, league) regardless of slate
         # size, so a full match costs ~48 credits against 1000/month -- there
@@ -1354,13 +1614,32 @@ def main() -> None:
             else:
                 print("[2/3] Matching all leagues via ParlayAPI...")
                 try:
-                    client_credits = run_all_parlay()
+                    books = report_books(more_books)
+                    client_credits = run_all_parlay(books)
                     _QUOTA_NOTE["text"] = (
-                        "Source: ParlayAPI (3 credits/book/league); "
+                        f"Source: ParlayAPI, {len(books)} books "
+                        "(3 credits/book/league); "
                         f"{len(client_credits)} props matched")
+                    if rec:
+                        rec.update(matched_props=len(client_credits),
+                                   match_books=len(books))
                 except RuntimeError as e:
                     print(f"match failed: {e}", file=sys.stderr)
                     _QUOTA_NOTE["text"] = f"ParlayAPI: match FAILED ({e})"
+                    # A METRIC, NOT rec.fail(). This branch is where an
+                    # upstream fault lands -- ParlayAPI answered /events with
+                    # HTTP 500 at 18:30 on 2026-10-02 and the whole match was
+                    # abandoned -- and the run still exits 0 and reports off
+                    # the previous match file. Recording it failed would feed
+                    # run/watchdog.py's job_failing, which DISPATCHES the SRE
+                    # agent; a bad evening upstream would then summon an agent
+                    # every night to fix something no code change can reach.
+                    # That is the trap SRE_DISPATCH_ISSUES is filtered by. The
+                    # fact still has to be WRITTEN DOWN somewhere, which until
+                    # now it was not, so it is a metric on a run that is
+                    # honestly `ok` -- the report was built, off stale prices.
+                    if rec:
+                        rec.update(match_failed=str(e)[:200])
             return _build_report()
 
         from shared.feeds.oddsapi import OddsClient
@@ -1415,6 +1694,29 @@ def main() -> None:
     _build_report()
 
 
+_SECTION_ERRORS: list[tuple[str, str]] = []
+
+
+def _section(name: str, fn, *args) -> str:
+    """One report section, isolated: a section that raises is named in the
+    report and the run log instead of killing the report.
+
+    2026-10-20 17:00: a single reset connection to statsapi.mlb.com inside
+    section 2's lineup fetch raised out of _build_report, so the match (already
+    paid for) produced no report and no push, and section 1's book-priced
+    plays -- which need no lineups at all -- were lost with it. Every section
+    reaches a different upstream (MLB stats, lineups, the promo board, the
+    line-shift model), so one bad dependency must cost one section.
+    """
+    try:
+        return fn(*args)
+    except Exception as e:                          # noqa: BLE001
+        err = f"{type(e).__name__}: {str(e)[:200]}"
+        print(f"!! section {name} failed: {err}", file=sys.stderr)
+        _SECTION_ERRORS.append((name, err))
+        return f"  (section failed: {err})"
+
+
 def _build_report() -> None:
     """Sections -> report file -> phone push. Split out of main() so both the
     ParlayAPI and legacy Odds API paths end the same way."""
@@ -1424,13 +1726,16 @@ def _build_report() -> None:
     _PLAYS.clear()
     _POOL_CACHE.clear()
     _MODEL_NOTE["text"] = ""
-    s1 = section_edges()
-    s2a = section_fair_line_correlation(today)
-    s2b = section_provider_correlation(today)
-    s3 = section_promos(today)
+    _SECTION_ERRORS.clear()
+    s1 = _section("1. edges", section_edges)
+    s2a = _section("2. fair-line correlation", section_fair_line_correlation, today)
+    s2b = _section("2. provider correlation", section_provider_correlation, today)
+    s3 = _section("3. promos", section_promos, today)
+    s4 = _section("4. line-shift watchlist", section_line_shift_watchlist)
 
     _apply_locks(tonight_only="--tonight" in sys.argv)  # drop locked (and,
     # with --tonight, tomorrow's) plays; annotate minutes-to-lock
+    _apply_paper_suppression()
     top_block, concentration = _top_plays_block()
     parts = [
         f"# Daily edge report -- {today} {time.strftime('%H:%M')}",
@@ -1439,10 +1744,13 @@ def _build_report() -> None:
         *([_board_stale_banner()] if not _board_fresh() else []),
         _QUOTA_NOTE["text"],
         *([_MODEL_NOTE["text"]] if _MODEL_NOTE["text"] else []),
+        *(f"!! SECTION {name} FAILED ({err}) -- its plays are missing from "
+          f"this report" for name, err in _SECTION_ERRORS),
         top_block,
         "\n== 1. EDGES + CORRELATION RUNDOWN ==", s1,
         "\n== 2. FAIR-LINE CORRELATION PICKS ==", s2a, s2b,
         "\n== 3. PROMOS ==", s3,
+        "\n== 4. LINE-SHIFT WATCHLIST (graded, not played) ==", s4,
     ]
     report = "\n".join(parts)
     out = REPORTS / f"daily_{today}.txt"
@@ -1453,6 +1761,19 @@ def _build_report() -> None:
     # kills the process (2026-08-25, "Laura Juskaite"). Printing must never be
     # able to swallow the notification.
     _notify_phone(today, concentration)
+    # UTF-8 OR NOTHING. Windows hands this a cp1252 stdout, so a single
+    # non-Latin-1 character in a player name raises UnicodeEncodeError and the
+    # run exits non-zero having actually succeeded. Seen twice now: "Laura
+    # Juskaite" on 2026-08-25 and a name carrying U+0117 on 2026-09-20, both
+    # of which wrote the report and sent the push before dying on the console.
+    #
+    # errors="replace" rather than a re-encode: a mangled character in a
+    # terminal dump is a cosmetic loss, and the file at `out` is written in
+    # real UTF-8 regardless.
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
     print(report)
     print(f"\nSaved -> {out}")
 
@@ -1689,5 +2010,59 @@ def _notify_phone(today: str, concentration: str) -> None:
         print(f"ntfy push failed: {e}", file=sys.stderr)
 
 
+def cli() -> None:
+    """One runlog row around the 17:00 scan. THIS JOB HAD NO ROW IN `runs`.
+
+    Every job in docs/PIPELINE.md's ordered list depends on this one, and it
+    was the only one invisible to v_job_health -- no track() call anywhere in
+    batch_pickem/. On 2026-10-02 it died at 17:05:46 (a socket read timeout
+    escaping `except urllib.error.URLError`, fixed in ce3726d) and the run log
+    had nothing to say about it either way.
+
+    What DID eventually notice was run/watchdog.py's `check_task_ran`, at 18:30
+    -- 75 minutes later, and from OUTSIDE: it reads the scheduled task's exit
+    code, not this repo's own record of its own work. `check_job_failures`,
+    which is the check actually built for "a job is failing", could not see it
+    at all, because there was no `daily` row for a failure to be counted
+    against. Nothing in between did better: push_compare at 17:20 recorded
+    {"skipped": "no batch report"} with status ok, and snapshot_lines at 17:10
+    read the PREVIOUS DAY's matched_latest.jsonl and recorded `ok` over a slate
+    it never collected -- that one went unnoticed for 38 hours, until a
+    closing-lines freshness check. ce3726d named this gap in its own commit
+    message and deferred it; this is it.
+
+    AN EXCEPTION is what marks the run failed -- `track` re-raises, so the
+    scheduler and run_daily.cmd's `exit /b %RC%` see exactly what they saw
+    before. A match abandoned because an upstream 500'd is NOT marked failed;
+    see the `match_failed` metric in main() for why.
+
+    Not added to run/watchdog.py's EXPECTED_JOBS, which is what would alert on
+    this job being ABSENT rather than failing: check_board already judges that
+    from board_latest.jsonl, and board_stale/board_missing is the same
+    condition read closer to the source. Two owners for one condition is the
+    flap FEED_ISSUES exists to avoid.
+
+    A NAMED FUNCTION rather than the body of `if __name__ == "__main__"`, so
+    the wiring is reachable from a test. An untested entry point is how this
+    job went a month with no run log in the first place.
+    """
+    from shared import runlog
+
+    with runlog.track("daily") as _rec:
+        main(_rec)
+        # MEASURED AT THE END, so it answers "did THIS run move the file".
+        # ~0 on a healthy run and ~24 on 2026-10-02's, and it is the one
+        # number that would have told that story at a glance: this file is
+        # what run/snapshot_lines.py reads ten minutes later, and a run that
+        # does not move it leaves that job re-reading yesterday's slate.
+        # A METRIC, not a failure -- same convention as match_failed: the
+        # report was built and pushed, minus a section an upstream broke.
+        if _SECTION_ERRORS:
+            _rec.update(sections_failed=len(_SECTION_ERRORS))
+        if MATCHED.exists():
+            _rec.update(matched_age_h=round(
+                (time.time() - MATCHED.stat().st_mtime) / 3600, 2))
+
+
 if __name__ == "__main__":
-    main()
+    cli()

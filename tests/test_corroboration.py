@@ -71,7 +71,7 @@ def test_corroboration_ignores_protected_and_promo_entries():
 
 def test_the_ev_table_labels_unverified_rows():
     """4- and 5-pick rows must not read like the 2- and 3-pick rows."""
-    from prediction import pickem_ui as ui
+    from batch_pickem import recommendations as ui
     from shared import db
 
     quotes(2, 3.0, n=6)

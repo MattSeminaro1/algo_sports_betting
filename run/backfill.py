@@ -108,15 +108,17 @@ def load_rows(path: Path) -> list[dict]:
         responses=data.get("responses", {})))
 
 
-def slate_dates(rows: list[dict], league: str = "MLB") -> set[str]:
+def slate_dates(rows: list[dict], league: str | None = "MLB") -> set[str]:
     """Local dates the games on this board are played on.
 
-    Local, not UTC: settle_outcomes and sync_games both address MLB's schedule
-    by its own calendar date, and a 19:05 Eastern start is the next UTC day.
+    Local, not UTC: settle_outcomes and sync_games both address a schedule by
+    its own calendar date, and a 19:05 Eastern start is the next UTC day.
+
+    `league=None` means every league on the board -- ESPN settles the rest.
     """
     out = set()
     for r in rows:
-        if r.get("league") != league:
+        if league is not None and r.get("league") != league:
             continue
         st = r.get("start_time")
         if not st:
@@ -196,7 +198,13 @@ def _resources(node):
 
 
 def run(limit: int | None = None, dry_run: bool = False,
-        league: str = "MLB", verbose: bool = True) -> dict:
+        league: str | None = "MLB", verbose: bool = True) -> dict:
+    """Replay every snapshot. `league=None` restores EVERY league, not just MLB.
+
+    All-leagues mode is what makes the non-MLB archive recoverable at all: the
+    board table holds ~36h, so by the time ESPN publishes a box score the rows
+    it would grade are already pruned. data/raw still has them.
+    """
     snaps = snapshots()
     if limit:
         snaps = snaps[-limit:]
@@ -229,13 +237,25 @@ def run(limit: int | None = None, dry_run: bool = False,
     print("\n[1/3] syncing games from the schedule")
     for d in sorted(dates):
         sync_games.sync_date(d, verbose=False)
+    # ESPN is the only source that can name a game already PLAYED, which is
+    # every game a backfill cares about -- ParlayAPI's /events lists upcoming
+    # fixtures only, so without this the restored boards have nothing to link
+    # to and settle_espn has nothing to attach a box score to.
+    if league is None:
+        from shared.feeds import espn as _espn
+
+        client = _espn.Espn()
+        for lg in _espn.SPORT_PATHS:
+            for d in sorted(dates):
+                sync_games.sync_espn_date(lg, d, client=client, verbose=False)
     print(f"  games: {identity.stats()['games']}")
 
     # --- pass 3: boards, oldest first, each at its own capture time ---
     print("[2/3] importing boards")
     imported = linked = 0
     for p, rows, when, _d in plan:
-        subset = [r for r in rows if r.get("league") == league]
+        subset = (rows if league is None
+                  else [r for r in rows if r.get("league") == league])
         n = boardstore.upsert(subset, source="scrape", observed_ts=when)
         imported += n
         if verbose:
@@ -250,6 +270,15 @@ def run(limit: int | None = None, dry_run: bool = False,
     for d in sorted(dates):
         r = settle_outcomes.settle_date(d, verbose=False)
         values += r["rows"]
+    if league is None:
+        from run import settle_espn
+        from shared.feeds import espn as _espn
+        client = _espn.Espn()
+        for lg in _espn.SPORT_PATHS:
+            for d in sorted(dates):
+                r = settle_espn.settle_date(d, lg, client=client,
+                                            verbose=False, sync_first=False)
+                values += r["rows"]
     print(f"  {values:,} values")
 
     # Capture into the permanent archive. This is what makes a backfill a
@@ -270,7 +299,9 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--limit", type=int, help="only the N most recent snapshots")
     ap.add_argument("--league", default="MLB",
-                    help="only this league has an outcome adapter today")
+                    help="restore only this league (default MLB)")
+    ap.add_argument("--all-leagues", action="store_true",
+                    help="restore every league, settling non-MLB from ESPN")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--sides-only", action="store_true",
                     help="only fill graded_legs.wager_sides from the raw "
@@ -279,7 +310,24 @@ def main() -> int:
     if a.sides_only:
         backfill_sides()
         return 0
-    run(limit=a.limit, dry_run=a.dry_run, league=a.league)
+
+    # A SCHEDULED JOB THAT LEAVES NO RUNLOG ROW IS INVISIBLE, and this became
+    # one on 2026-09-26 when `algo - backfill graded` was registered to run
+    # daily at 10:50. Until then it was only ever invoked by hand, where the
+    # terminal is the record. Now it is the thing standing between the archive
+    # and starving -- `materialize_graded` joins against a board the scrape has
+    # already pruned -- so a silent failure would mean graded_legs quietly
+    # returning to a few hundred rows a day with nothing to point at.
+    #
+    # Wraps the WORK, not the bookkeeping: run/compare_push.py had the block
+    # around its final rec.update() and therefore recorded nothing when the
+    # work itself failed, which is the one case a runlog row exists for.
+    from shared import runlog
+
+    with runlog.track("backfill") as rec:
+        result = run(limit=a.limit, dry_run=a.dry_run,
+                     league=None if a.all_leagues else a.league)
+        rec.update(all_leagues=a.all_leagues, **(result or {}))
     return 0
 
 
